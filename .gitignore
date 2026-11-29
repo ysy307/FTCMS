@@ -93,6 +93,8 @@ fortran-check/
 scripts/*
 !scripts/compile
 !scripts/install
+/project/
+/project_backup/
 
 
 # === Specific Executables/Folders ===
