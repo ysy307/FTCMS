@@ -6,7 +6,6 @@ add_library(SOLVER_CORE STATIC)
 
 target_sources(SOLVER_CORE PRIVATE
     parallel_mpi.F90
-    parallel_reduce.F90
 )
 
 # ============================================================
@@ -25,7 +24,6 @@ fypp_F90("" "${CORE_CONSTANTS_FYPP}" CORE_CONSTANTS_GENERATED)
 
 target_sources(SOLVER_CORE PRIVATE
     constants/physical_constants.F90
-    constants/constants_base.F90
     constants/constants.F90
     ${CORE_CONSTANTS_GENERATED}
 )
@@ -33,18 +31,8 @@ target_sources(SOLVER_CORE PRIVATE
 # ------------------------------------------------------------
 # Validation
 # ------------------------------------------------------------
-set(CORE_VALIDATION_FYPP
-    validation/check_length.fypp
-    validation/check_nan.fypp
-    validation/check_range.fypp
-)
-fypp_F90("" "${CORE_VALIDATION_FYPP}" CORE_VALIDATION_GENERATED)
-
 target_sources(SOLVER_CORE PRIVATE
     validation/error.F90
-    validation/check_io.F90
-    validation/validation.F90
-    ${CORE_VALIDATION_GENERATED}
 )
 
 # ------------------------------------------------------------
@@ -57,25 +45,9 @@ set(CORE_MEMORY_FYPP
 fypp_F90("-D MAX_RANK=3" "${CORE_MEMORY_FYPP}" CORE_MEMORY_GENERATED)
 
 target_sources(SOLVER_CORE PRIVATE
-    memory/memory.F90
     ${CORE_MEMORY_GENERATED}
 )
 
-# ------------------------------------------------------------
-# Utils
-# ------------------------------------------------------------
-set(CORE_UTILS_FYPP
-    utils/unique.fypp
-    utils/findings.fypp
-)
-fypp_F90("" "${CORE_UTILS_FYPP}" CORE_UTILS_GENERATED)
-
-target_sources(SOLVER_CORE PRIVATE
-    utils/string_utils.F90
-    utils/system_env.F90
-    utils/utils.F90
-    ${CORE_UTILS_GENERATED}
-)
 
 # ------------------------------------------------------------
 # Types
@@ -116,15 +88,16 @@ target_sources(SOLVER_CORE PRIVATE
 target_sources(SOLVER_CORE PRIVATE
 
     # --- Utils ---
-    interop/interop_utils.F90
 
     # --- PETSc ---
     interop/petscfe/petscfe_shim.c
     interop/petscfe/petscfe_wrapper.F90
+    interop/petscfe/petscfe_assembly.c
+    interop/petscfe/petscfe_assembly.F90
+    interop/petscfe/petscfe_volume.F90
     interop/petscds/petscds_shim.c
     interop/petscds/petscds_wrapper.F90
 
-    interop/interop.F90
 )
 
 # ============================================================

@@ -1,22 +1,13 @@
 !>
-!> Provides utility functions for string manipulation, such as joining, filtering,
-!> and converting strings to specific types.
+!> String utilities shared by every layer.
 !>
 module core_utils_string_utils
     use, intrinsic :: iso_fortran_env, only: int32
     use :: stdlib_strings, only:strip
-    use :: core_constants
-    use :: core_allocate, only:allocate_array
-    implicit none
+    implicit none (type, external)
     private
 
     public :: join
-    public :: filter
-    public :: modify_path_format
-
-    interface filter
-        module procedure :: filter_character_array
-    end interface
 
 contains
 
@@ -26,7 +17,7 @@ contains
     !> from the result.
     !>
     function join(strings, delimiter) result(key)
-        implicit none
+        implicit none (type, external)
         !> An array of strings to join.
         character(*), intent(in) :: strings(:)
         !> The character(s) to place between elements. If not provided or blank, defaults to ".".
@@ -109,70 +100,5 @@ contains
         end do
 
     end function join
-
-    !>
-    !> Filters a string array, keeping only the elements present in a list of valid strings.
-    !>
-    subroutine filter_character_array(input_array, valid_list, filtered_array)
-        implicit none
-        !> The array of strings to be filtered.
-        character(*), intent(in) :: input_array(:)
-        !> An array containing the valid strings to keep.
-        character(*), intent(in) :: valid_list(:)
-        !> The output array containing only the valid strings from the input array.
-        character(:), allocatable, intent(inout) :: filtered_array(:)
-
-        integer(int32) :: i
-        character(64), allocatable :: packed_array(:)
-        logical, allocatable :: mask(:)
-
-        if (size(input_array) == 0) then
-            if (allocated(filtered_array)) deallocate (filtered_array)
-            allocate (character(len=0) :: filtered_array(0))
-            return
-        end if
-
-        allocate (mask(size(input_array)))
-
-        ! Create a mask by checking if each element of input_array is in valid_list
-        mask = .false.
-        do i = 1, size(input_array)
-            mask(i) = any(valid_list(:) == strip(input_array(i)))
-        end do
-
-        ! Use the mask to extract valid elements
-        packed_array = pack(input_array, mask)
-
-        ! Copy the result to the output argument, matching its character length
-        if (allocated(filtered_array)) deallocate (filtered_array)
-        allocate (filtered_array, source=packed_array)
-
-        deallocate (mask, packed_array)
-
-    end subroutine filter_character_array
-
-    !>
-    !> Normalizes a file path string.
-    !> It replaces all backslashes with forward slashes and ensures the path
-    !> ends with a single forward slash if it is not empty.
-    !>
-    subroutine modify_path_format(path)
-        implicit none
-        !> The file path string to modify in place.
-        character(len=:), allocatable, intent(inout) :: path
-        integer(int32) :: i
-
-        ! Replace backslashes with forward slashes
-        do i = 1, len(path)
-            if (path(i:i) == achar(92)) then
-                path(i:i) = '/'
-            end if
-        end do
-
-        ! Append a slash if the path is not empty and does not already end with one
-        if (len_trim(path) > 0 .and. path(len_trim(path):len_trim(path)) /= "/") then
-            path = trim(path)//"/"
-        end if
-    end subroutine modify_path_format
 
 end module core_utils_string_utils

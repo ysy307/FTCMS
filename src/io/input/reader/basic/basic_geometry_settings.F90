@@ -1,5 +1,5 @@
-submodule(io_input_basic) input_basic_geometry_settings
-    implicit none
+submodule(io_input) input_basic_geometry_settings
+    implicit none (type, external)
     !!------------------------------------------------------------------------------------------------------------------------------
     ! JSON key names for geometry settings
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -12,34 +12,36 @@ submodule(io_input_basic) input_basic_geometry_settings
     character(*), parameter :: integration_points = "integration_points"
 contains
     module subroutine read_geometry_settings(self, json)
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
 
-        character(256) :: buffer(3) = [character(256) :: geometry_settings, "", ""]
+        character(256) :: buffer(3)
+
+        buffer = [character(256) :: geometry_settings, "", ""]
 
         buffer(2) = mesh_file_name
-        call get_json_value(json, join(buffer), self%geometry_settings%file_name, &
+        call json%get_value(json%join(buffer), self%geometry_settings%file_name, &
                             is_required=.true.)
 
         buffer(2) = integration
         buffer(3) = integration_order
-        call get_json_value(json, join(buffer), self%geometry_settings%integration_order, &
+        call json%get_value(json%join(buffer), self%geometry_settings%integration_order, &
                             is_required=.true., default_value=2)
         ! buffer(3) = integration_type
-        ! call get_json_value(json, join(buffer), self%geometry_settings%integration_type, &
+        ! call json%get_value(json%join(buffer), self%geometry_settings%integration_type, &
         !                     is_required=.true., default_value="full", valid_list=valid_integration_types)
 
         ! if (strip(self%geometry_settings%integration_type) == "free") then
         !     buffer(3) = integration_points
-        !     call get_json_value(json, join(buffer), self%geometry_settings%integration_points, &
+        !     call json%get_value(json%join(buffer), self%geometry_settings%integration_points, &
         !                         is_required=.true., valid_range=[0.0d0, 1.0d0])
         ! end if
 
     end subroutine read_geometry_settings
 
     module subroutine display_geometry_settings(self)
-        implicit none
+        implicit none (type, external)
         class(type_geometry_settings) :: self
 
         integer(int32) :: i

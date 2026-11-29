@@ -9,7 +9,7 @@ module core_utils
         get_env_string
     use :: core_findings, only: &
         binary_find
-    implicit none
-    public
-
+    implicit none (type, external)
+    private
+    public :: join, filter, modify_path_format, unique, get_env_string, binary_find
 end module core_utils

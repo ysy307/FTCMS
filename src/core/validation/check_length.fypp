@@ -2,10 +2,10 @@
 #:set REAL_KINDS = ['real32', 'real64', 'real128']
 
 module core_check_length
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int16, int32, int64, int8, real128, real32, real64
     use :: stdlib_strings, only:strip
     use :: stdlib_optval, only:optval
-    implicit none
+    implicit none (type, external)
     private
 
     public :: check_match_length
@@ -30,7 +30,7 @@ contains
     #:for k in REAL_KINDS
         !> Checks if two ${k}$ arrays have the same size.
         subroutine check_match_length_${k}$ (a, b, routine_name)
-            implicit none
+            implicit none (type, external)
             !> The first array.
             real(${k}$), intent(in) :: a(:)
             !> The second array.
@@ -52,7 +52,7 @@ contains
     #:for k in INT_KINDS
         !> Checks if two ${k}$ arrays have the same size.
         subroutine check_match_length_${k}$ (a, b, routine_name)
-            implicit none
+            implicit none (type, external)
             !> The first array.
             integer(${k}$), intent(in) :: a(:)
             !> The second array.

@@ -1,41 +1,37 @@
-submodule(io_input_conditions) input_conditions_base
-    implicit none
+submodule(io_input) input_conditions_base
+    use :: core_parallel_mpi, only: type_communicator
+    implicit none (type, external)
 contains
-    module subroutine initialize_type_conditions(self)
-        implicit none
+    module subroutine initialize_type_conditions(self, file_name, input)
+        implicit none (type, external)
         class(type_conditions), intent(inout), target :: self
-        type(json_file) :: json
+        character(len=*), intent(in) :: file_name
+        class(abst_input), intent(in) :: input
+        type(type_json_document) :: json
 
-        integer(int32) :: i
-
+        self%file_name = file_name
         call json%initialize()
         call json%load(filename=self%file_name)
         call json%print_error_message(output_unit)
 
         call self%read_time_controls(json)
-        call self%read_boundary_conditions(json)
-        call self%read_initial_conditions(json)
+        call self%read_boundary_conditions(json, input)
+        call self%read_initial_conditions(json, input)
 
         call json%destroy()
         call json%print_error_message(output_unit)
 
-        self%time_control%parent => self
-        do i = 1, self%num_boundaries
-            self%boundary_conditions(i)%parent => self
-        end do
-        self%initial_conditions%parent => self
 
     end subroutine initialize_type_conditions
 
     module subroutine display_conditions(self)
-        implicit none
+        implicit none (type, external)
         class(type_conditions), intent(in) :: self
 
-        integer(int32) :: ierr, myrank
         integer(int32) :: i
+        type(type_communicator) :: world
 
-        call MPI_Comm_rank(MPI_COMM_WORLD, myrank, ierr)
-        if (myrank == 0) then
+        if (world%get_rank() == 0) then
             write (*, '(A)') "=== Time Controls ==="
             call self%time_control%display()
             write (*, '(A)') "=== Boundary Conditions ==="

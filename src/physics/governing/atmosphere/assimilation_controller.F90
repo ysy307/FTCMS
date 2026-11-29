@@ -9,54 +9,60 @@ module physics_governing_atmosphere_controller
     use :: physics_governing_atmosphere_observation, only: type_observation_manager
     use :: physics_governing_atmosphere_etkf, only: type_etkf_solver
     use :: physics_governing_boundary_manager, only: type_bc_manager
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_da_config
     public :: type_assimilation_controller
 
-    real(real64), parameter :: sigma_sb_atm = 5.670374419d-8  ! Stefan-Boltzmann [W/m2/K4]
-    real(real64), parameter :: rho_air_atm  = 1.2d0           ! air density [kg/m3]
-    real(real64), parameter :: c_air_atm    = 1005.0d0        ! specific heat air [J/kg/K]
-    real(real64), parameter :: rho_w_atm    = 1000.0d0        ! water density [kg/m3]
-    real(real64), parameter :: Rv_atm       = 461.526d0       ! specific gas const water [J/kg/K]
-    real(real64), parameter :: T0_K_atm     = 273.15d0
+    real(real64), parameter :: sigma_sb_atm = 5.670374419e-8_real64  ! Stefan-Boltzmann [W/m2/K4]
+    real(real64), parameter :: rho_air_atm  = 1.2_real64           ! air density [kg/m3]
+    real(real64), parameter :: c_air_atm    = 1005.0_real64        ! specific heat air [J/kg/K]
+    real(real64), parameter :: rho_w_atm    = 1000.0_real64        ! water density [kg/m3]
+    real(real64), parameter :: Rv_atm       = 461.526_real64       ! specific gas const water [J/kg/K]
+    real(real64), parameter :: T0_K_atm     = 273.15_real64
 
     !> Single upper-boundary record (ERA5 ML135, ~50m height).
     type :: type_upper_bc_record
-        real(real64) :: time_seconds = -1.0d0
-        real(real64) :: T_upper      = 0.0d0   ! temperature [C]
-        real(real64) :: q_upper      = 0.0d0   ! specific humidity [kg/kg]
-        real(real64) :: U_upper      = 0.0d0   ! wind speed [m/s]
+        private
+        real(real64) :: time_seconds = -1.0_real64
+        real(real64) :: T_upper      = 0.0_real64   ! temperature [C]
+        real(real64) :: q_upper      = 0.0_real64   ! specific humidity [kg/kg]
+        real(real64) :: U_upper      = 0.0_real64   ! wind speed [m/s]
     end type type_upper_bc_record
 
     !> All parameters loaded from DataAssimilation.json.
     type :: type_da_config
+        private
         integer(int32)     :: ensemble_size       = 30
-        real(real64)       :: max_height          = 200.0d0
+        real(real64)       :: max_height          = 200.0_real64
         integer(int32)     :: num_nodes           = 50
         character(len=256) :: csv_file            = 'obs_data.csv'
         character(len=256) :: upper_bc_file       = 'upper_bc.csv'
-        real(real64)       :: interval_seconds    = 3600.0d0
-        real(real64)       :: sigma_T             = 0.5d0
-        real(real64)       :: sigma_q             = 1.0d-4
-        real(real64)       :: sigma_U             = 0.5d0
-        real(real64)       :: z0                  = 0.01d0
-        real(real64)       :: albedo              = 0.2d0
-        real(real64)       :: emissivity          = 0.95d0
-        real(real64)       :: Pmin                = -1.0d5
-        real(real64)       :: Pmax                = 0.0d0
-        real(real64)       :: lambda_soil         = 1.5d0
-        real(real64)       :: stomatal_resistance = 50.0d0
+        real(real64)       :: interval_seconds    = 3600.0_real64
+        real(real64)       :: sigma_T             = 0.5_real64
+        real(real64)       :: sigma_q             = 1.0e-4_real64
+        real(real64)       :: sigma_U             = 0.5_real64
+        real(real64)       :: z0                  = 0.01_real64
+        real(real64)       :: albedo              = 0.2_real64
+        real(real64)       :: emissivity          = 0.95_real64
+        real(real64)       :: Pmin                = -1.0e5_real64
+        real(real64)       :: Pmax                = 0.0_real64
+        real(real64)       :: lambda_soil         = 1.5_real64
+        real(real64)       :: stomatal_resistance = 50.0_real64
         character(len=32)  :: reference_datetime  = '2000-01-01T00:00:00'
-        real(real64)       :: latitude            = 35.67d0  ! deg N (Fuchu default)
-        real(real64)       :: longitude           = 139.48d0 ! deg E (Fuchu default)
-        real(real64)       :: tau_atm             = 0.6d0    ! clear-sky transmittance
-        real(real64)       :: utc_offset_hours    = 0.0d0    ! local time = UTC + offset
+        real(real64)       :: latitude            = 35.67_real64  ! deg N (Fuchu default)
+        real(real64)       :: longitude           = 139.48_real64 ! deg E (Fuchu default)
+        real(real64)       :: tau_atm             = 0.6_real64    ! clear-sky transmittance
+        real(real64)       :: utc_offset_hours    = 0.0_real64    ! local time = UTC + offset
+    contains
+        procedure, public, pass(self) :: set_values => set_values_da_config
+        procedure, public, pass(self) :: get_values => get_values_da_config
     end type type_da_config
 
     !> Orchestrates ETKF cycles and surface BC parameter updates.
     type :: type_assimilation_controller
+        private
         type(type_ensemble_manager)   :: ensemble
         type(type_observation_manager):: obs_manager
         type(type_etkf_solver)        :: etkf_solver
@@ -64,36 +70,36 @@ module physics_governing_atmosphere_controller
         type(type_upper_bc_record), allocatable :: upper_bc_records(:)
         integer(int32) :: n_upper_bc = 0
         ! Surface state updated externally before each cycle
-        real(real64) :: Ts_ast       = 0.0d0   ! surface temperature [C]
-        real(real64) :: Pwater_curr  = 0.0d0   ! surface water pressure [Pa]
+        real(real64) :: Ts_ast       = 0.0_real64   ! surface temperature [C]
+        real(real64) :: Pwater_curr  = 0.0_real64   ! surface water pressure [Pa]
         ! Surface parameters
-        real(real64) :: z0           = 0.01d0
-        real(real64) :: z_ref_U      = 9.2d0
-        real(real64) :: eps_s        = 0.95d0
-        real(real64) :: albedo       = 0.2d0
-        real(real64) :: Pmin         = -1.0d5
-        real(real64) :: Pmax         = 0.0d0
-        real(real64) :: r_s          = 50.0d0  ! stomatal resistance [s/m]
+        real(real64) :: z0           = 0.01_real64
+        real(real64) :: z_ref_U      = 9.2_real64
+        real(real64) :: eps_s        = 0.95_real64
+        real(real64) :: albedo       = 0.2_real64
+        real(real64) :: Pmin         = -1.0e5_real64
+        real(real64) :: Pmax         = 0.0_real64
+        real(real64) :: r_s          = 50.0_real64  ! stomatal resistance [s/m]
         ! Radiation/precipitation state
-        real(real64) :: Rs           = 0.0d0   ! shortwave radiation [W/m2]
-        real(real64) :: Rl_down      = 300.0d0 ! downward longwave radiation [W/m2]
-        real(real64) :: precip       = 0.0d0   ! precipitation rate [m/s]
+        real(real64) :: Rs           = 0.0_real64   ! shortwave radiation [W/m2]
+        real(real64) :: Rl_down      = 300.0_real64 ! downward longwave radiation [W/m2]
+        real(real64) :: precip       = 0.0_real64   ! precipitation rate [m/s]
         ! Solar geometry parameters
-        real(real64) :: latitude     = 35.67d0  ! deg N
-        real(real64) :: longitude    = 139.48d0 ! deg E
-        real(real64) :: tau_atm      = 0.6d0    ! clear-sky transmittance
-        real(real64) :: utc_offset_hours = 0.0d0 ! local time = UTC + offset
+        real(real64) :: latitude     = 35.67_real64  ! deg N
+        real(real64) :: longitude    = 139.48_real64 ! deg E
+        real(real64) :: tau_atm      = 0.6_real64    ! clear-sky transmittance
+        real(real64) :: utc_offset_hours = 0.0_real64 ! local time = UTC + offset
         ! BC entity IDs
         integer(int32) :: bc_entity_thermal   = 3
         integer(int32) :: bc_entity_hydraulic = 3
         ! Surface state log
         integer(int32) :: log_io_unit   = -1
-        real(real64)   :: last_log_time = -9999.0d0
-        real(real64)   :: log_interval_s = 300.0d0
+        real(real64)   :: last_log_time = -9999.0_real64
+        real(real64)   :: log_interval_s = 300.0_real64
         ! Stored atmospheric state from last ETKF cycle (for inter-cycle logging)
-        real(real64)   :: Ta_last = 0.0d0
-        real(real64)   :: qa_last = 0.0d0
-        real(real64)   :: Ua_last = 0.0d0
+        real(real64)   :: Ta_last = 0.0_real64
+        real(real64)   :: qa_last = 0.0_real64
+        real(real64)   :: Ua_last = 0.0_real64
         logical :: has_first_obs  = .false.
         logical :: is_initialized = .false.
     contains
@@ -116,7 +122,7 @@ module physics_governing_atmosphere_controller
 contains
 
     subroutine initialize_da_controller(self, config, bc_entity_thermal, bc_entity_hydraulic)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         type(type_da_config), intent(in) :: config
         integer(int32), intent(in) :: bc_entity_thermal
@@ -172,7 +178,7 @@ contains
     end subroutine initialize_da_controller
 
     subroutine destroy_da_controller(self)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
 
         call self%ensemble%destroy()
@@ -184,7 +190,7 @@ contains
 
     !> Updates surface temperature and water pressure from current FEM solution.
     subroutine set_surface_state_controller(self, Ts, Pwater)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: Ts
         real(real64), intent(in) :: Pwater
@@ -200,7 +206,7 @@ contains
     !> @param[inout] bc_hydraulic  bc_manager for hydraulic physics (ID=3 Seepage)
     subroutine execute_assimilation_cycle(self, current_time, current_doy, &
                                           bc_thermal, bc_hydraulic)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: current_time
         real(real64), intent(in) :: current_doy
@@ -212,6 +218,7 @@ contains
         logical :: is_available
         integer(int32) :: ii
         real(real64) :: Ta, qa, Ua
+        real(real64) :: sigma_T, sigma_q, sigma_U
         real(real64) :: u_ast, r_H, r_v
         real(real64) :: h_eff, G_ast, T_ref
         real(real64) :: Rnet, H_flux, LvE, E_pot_ms
@@ -237,19 +244,15 @@ contains
             call self%etkf_solver%calculate_analysis(self%ensemble, self%obs_manager, y, R_diag)
 
             ! Re-inject perturbations to prevent ensemble collapse
-            call self%ensemble%add_perturbation( &
-                0.5d0 * self%obs_manager%sigma_T, &
-                0.5d0 * self%obs_manager%sigma_q, &
-                0.5d0 * self%obs_manager%sigma_U)
+            call self%obs_manager%get_sigmas(sigma_T, sigma_q, sigma_U)
+            call self%ensemble%add_perturbation(0.5_real64 * sigma_T, 0.5_real64 * sigma_q, 0.5_real64 * sigma_U)
 
             ! Re-apply upper BC after perturbation to keep top node anchored
             call self%apply_upper_bc(current_time)
 
             ! Analysis mean
             call self%ensemble%compute_mean(mean_state)
-            self%Ta_last = mean_state%T(1)
-            self%qa_last = mean_state%q(1)
-            self%Ua_last = mean_state%U(1)
+            call mean_state%get_surface(self%Ta_last, self%qa_last, self%Ua_last)
             self%precip  = precip_rate
             self%has_first_obs = .true.
             call mean_state%destroy()
@@ -257,15 +260,13 @@ contains
             ! Between DA cycles: ensure we have a baseline Ta, qa, Ua
             if (.not. self%has_first_obs) then
                 call self%ensemble%compute_mean(mean_state)
-                self%Ta_last = mean_state%T(1)
-                self%qa_last = mean_state%q(1)
-                self%Ua_last = mean_state%U(1)
+                call mean_state%get_surface(self%Ta_last, self%qa_last, self%Ua_last)
                 call mean_state%destroy()
             end if
 
             ! Log at specified intervals even without observations
             if (self%has_first_obs .and. self%log_io_unit /= -1 .and. &
-                current_time - self%last_log_time >= self%log_interval_s - 1.0d0) then
+                current_time - self%last_log_time >= self%log_interval_s - 1.0_real64) then
                 call self%write_surface_log(current_time, current_doy, &
                                             self%Ta_last, self%qa_last, self%Ua_last)
             end if
@@ -282,9 +283,7 @@ contains
 
         ! Re-fetch mean state after propagation
         call self%ensemble%compute_mean(mean_state)
-        Ta = mean_state%T(1)
-        qa = mean_state%q(1)
-        Ua = mean_state%U(1)
+        call mean_state%get_surface(Ta, qa, Ua)
         call mean_state%destroy()
 
         ! Update downwelling longwave from current Ta, qa
@@ -299,7 +298,7 @@ contains
         ! Thermal: values(1)=h_eff, values(2)=T_ref for Robin BC
         bc_vals_th(1) = h_eff
         bc_vals_th(2) = T_ref
-        bc_vals_th(3) = 0.0d0
+        bc_vals_th(3) = 0.0_real64
         call bc_thermal%update_bc_data(self%bc_entity_thermal, bc_vals_th)
 
         ! Moisture BC
@@ -322,18 +321,18 @@ contains
     !> Computes friction velocity u_ast and aerodynamic resistances r_H, r_v.
     !> \( u_* = \kappa U / \ln(z/z_0) \), \( r_H = \ln^2(z/z_0)/(\kappa^2 U) \)
     subroutine compute_friction_velocity(self, Ua, u_ast, r_H, r_v)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(in) :: self
         real(real64), intent(in) :: Ua
         real(real64), intent(inout) :: u_ast
         real(real64), intent(inout) :: r_H
         real(real64), intent(inout) :: r_v
 
-        real(real64), parameter :: kappa = 0.4d0
+        real(real64), parameter :: kappa = 0.4_real64
         real(real64) :: ln_ratio, U_eff
 
-        U_eff    = max(Ua, 0.1d0)
-        ln_ratio = log(self%z_ref_U / max(self%z0, 1.0d-6))
+        U_eff    = max(Ua, 0.1_real64)
+        ln_ratio = log(self%z_ref_U / max(self%z0, 1.0e-6_real64))
         u_ast    = kappa * U_eff / ln_ratio
         r_H      = ln_ratio**2 / (kappa**2 * U_eff)
         r_v      = r_H  ! neutral stability; no Monin-Obukhov correction
@@ -346,7 +345,7 @@ contains
     !> \( T_\text{ref} = T_a + G(T_a)/h_\text{eff} \)
     !> G_ast is the diagnostic ground heat flux evaluated at the actual \( T_s \).
     subroutine compute_surface_energy_balance(self, Ta, qa, r_H, r_v, h_eff, G_ast, T_ref)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(in) :: self
         real(real64), intent(in) :: Ta, qa, r_H, r_v
         real(real64), intent(inout) :: h_eff, G_ast, T_ref
@@ -359,25 +358,25 @@ contains
 
         ! ---- BC linearization around Ta ----
         Ta_K     = Ta + T0_K_atm
-        Lv_a     = 2.501d6 - 2361.0d0 * Ta
+        Lv_a     = 2.501e6_real64 - 2361.0_real64 * Ta
         rho_vs_Ta = sat_vapor_density_atm(Ta)
         rho_va   = qa * rho_air_atm
 
         ! G at T_s = Ta: sensible heat vanishes, H=0
-        Rnet_Ta  = self%Rs * (1.0d0 - self%albedo) + self%eps_s * self%Rl_down &
+        Rnet_Ta  = self%Rs * (1.0_real64 - self%albedo) + self%eps_s * self%Rl_down &
                    - self%eps_s * sigma_sb_atm * Ta_K**4
-        E_pot_Ta = max(0.0d0, (rho_vs_Ta - rho_va) / (r_v + self%r_s))
+        E_pot_Ta = max(0.0_real64, (rho_vs_Ta - rho_va) / (r_v + self%r_s))
         LvE_Ta   = Lv_a * E_pot_Ta
         G_at_Ta  = Rnet_Ta - LvE_Ta
 
         ! h_eff linearization coefficients at Ta
-        h_R = 4.0d0 * self%eps_s * sigma_sb_atm * Ta_K**3
+        h_R = 4.0_real64 * self%eps_s * sigma_sb_atm * Ta_K**3
         h_H = rho_air_atm * c_air_atm / r_H
         drho_vs_dT_a = Lv_a * rho_vs_Ta / (Rv_atm * Ta_K**2)
         h_E = Lv_a * drho_vs_dT_a / (r_v + self%r_s)
         h_eff = h_R + h_H + h_E
 
-        if (h_eff > 0.0d0) then
+        if (h_eff > 0.0_real64) then
             T_ref = Ta + G_at_Ta / h_eff
         else
             T_ref = Ta
@@ -385,19 +384,19 @@ contains
 
         ! ---- Diagnostic G_ast at actual Ts_ast ----
         Ts_K     = self%Ts_ast + T0_K_atm
-        Lv_s     = 2.501d6 - 2361.0d0 * self%Ts_ast
+        Lv_s     = 2.501e6_real64 - 2361.0_real64 * self%Ts_ast
         rho_vs_Ts = sat_vapor_density_atm(self%Ts_ast)
-        Rnet_Ts  = self%Rs * (1.0d0 - self%albedo) + self%eps_s * self%Rl_down &
+        Rnet_Ts  = self%Rs * (1.0_real64 - self%albedo) + self%eps_s * self%Rl_down &
                    - self%eps_s * sigma_sb_atm * Ts_K**4
         H_flux   = rho_air_atm * c_air_atm / r_H * (self%Ts_ast - Ta)
-        E_pot_Ts = max(0.0d0, (rho_vs_Ts - rho_va) / (r_v + self%r_s))
+        E_pot_Ts = max(0.0_real64, (rho_vs_Ts - rho_va) / (r_v + self%r_s))
         LvE_Ts   = Lv_s * E_pot_Ts
         G_ast    = Rnet_Ts - H_flux - LvE_Ts
     end subroutine compute_surface_energy_balance
 
     !> Same physics as compute_surface_energy_balance but returns diagnostic fluxes.
     subroutine compute_surface_energy_diag(self, Ta, qa, r_H, r_v, Rnet, H_flux, LvE, E_pot_ms)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(in) :: self
         real(real64), intent(in) :: Ta, qa, r_H, r_v
         real(real64), intent(inout) :: Rnet, H_flux, LvE, E_pot_ms
@@ -405,13 +404,13 @@ contains
         real(real64) :: Ts_K, Lv, rho_vs_s, rho_vs_a, E_pot
 
         Ts_K    = self%Ts_ast + T0_K_atm
-        Lv      = 2.501d6 - 2361.0d0 * self%Ts_ast
+        Lv      = 2.501e6_real64 - 2361.0_real64 * self%Ts_ast
         rho_vs_s = sat_vapor_density_atm(self%Ts_ast)
         rho_vs_a = qa * rho_air_atm
-        Rnet    = self%Rs * (1.0d0 - self%albedo) + self%eps_s * self%Rl_down &
+        Rnet    = self%Rs * (1.0_real64 - self%albedo) + self%eps_s * self%Rl_down &
                   - self%eps_s * sigma_sb_atm * Ts_K**4
         H_flux  = rho_air_atm * c_air_atm / r_H * (self%Ts_ast - Ta)
-        E_pot   = max(0.0d0, (rho_vs_s - rho_vs_a) / (r_v + self%r_s))
+        E_pot   = max(0.0_real64, (rho_vs_s - rho_vs_a) / (r_v + self%r_s))
         LvE     = Lv * E_pot
         E_pot_ms = E_pot / rho_w_atm
     end subroutine compute_surface_energy_diag
@@ -419,7 +418,7 @@ contains
     !> Reads upper_bc.csv from FTCMS_PROJECT_PATH/Input/.
     !> Expected header: valid_time,T_upper,q_upper,U_upper
     subroutine read_upper_bc(self, csv_filename, ref_datetime_str)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         character(len=*), intent(in) :: csv_filename
         character(len=*), intent(in) :: ref_datetime_str
@@ -472,7 +471,7 @@ contains
             read (dt_str(9:10), *, iostat=stat) dy
             hr_frac = parse_hour_frac_ctrl(trim(dt_str))
             elapsed = real(julian_day_ctrl(yr,mo,dy) - julian_day_ctrl(ref_yr,ref_mo,ref_dy), real64) &
-                      * 86400.0d0 + hr_frac * 3600.0d0
+                      * 86400.0_real64 + hr_frac * 3600.0_real64
 
             self%n_upper_bc = self%n_upper_bc + 1
             self%upper_bc_records(self%n_upper_bc)%time_seconds = elapsed
@@ -486,7 +485,7 @@ contains
 
     !> Sets the top node of every ensemble member to the ERA5 ML135 value at current_time.
     subroutine apply_upper_bc(self, current_time)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: current_time
 
@@ -497,7 +496,7 @@ contains
         if (self%n_upper_bc == 0) return
 
         best    = 1
-        best_dt = huge(1.0d0)
+        best_dt = huge(1.0_real64)
         do i = 1, self%n_upper_bc
             dt = abs(self%upper_bc_records(i)%time_seconds - current_time)
             if (dt < best_dt) then
@@ -510,16 +509,11 @@ contains
         q_bc = self%upper_bc_records(best)%q_upper
         U_bc = self%upper_bc_records(best)%U_upper
 
-        n_nodes = self%ensemble%n_nodes
-        do k = 1, self%ensemble%n_members
-            self%ensemble%members(k)%T(n_nodes) = T_bc
-            self%ensemble%members(k)%q(n_nodes) = q_bc
-            self%ensemble%members(k)%U(n_nodes) = U_bc
-        end do
+        call self%ensemble%set_top(T_bc, q_bc, U_bc)
     end subroutine apply_upper_bc
 
     pure function julian_day_ctrl(yr, mo, dy) result(jdn)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: yr, mo, dy
         integer(int32) :: jdn, a, y, m
         a = (14 - mo) / 12
@@ -529,11 +523,11 @@ contains
     end function julian_day_ctrl
 
     pure function parse_hour_frac_ctrl(dt_str) result(hr_frac)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: dt_str
         real(real64) :: hr_frac
         integer(int32) :: hr, mn, sc, stat, t_pos
-        hr_frac = 0.0d0
+        hr_frac = 0.0_real64
         t_pos = index(dt_str, 'T')
         if (t_pos == 0) then
             ! Space-separated: "YYYY-MM-DD HH:MM:SS"
@@ -550,11 +544,11 @@ contains
             read (dt_str(t_pos+4:t_pos+5), *, iostat=stat) mn
             read (dt_str(t_pos+7:t_pos+8), *, iostat=stat) sc
         end if
-        hr_frac = real(hr, real64) + real(mn, real64)/60.0d0 + real(sc, real64)/3600.0d0
+        hr_frac = real(hr, real64) + real(mn, real64)/60.0_real64 + real(sc, real64)/3600.0_real64
     end function parse_hour_frac_ctrl
 
     subroutine parse_upper_bc_line(line, dt_str, T_v, q_v, U_v, stat)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: line
         character(len=32), intent(inout) :: dt_str
         real(real64), intent(inout) :: T_v, q_v, U_v
@@ -579,7 +573,7 @@ contains
     !> Computes net moisture flux q_potential [m/s] for seepage BC.
     !> Positive: net evaporation (drying); negative: net infiltration.
     subroutine compute_moisture_bc(self, qa, Ua, q_potential)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(in) :: self
         real(real64), intent(in) :: qa, Ua
         real(real64), intent(inout) :: q_potential
@@ -590,7 +584,7 @@ contains
         call self%compute_friction_velocity(Ua, u_ast, r_H, r_v)
         rho_vs_s  = sat_vapor_density_atm(self%Ts_ast)
         rho_vs_a  = qa * rho_air_atm
-        E_pot_kg  = max(0.0d0, (rho_vs_s - rho_vs_a) / (r_v + self%r_s))
+        E_pot_kg  = max(0.0_real64, (rho_vs_s - rho_vs_a) / (r_v + self%r_s))
         E_pot_ms  = E_pot_kg / rho_w_atm
         q_potential = E_pot_ms - self%precip
     end subroutine compute_moisture_bc
@@ -599,138 +593,93 @@ contains
     !> \( R_s = S_0 \max(0, \cos\theta_z) \tau \)
     !> where \(\theta_z\) is solar zenith angle from orbital elements.
     subroutine update_solar_radiation(self, current_doy)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: current_doy
 
-        real(real64), parameter :: pi_loc = acos(-1.0d0)
-        real(real64), parameter :: S0_loc = 1361.0d0  ! solar constant [W/m2]
+        real(real64), parameter :: pi_loc = acos(-1.0_real64)
+        real(real64), parameter :: S0_loc = 1361.0_real64  ! solar constant [W/m2]
         real(real64) :: B, decl, EoT_h, utc_h, solar_h, omega, cos_theta, lat_rad
 
-        B = 2.0d0 * pi_loc * (current_doy - 1.0d0) / 365.0d0
+        B = 2.0_real64 * pi_loc * (current_doy - 1.0_real64) / 365.0_real64
 
         ! Declination [rad] — Spencer (1971)
-        decl = 0.006918d0 - 0.399912d0*cos(B)   + 0.070257d0*sin(B) &
-             - 0.006758d0*cos(2.0d0*B) + 0.000907d0*sin(2.0d0*B) &
-             - 0.002697d0*cos(3.0d0*B) + 0.00148d0 *sin(3.0d0*B)
+        decl = 0.006918_real64 - 0.399912_real64*cos(B)   + 0.070257_real64*sin(B) &
+             - 0.006758_real64*cos(2.0_real64*B) + 0.000907_real64*sin(2.0_real64*B) &
+             - 0.002697_real64*cos(3.0_real64*B) + 0.00148_real64 *sin(3.0_real64*B)
 
         ! Equation of Time [hours]
-        EoT_h = (0.000075d0 + 0.001868d0*cos(B)   - 0.032077d0*sin(B) &
-               - 0.014615d0*cos(2.0d0*B) - 0.04089d0 *sin(2.0d0*B)) * (229.18d0/60.0d0)
+        EoT_h = (0.000075_real64 + 0.001868_real64*cos(B)   - 0.032077_real64*sin(B) &
+               - 0.014615_real64*cos(2.0_real64*B) - 0.04089_real64 *sin(2.0_real64*B)) * (229.18_real64/60.0_real64)
 
         ! UTC fractional hour from local DOY (local = UTC + offset)
-        utc_h = mod((current_doy - 1.0d0) * 24.0d0 - self%utc_offset_hours + 48.0d0, 24.0d0)
+        utc_h = mod((current_doy - 1.0_real64) * 24.0_real64 - self%utc_offset_hours + 48.0_real64, 24.0_real64)
 
         ! Apparent Solar Time [h]: longitude correction (15 deg/h) + Equation of Time
-        solar_h = mod(utc_h + self%longitude / 15.0d0 + EoT_h + 48.0d0, 24.0d0)
+        solar_h = mod(utc_h + self%longitude / 15.0_real64 + EoT_h + 48.0_real64, 24.0_real64)
 
         ! Hour angle [rad]: 0 at solar noon
-        omega = (solar_h - 12.0d0) * pi_loc / 12.0d0
+        omega = (solar_h - 12.0_real64) * pi_loc / 12.0_real64
 
         ! Cosine of zenith angle
-        lat_rad = self%latitude * pi_loc / 180.0d0
+        lat_rad = self%latitude * pi_loc / 180.0_real64
         cos_theta = sin(lat_rad)*sin(decl) + cos(lat_rad)*cos(decl)*cos(omega)
 
-        self%Rs = max(0.0d0, S0_loc * max(0.0d0, cos_theta) * self%tau_atm)
+        self%Rs = max(0.0_real64, S0_loc * max(0.0_real64, cos_theta) * self%tau_atm)
     end subroutine update_solar_radiation
 
     !> Estimates downwelling longwave radiation from Ta and qa (Brutsaert 1975).
     !> \( \varepsilon_a = 1.24\,(e_a/T_a)^{1/7} \), \( R_{l\downarrow} = \varepsilon_a \sigma T_a^4 \)
     !> where \( e_a \) [hPa] is the near-surface vapor pressure derived from specific humidity.
     subroutine update_longwave_radiation(self, Ta, qa)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: Ta  ! air temperature [C]
         real(real64), intent(in) :: qa  ! specific humidity [kg/kg]
 
-        real(real64), parameter :: P_sfc = 101325.0d0  ! surface pressure [Pa]
-        real(real64), parameter :: eps_r = 0.622d0      ! ratio mol weight vapor/dry air
+        real(real64), parameter :: P_sfc = 101325.0_real64  ! surface pressure [Pa]
+        real(real64), parameter :: eps_r = 0.622_real64      ! ratio mol weight vapor/dry air
         real(real64) :: Ta_K, ea_hPa, eps_a
 
         Ta_K   = Ta + T0_K_atm
         ! Vapor pressure [hPa] from specific humidity
-        ea_hPa = qa * P_sfc / (eps_r + qa) * 0.01d0
+        ea_hPa = qa * P_sfc / (eps_r + qa) * 0.01_real64
         ! Brutsaert (1975) clear-sky emissivity
-        eps_a  = 1.24d0 * (ea_hPa / Ta_K)**(1.0d0/7.0d0)
-        eps_a  = min(eps_a, 1.0d0)
+        eps_a  = 1.24_real64 * (ea_hPa / Ta_K)**(1.0_real64/7.0_real64)
+        eps_a  = min(eps_a, 1.0_real64)
         self%Rl_down = eps_a * sigma_sb_atm * Ta_K**4
     end subroutine update_longwave_radiation
 
     !> Performs physical propagation of the 1D atmospheric column using vertical diffusion.
     !> Uses an implicit (Backward Euler) scheme for stability with 300s time steps.
     subroutine propagate_atmosphere(self, current_time)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: current_time
 
-        integer(int32) :: k, i, n
-        real(real64) :: dt, dz, Kz, alpha
-        real(real64), allocatable :: a(:), b(:), c(:), r_T(:), r_q(:)
+        integer(int32) :: k
+        real(real64) :: dt, Kz
         real(real64) :: u_ast, r_H, r_v
 
-        if (self%last_log_time < -9000.0d0) then
+        if (self%last_log_time < -9000.0_real64) then
             self%last_log_time = current_time
             return
         end if
         dt = current_time - self%last_log_time
-        if (dt <= 0.0d0) return
+        if (dt <= 0.0_real64) return
 
-        n = self%ensemble%n_nodes
-        allocate (a(n), b(n), c(n), r_T(n), r_q(n))
-
-        do k = 1, self%ensemble%n_members
+        do k = 1, self%ensemble%get_num_members()
             ! Estimate eddy diffusivity Kz from surface friction
-            call self%compute_friction_velocity(self%ensemble%members(k)%U(1), u_ast, r_H, r_v)
-            Kz = max(0.1d0, 0.4d0 * u_ast * 10.0d0) ! Kz at ~10m
-
-            ! Build tridiagonal matrix for implicit diffusion
-            ! T_i^{n+1} - T_i^n = dt * Kz * (T_{i+1} - 2*T_i + T_{i-1}) / dz^2
-            ! -alpha*T_{i-1} + (1+2*alpha)*T_i - alpha*T_{i+1} = T_i^n
-            do i = 2, n - 1
-                dz = self%ensemble%members(k)%z(i+1) - self%ensemble%members(k)%z(i)
-                alpha = Kz * dt / (dz**2)
-                a(i) = -alpha
-                b(i) = 1.0d0 + 2.0d0 * alpha
-                c(i) = -alpha
-                r_T(i) = self%ensemble%members(k)%T(i)
-                r_q(i) = self%ensemble%members(k)%q(i)
-            end do
-
-            ! Bottom BC (z=0): Dirichlet BC from soil surface
-            a(1) = 0.0d0
-            b(1) = 1.0d0
-            c(1) = 0.0d0
-            r_T(1) = self%Ts_ast
-            r_q(1) = self%qa_last ! Fallback or more sophisticated coupling if needed
-
-            ! Top BC (z=50m): Dirichlet (already set by apply_upper_bc)
-            a(n) = 0.0d0
-            b(n) = 1.0d0
-            c(n) = 0.0d0
-            r_T(n) = self%ensemble%members(k)%T(n)
-            r_q(n) = self%ensemble%members(k)%q(n)
-
-            ! Simple Thomas algorithm (Tridiagonal matrix solver)
-            do i = 2, n
-                alpha = a(i) / b(i-1)
-                b(i) = b(i) - alpha * c(i-1)
-                r_T(i) = r_T(i) - alpha * r_T(i-1)
-                r_q(i) = r_q(i) - alpha * r_q(i-1)
-            end do
-            self%ensemble%members(k)%T(n) = r_T(n) / b(n)
-            self%ensemble%members(k)%q(n) = r_q(n) / b(n)
-            do i = n - 1, 1, -1
-                self%ensemble%members(k)%T(i) = (r_T(i) - c(i) * self%ensemble%members(k)%T(i+1)) / b(i)
-                self%ensemble%members(k)%q(i) = (r_q(i) - c(i) * self%ensemble%members(k)%q(i+1)) / b(i)
-            end do
+            call self%compute_friction_velocity(self%ensemble%get_member_surface_wind(k), u_ast, r_H, r_v)
+            Kz = max(0.1_real64, 0.4_real64 * u_ast * 10.0_real64) ! Kz at ~10m
+            ! The soil surface holds the bottom; apply_upper_bc already set the top.
+            call self%ensemble%compute_member_diffusion(k, Kz, dt, self%Ts_ast, self%qa_last)
         end do
-
-        deallocate (a, b, c, r_T, r_q)
     end subroutine propagate_atmosphere
 
     !> Computes surface energy diagnostics and writes one row to the surface log CSV.
     subroutine write_surface_log(self, current_time, current_doy, Ta, qa, Ua)
-        implicit none
+        implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         real(real64), intent(in) :: current_time, current_doy, Ta, qa, Ua
 
@@ -756,21 +705,125 @@ contains
     !> Saturation vapor density [kg/m3] using Buck (1981) equations.
     !> Handles both water (T > 0) and ice (T <= 0) phases.
     pure function sat_vapor_density_atm(T_C) result(rho_vs)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: T_C
         real(real64) :: rho_vs
 
         real(real64) :: T_K, e_sat
 
         T_K = T_C + T0_K_atm
-        if (T_C > 0.0d0) then
+        if (T_C > 0.0_real64) then
             ! Buck (1981) for water
-            e_sat = 611.21d0 * exp(17.502d0 * T_C / (T_C + 240.97d0))
+            e_sat = 611.21_real64 * exp(17.502_real64 * T_C / (T_C + 240.97_real64))
         else
             ! Buck (1981) for ice
-            e_sat = 611.15d0 * exp(22.452d0 * T_C / (T_C + 272.55d0))
+            e_sat = 611.15_real64 * exp(22.452_real64 * T_C / (T_C + 272.55_real64))
         end if
         rho_vs = e_sat / (Rv_atm * T_K)
     end function sat_vapor_density_atm
+
+    !> Set any of the components given.
+    subroutine set_values_da_config(self, ensemble_size, max_height, num_nodes, csv_file, upper_bc_file, &
+            interval_seconds, sigma_T, sigma_q, sigma_U, z0, albedo, emissivity, &
+            Pmin, Pmax, lambda_soil, stomatal_resistance, reference_datetime, &
+            latitude, longitude, tau_atm, utc_offset_hours)
+        implicit none (type, external)
+        class(type_da_config), intent(inout) :: self
+        integer(int32), intent(in), optional :: ensemble_size
+        real(real64), intent(in), optional :: max_height
+        integer(int32), intent(in), optional :: num_nodes
+        character(len=256), intent(in), optional :: csv_file
+        character(len=256), intent(in), optional :: upper_bc_file
+        real(real64), intent(in), optional :: interval_seconds
+        real(real64), intent(in), optional :: sigma_T
+        real(real64), intent(in), optional :: sigma_q
+        real(real64), intent(in), optional :: sigma_U
+        real(real64), intent(in), optional :: z0
+        real(real64), intent(in), optional :: albedo
+        real(real64), intent(in), optional :: emissivity
+        real(real64), intent(in), optional :: Pmin
+        real(real64), intent(in), optional :: Pmax
+        real(real64), intent(in), optional :: lambda_soil
+        real(real64), intent(in), optional :: stomatal_resistance
+        character(len=32), intent(in), optional :: reference_datetime
+        real(real64), intent(in), optional :: latitude
+        real(real64), intent(in), optional :: longitude
+        real(real64), intent(in), optional :: tau_atm
+        real(real64), intent(in), optional :: utc_offset_hours
+
+        if (present(ensemble_size)) self%ensemble_size = ensemble_size
+        if (present(max_height)) self%max_height = max_height
+        if (present(num_nodes)) self%num_nodes = num_nodes
+        if (present(csv_file)) self%csv_file = csv_file
+        if (present(upper_bc_file)) self%upper_bc_file = upper_bc_file
+        if (present(interval_seconds)) self%interval_seconds = interval_seconds
+        if (present(sigma_T)) self%sigma_T = sigma_T
+        if (present(sigma_q)) self%sigma_q = sigma_q
+        if (present(sigma_U)) self%sigma_U = sigma_U
+        if (present(z0)) self%z0 = z0
+        if (present(albedo)) self%albedo = albedo
+        if (present(emissivity)) self%emissivity = emissivity
+        if (present(Pmin)) self%Pmin = Pmin
+        if (present(Pmax)) self%Pmax = Pmax
+        if (present(lambda_soil)) self%lambda_soil = lambda_soil
+        if (present(stomatal_resistance)) self%stomatal_resistance = stomatal_resistance
+        if (present(reference_datetime)) self%reference_datetime = reference_datetime
+        if (present(latitude)) self%latitude = latitude
+        if (present(longitude)) self%longitude = longitude
+        if (present(tau_atm)) self%tau_atm = tau_atm
+        if (present(utc_offset_hours)) self%utc_offset_hours = utc_offset_hours
+    end subroutine set_values_da_config
+
+    !> Copy out any of the components asked for.
+    subroutine get_values_da_config(self, ensemble_size, max_height, num_nodes, csv_file, upper_bc_file, &
+            interval_seconds, sigma_T, sigma_q, sigma_U, z0, albedo, emissivity, &
+            Pmin, Pmax, lambda_soil, stomatal_resistance, reference_datetime, &
+            latitude, longitude, tau_atm, utc_offset_hours)
+        implicit none (type, external)
+        class(type_da_config), intent(in) :: self
+        integer(int32), intent(inout), optional :: ensemble_size
+        real(real64), intent(inout), optional :: max_height
+        integer(int32), intent(inout), optional :: num_nodes
+        character(len=256), intent(inout), optional :: csv_file
+        character(len=256), intent(inout), optional :: upper_bc_file
+        real(real64), intent(inout), optional :: interval_seconds
+        real(real64), intent(inout), optional :: sigma_T
+        real(real64), intent(inout), optional :: sigma_q
+        real(real64), intent(inout), optional :: sigma_U
+        real(real64), intent(inout), optional :: z0
+        real(real64), intent(inout), optional :: albedo
+        real(real64), intent(inout), optional :: emissivity
+        real(real64), intent(inout), optional :: Pmin
+        real(real64), intent(inout), optional :: Pmax
+        real(real64), intent(inout), optional :: lambda_soil
+        real(real64), intent(inout), optional :: stomatal_resistance
+        character(len=32), intent(inout), optional :: reference_datetime
+        real(real64), intent(inout), optional :: latitude
+        real(real64), intent(inout), optional :: longitude
+        real(real64), intent(inout), optional :: tau_atm
+        real(real64), intent(inout), optional :: utc_offset_hours
+
+        if (present(ensemble_size)) ensemble_size = self%ensemble_size
+        if (present(max_height)) max_height = self%max_height
+        if (present(num_nodes)) num_nodes = self%num_nodes
+        if (present(csv_file)) csv_file = self%csv_file
+        if (present(upper_bc_file)) upper_bc_file = self%upper_bc_file
+        if (present(interval_seconds)) interval_seconds = self%interval_seconds
+        if (present(sigma_T)) sigma_T = self%sigma_T
+        if (present(sigma_q)) sigma_q = self%sigma_q
+        if (present(sigma_U)) sigma_U = self%sigma_U
+        if (present(z0)) z0 = self%z0
+        if (present(albedo)) albedo = self%albedo
+        if (present(emissivity)) emissivity = self%emissivity
+        if (present(Pmin)) Pmin = self%Pmin
+        if (present(Pmax)) Pmax = self%Pmax
+        if (present(lambda_soil)) lambda_soil = self%lambda_soil
+        if (present(stomatal_resistance)) stomatal_resistance = self%stomatal_resistance
+        if (present(reference_datetime)) reference_datetime = self%reference_datetime
+        if (present(latitude)) latitude = self%latitude
+        if (present(longitude)) longitude = self%longitude
+        if (present(tau_atm)) tau_atm = self%tau_atm
+        if (present(utc_offset_hours)) utc_offset_hours = self%utc_offset_hours
+    end subroutine get_values_da_config
 
 end module physics_governing_atmosphere_controller

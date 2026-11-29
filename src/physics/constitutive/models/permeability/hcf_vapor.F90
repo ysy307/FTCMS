@@ -2,13 +2,13 @@
 !> Saito, H., Šimůnek, J. and Mohanty, B.P. (2006)
 !> Numerical analysis of coupled water, vapor, and heat transport in the vadose zone, Vadose zone journal: VZJ, 5(2), pp. 784–800.
 submodule(models_hcf) hcf_vapor
-    implicit none
+    implicit none (type, external)
 contains
 
     !> Da is the diffusivity of water vapor in air (m2 s2 1) at tem- perature T (K) in Eq. (16)
     !> \(D_a = 2.12 \times 10^{-5} \left(\frac{T}{273.15}\right)^2 \)
     module subroutine calc_diffusivity_vapor_in_air(self, temperature, Da)
-        implicit none
+        implicit none (type, external)
         !> HCF object
         class(type_hcf_vapor), intent(in) :: self
         !> Temperature [degrees C]
@@ -18,15 +18,15 @@ contains
 
         real(real64) :: relative_temp
 
-        relative_temp = (temperature + TtoK) / 273.15d0
+        relative_temp = (temperature + TtoK) / 273.15_real64
 
-        Da = 2.12d-5 * relative_temp * relative_temp
+        Da = 2.12e-5_real64 * relative_temp * relative_temp
 
     end subroutine calc_diffusivity_vapor_in_air
 
     !> Reference: Eq. (15)
     module subroutine calc_tortuosity_factor_vapor(self, Qa, Qs, tau)
-        implicit none
+        implicit none (type, external)
         class(type_hcf_vapor), intent(in) :: self
         !> Air-filled porosity [-]
         real(real64), intent(in) :: Qa
@@ -35,18 +35,18 @@ contains
         !> Tortuosity factor [-]
         real(real64), intent(inout) :: tau
 
-        if (Qa <= 0.0d0 .or. Qs <= epsilon(0.0d0)) then
-            tau = 0.0d0
+        if (Qa <= 0.0_real64 .or. Qs <= epsilon(0.0_real64)) then
+            tau = 0.0_real64
             return
         end if
 
-        tau = Qa**(10.0d0 / 3.0d0) / Qs**2.0d0
+        tau = Qa**(10.0_real64 / 3.0_real64) / Qs**2.0_real64
 
     end subroutine calc_tortuosity_factor_vapor
 
     !> Reference: Eq. (19)
     module subroutine calc_enhancement_factor_vapor(self, Qw, Qs, fc, eta)
-        implicit none
+        implicit none (type, external)
         !> HCF object
         class(type_hcf_vapor), intent(in) :: self
         !> Water content [-]
@@ -60,19 +60,19 @@ contains
 
         real(real64) :: Qw_ratio
 
-        if (fc <= 0.0d0 .or. Qs <= epsilon(0.0d0)) then
-            eta = 1.0d0
+        if (fc <= 0.0_real64 .or. Qs <= epsilon(0.0_real64)) then
+            eta = 1.0_real64
             return
         end if
 
         Qw_ratio = Qw / Qs
 
-        eta = 9.5d0 + 3.0d0 * Qw_ratio - 8.5d0 * exp(-((1.0d0 + 2.6d0 / sqrt(fc)) * Qw_ratio)**4)
+        eta = 9.5_real64 + 3.0_real64 * Qw_ratio - 8.5_real64 * exp(-((1.0_real64 + 2.6_real64 / sqrt(fc)) * Qw_ratio)**4)
 
     end subroutine calc_enhancement_factor_vapor
 
     module subroutine calc_Kvh_vapor(self, state, Kvh)
-        implicit none
+        implicit none (type, external)
         class(type_hcf_vapor), intent(in) :: self
         !> `Temperature`, `Pressure`, `Air_content`, `Porosity`, `Relative_humidity`
         type(type_state), intent(in) :: state
@@ -82,17 +82,17 @@ contains
         real(real64) :: rho_water, rho_vapor_sat
         real(real64) :: temperature, pressure, air_content, porosity, rh
 
-        call state%air_content%get(air_content)
-        call state%porosity%get(porosity)
+        call state%get(air_content=air_content)
+        call state%get(porosity=porosity)
 
-        if (air_content <= 0.0d0 .or. porosity <= 0.0d0) then
-            Kvh = 0.0d0
+        if (air_content <= 0.0_real64 .or. porosity <= 0.0_real64) then
+            Kvh = 0.0_real64
             return
         end if
 
-        call state%temperature%get(temperature)
-        call state%pressure%get(pressure)
-        call state%relative_humidity%get(rh)
+        call state%get(temperature=temperature)
+        call state%get(pressure=pressure)
+        call state%get(relative_humidity=rh)
 
         call self%calc_diffusivity(temperature, Da)
         call self%calc_tortuosity_factor(air_content, porosity, tau)
@@ -105,7 +105,7 @@ contains
     end subroutine calc_Kvh_vapor
 
     module subroutine calc_KvT_vapor(self, state, KvT)
-        implicit none
+        implicit none (type, external)
         class(type_hcf_vapor), intent(in) :: self
         !> `Temperature`, `Pressure`, `Air_content`, `Porosity`, `Water_content`, `Relative_humidity`, `Mass_fraction_clay`
         type(type_state), intent(in) :: state
@@ -115,19 +115,19 @@ contains
         real(real64) :: rho_water, drho_vapor_sat_dT
         real(real64) :: temperature, pressure, air_content, porosity, water_content, mass_fraction_clay, rh
 
-        call state%air_content%get(air_content)
-        call state%porosity%get(porosity)
+        call state%get(air_content=air_content)
+        call state%get(porosity=porosity)
 
-        if (air_content <= 0.0d0 .or. porosity <= 0.0d0) then
-            KvT = 0.0d0
+        if (air_content <= 0.0_real64 .or. porosity <= 0.0_real64) then
+            KvT = 0.0_real64
             return
         end if
 
-        call state%temperature%get(temperature)
-        call state%pressure%get(pressure)
-        call state%water_content%get(water_content)
-        call state%relative_humidity%get(rh)
-        call state%mass_fraction_clay%get(mass_fraction_clay)
+        call state%get(temperature=temperature)
+        call state%get(pressure=pressure)
+        call state%get(water_content=water_content)
+        call state%get(relative_humidity=rh)
+        call state%get(mass_fraction_clay=mass_fraction_clay)
 
         call self%calc_diffusivity(temperature, Da)
         call self%calc_tortuosity_factor(air_content, porosity, tau)

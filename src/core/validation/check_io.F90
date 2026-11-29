@@ -1,6 +1,6 @@
 module core_validation_check_io
     use, intrinsic :: iso_fortran_env, only: int32
-    implicit none
+    implicit none (type, external)
     private
 
     public :: check_unit_writable
@@ -8,7 +8,7 @@ module core_validation_check_io
 contains
 
     function check_unit_writable(io_unit) result(can_write)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: io_unit
         logical :: can_write
 

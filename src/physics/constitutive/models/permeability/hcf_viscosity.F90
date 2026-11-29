@@ -1,10 +1,9 @@
 submodule(models_hcf) hcf_viscosity
-    use :: constitutive_laws, only:evaluate_water_viscosity_exponential, evaluate_water_viscosity_exponential_tangent, &
-        evaluate_water_viscosity_supercooled, evaluate_water_viscosity_supercooled_tangent
-    implicit none
+    use :: constitutive_laws, only:WATER_VISCOSITY_EXPONENTIAL, WATER_VISCOSITY_SUPERCOOLED
+    implicit none (type, external)
 contains
     module subroutine initialize_abst_hcf_viscosity(self, temperature_critical)
-        implicit none
+        implicit none (type, external)
         class(abst_hcf_viscosity), intent(inout) :: self
         real(real64), intent(in), optional :: temperature_critical
 
@@ -13,14 +12,14 @@ contains
         if (present(temperature_critical)) then
             temp_critical = temperature_critical
         else
-            temp_critical = 15.0d0
+            temp_critical = 15.0_real64
         end if
 
         call self%calc_mu(temp_critical, self%mu_zero)
     end subroutine initialize_abst_hcf_viscosity
 
     module subroutine calc_kr_abst_hcf_viscosity(self, temperature, kr, dkr_dT)
-        implicit none
+        implicit none (type, external)
         class(abst_hcf_viscosity), intent(in) :: self
         real(real64), intent(in) :: temperature
         real(real64), intent(inout) :: kr
@@ -40,7 +39,7 @@ contains
     end subroutine calc_kr_abst_hcf_viscosity
 
     module subroutine calc_mu_exponential(self, temperature, mu, dmu_dT)
-        implicit none
+        implicit none (type, external)
         class(type_hcf_viscosity_exp), intent(in) :: self
         real(real64), intent(in) :: temperature
         real(real64), intent(inout) :: mu
@@ -49,15 +48,15 @@ contains
         real(real64) :: dmu(1)
 
         if (present(dmu_dT)) then
-            call evaluate_water_viscosity_exponential_tangent(temperature, [1.0d0], mu, dmu)
+            call WATER_VISCOSITY_EXPONENTIAL%evaluate_tangent(temperature, [1.0_real64], mu, dmu)
             dmu_dT = dmu(1)
         else
-            call evaluate_water_viscosity_exponential(temperature, mu)
+            call WATER_VISCOSITY_EXPONENTIAL%evaluate(temperature, mu)
         end if
     end subroutine calc_mu_exponential
 
     module subroutine calc_mu_exponential_supercooled(self, temperature, mu, dmu_dT)
-        implicit none
+        implicit none (type, external)
         class(type_hcf_viscosity_supercool), intent(in) :: self
         real(real64), intent(in) :: temperature
         real(real64), intent(inout) :: mu
@@ -66,10 +65,10 @@ contains
         real(real64) :: dmu(1)
 
         if (present(dmu_dT)) then
-            call evaluate_water_viscosity_supercooled_tangent(temperature, [1.0d0], mu, dmu)
+            call WATER_VISCOSITY_SUPERCOOLED%evaluate_tangent(temperature, [1.0_real64], mu, dmu)
             dmu_dT = dmu(1)
         else
-            call evaluate_water_viscosity_supercooled(temperature, mu)
+            call WATER_VISCOSITY_SUPERCOOLED%evaluate(temperature, mu)
         end if
     end subroutine calc_mu_exponential_supercooled
 

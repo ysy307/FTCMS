@@ -1,8 +1,10 @@
 submodule(physics_governing_thermal) thermal_base
-    implicit none
+    use :: core_constants_ids, only: CONSTITUTIVE_PROPERTIES_DENSITY, CONSTITUTIVE_PROPERTIES_SPECIFIC_HEAT, &
+            CONSTITUTIVE_PROPERTIES_THERMAL_CONDUCTIVITY, CONSTITUTIVE_PROPERTIES_VOLUMETRIC_HEAT_CAPACITY
+    implicit none (type, external)
 contains
     module subroutine initialize_type_thermal(self, input, active_region_ids)
-        implicit none
+        implicit none (type, external)
         class(type_thermal), intent(inout) :: self
         type(type_input), intent(in) :: input
         integer(int32), intent(in) :: active_region_ids(:)
@@ -22,7 +24,7 @@ contains
 
         ! Initialize thermal physics components
 
-        num_materials = input%basic%num_materials
+        num_materials = input%get_num_materials()
         num_active_materials = size(active_region_ids)
 
         allocate (density_info(num_active_materials))
@@ -36,7 +38,7 @@ contains
         do j = 1, num_active_materials
             material_idx = 0
             do i = 1, num_materials
-                if (input%basic%materials(i)%id == active_region_ids(j)) then
+                if (input%get_material_id(i) == active_region_ids(j)) then
                     material_idx = i
                     exit
                 end if
@@ -56,13 +58,13 @@ contains
             call heat_capacity_info(j)%reset()
             call thermal_conductivity_info(j)%reset()
 
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES%DENSITY, &
+            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_DENSITY, &
                                           density_info(j))
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES%SPECIFIC_HEAT, &
+            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_SPECIFIC_HEAT, &
                                           specific_heat_info(j))
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES%VOLUMETRIC_HEAT_CAPACITY, &
+            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_VOLUMETRIC_HEAT_CAPACITY, &
                                           heat_capacity_info(j))
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES%THERMAL_CONDUCTIVITY, &
+            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_THERMAL_CONDUCTIVITY, &
                                           thermal_conductivity_info(j))
 
             call input_translator%execute(input, material_idx, wrf_model_info(j))
@@ -73,9 +75,9 @@ contains
         call self%initialize_from_configs(active_region_ids, density_info, &
                                           specific_heat_info, heat_capacity_info, thermal_conductivity_info, &
                                           wrf_model_info, hcf_model_info, gcc_model_info, &
-                                          input%basic%simulation_settings%calculate_type, &
-                                          input%basic%simulation_settings%calculate_dimension, &
-                                          input%basic%analysis_controls%enable_vapor_transport)
+                                          input%get_computation_type(), &
+                                          input%get_computation_dimension(), &
+                                          input%is_vapor_transport_enabled())
 
     end subroutine initialize_type_thermal
 
@@ -85,7 +87,7 @@ contains
                                                            configs_wrf, configs_hcf, configs_gcc, &
                                                            computation_type, computation_dimension, &
                                                            enable_vapor_transport)
-        implicit none
+        implicit none (type, external)
         class(type_thermal), intent(inout) :: self
         integer(int32), intent(in) :: active_region_ids(:)
         type(type_config_constitutive), intent(in) :: configs_density(:)
@@ -123,7 +125,7 @@ contains
     end subroutine initialize_type_thermal_from_configs
 
     module subroutine destroy_type_thermal(self)
-        implicit none
+        implicit none (type, external)
         class(type_thermal), intent(inout) :: self
 
         self%computation_dimension = 0

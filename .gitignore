@@ -76,8 +76,8 @@ bin/
 .gemini/
 *Build*/
 *EXTERNAL*/ 
-docs/api-docs/
-docs/superpowers/
+docs/
+!docs/pages
 Results/
 *tmp/
 *log/
@@ -88,6 +88,11 @@ third_party/*
 ProjectPath.dir
 .mcp.json
 AGENTS.md
+output/
+fortran-check/
+scripts/*
+!scripts/compile
+!scripts/install
 
 
 # === Specific Executables/Folders ===

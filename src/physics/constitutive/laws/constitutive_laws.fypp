@@ -98,7 +98,7 @@
         &  (l, r'Tortuosity exponent \(l\).')], &
         & [(h, r'Pressure head \(h\), m, negative.')], &
         & [('kr', (sp.erfc(u) / 2)**l * (sp.erfc(u + sigma / root_two) / 2)**2, r'Relative permeability \(k_r\).')], &
-        & constants=[(root_two, 'sqrt(2.0d0)', 'The square root of two.')])
+        & constants=[(root_two, 'sqrt(2.0_real64)', 'The square root of two.')])
 
     #! Durner dual porosity: h < 0; with alpha2 = alpha1 it is the dual van
     #! Genuchten model with a common alpha.
@@ -134,7 +134,7 @@
     #! ---- Liquid viscosity, ice impedance ------------------------------------
 
     #:set temperature = sympy_real('temperature')
-    #:set kelvin = (sympy_real('kelvin', positive=True), '273.15d0', 'Celsius to kelvin, K.')
+    #:set kelvin = (sympy_real('kelvin', positive=True), '273.15_real64', 'Celsius to kelvin, K.')
     #:set scale = sympy_real('viscosity_scale')
     #:set activation = sympy_real('activation')
     #:set WATER_VISCOSITY_EXPONENTIAL = sympy_law('water_viscosity_exponential', &
@@ -142,8 +142,8 @@
         & r'\mu=2.1\times10^{-6}\exp\left(\frac{1808.5}{T+273.15}\right)', r'\(T>-273.15\) C.', &
         & [], [(temperature, r'Temperature \(T\), C.')], &
         & [('viscosity', scale * sp.exp(activation / (temperature + kelvin[0])), r'Viscosity \(\mu\), Pa s.')], &
-        & constants=[(scale, '2.1d-6', 'Viscosity scale, Pa s.'), &
-        &            (activation, '1808.5d0', 'Activation temperature, K.'), kelvin])
+        & constants=[(scale, '2.1e-6_real64', 'Viscosity scale, Pa s.'), &
+        &            (activation, '1808.5_real64', 'Activation temperature, K.'), kelvin])
 
     #:set singular = sympy_real('singular_temperature')
     #:set exponent = sympy_real('exponent')
@@ -152,9 +152,9 @@
         & r'\mu=1.3788\times10^{-4}\left(\frac{T+273.15}{225.66}-1\right)^{-1.6438}', r'\(T>-47.49\) C.', &
         & [], [(temperature, r'Temperature \(T\), C.')], &
         & [('viscosity', scale * ((temperature + kelvin[0]) / singular - 1)**exponent, r'Viscosity \(\mu\), Pa s.')], &
-        & constants=[(scale, '1.3788d-4', 'Viscosity scale, Pa s.'), &
-        &            (singular, '225.66d0', 'Singular temperature, K.'), &
-        &            (exponent, '-1.6438d0', 'Power-law exponent.'), kelvin])
+        & constants=[(scale, '1.3788e-4_real64', 'Viscosity scale, Pa s.'), &
+        &            (singular, '225.66_real64', 'Singular temperature, K.'), &
+        &            (exponent, '-1.6438_real64', 'Power-law exponent.'), kelvin])
 
     #:set theta_w = sympy_real('theta_w')
     #:set theta_i = sympy_real('theta_i')
@@ -272,9 +272,9 @@
 !> Closed-form constitutive laws and their exact tangents.
 !>
 !> Every law of this module is stated once, as a SymPy expression in this
-!> file. `sympy.fypp` expands each into two pure routines: `evaluate_<law>`
-!> returns the value, and `evaluate_<law>_tangent` returns the value together
-!> with
+!> file. `sympy.fypp` expands each into a type with two pure bindings:
+!> `evaluate` returns the value, and `evaluate_tangent` returns the value
+!> together with
 !>
 !> \[
 !>   \mathrm{d}f=\sum_k\frac{\partial f}{\partial x_k}\,\mathrm{d}x_k
@@ -287,14 +287,22 @@
 !> with the models: a law is the smooth formula on one branch.
 module constitutive_laws
     use, intrinsic :: iso_fortran_env, only: real64
-    implicit none
+    implicit none (type, external)
     private
 
 #:for law in LAWS
-    public :: evaluate_${law['name']}$
+    !> ${law['summary']}$
+    type, public :: type_law_${law['name']}$
+    contains
+        procedure, public, pass(self) :: evaluate => evaluate_${law['name']}$
     #:if law['tangent']
-    public :: evaluate_${law['name']}$_tangent
+        procedure, public, pass(self) :: evaluate_tangent => evaluate_${law['name']}$_tangent
     #:endif
+    end type type_law_${law['name']}$
+
+    !> The law, for calling its `evaluate` and `evaluate_tangent`.
+    type(type_law_${law['name']}$), parameter, public :: ${law['name'].upper()}$ = type_law_${law['name']}$()
+
 #:endfor
 
 contains

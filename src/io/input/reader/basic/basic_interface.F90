@@ -1,13 +1,13 @@
 module io_input_basic
-    use, intrinsic :: iso_fortran_env
-    use :: core_parallel_mpi
+    use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
     use :: stdlib_strings, only:to_string, strip, ends_with
-    use :: stdlib_logger
-    use :: json_module, only:json_file
-    use :: module_core
-    use :: io_input_base, only:get_json_value, abst_input
+    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, hcf_viscosity_types, IC_TARGETS, &
+            nonlinear_criteria, nonlinear_logic, nonlinear_norm_criteria, nonlinear_solver, norm_types, PHYSICS_TYPES, &
+            physics_units, ERROR, swcc_models
+    use :: io_input_base, only:type_json_document, abst_input
+    use :: core_constants_ids, only: IC_TARGETS_COUNT, PHYSICS_TYPES_COUNT
     ! use :: module_physics
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_input_basic
@@ -26,29 +26,29 @@ module io_input_basic
         integer(int32) :: calculate_type
         integer(int32) :: calculate_dimension
     contains
-        procedure, pass(self) :: display => display_simulation_settings
+        procedure, public, pass(self) :: display => display_simulation_settings
     end type type_simulation_settings
 
     interface
         module subroutine display_simulation_settings(self)
-            implicit none
+            implicit none (type, external)
             class(type_simulation_settings) :: self
         end subroutine display_simulation_settings
     end interface
     !!------------------------------------------------------------------------------------------------------------------------------
     type :: type_analysis_controls
-        logical :: is_active(IC_TARGETS%NUM_ID)
+        logical :: is_active(IC_TARGETS_COUNT)
         logical :: enable_vapor_transport = .true.
         !> Whether the heat equation carries the sensible heat of the liquid flux.
         logical :: enable_heat_advection = .true.
         character(:), allocatable :: coupling_mode
     contains
-        procedure, pass(self) :: display => display_analysis_controls
+        procedure, public, pass(self) :: display => display_analysis_controls
     end type type_analysis_controls
 
     interface
         module subroutine display_analysis_controls(self)
-            implicit none
+            implicit none (type, external)
             class(type_analysis_controls) :: self
         end subroutine display_analysis_controls
     end interface
@@ -59,12 +59,12 @@ module io_input_basic
         character(:), allocatable :: integration_type
         real(real64), allocatable :: integration_points(:)
     contains
-        procedure, pass(self) :: display => display_geometry_settings
+        procedure, public, pass(self) :: display => display_geometry_settings
     end type type_geometry_settings
 
     interface
         module subroutine display_geometry_settings(self)
-            implicit none
+            implicit none (type, external)
             class(type_geometry_settings) :: self
 
         end subroutine display_geometry_settings
@@ -74,18 +74,18 @@ module io_input_basic
     type :: type_materials_water_characteristic_curve
         integer(int32) :: model_number = -1
         integer(int32) :: unit = -1
-        real(real64) :: theta_s = 0.0d0
-        real(real64) :: theta_r = 0.0d0
-        real(real64) :: alpha1 = 0.0d0
-        real(real64) :: n1 = 0.0d0
-        real(real64) :: m1 = 0.0d0
-        real(real64) :: w1 = 0.0d0
-        real(real64) :: h_crit = 0.0d0
-        real(real64) :: alpha2 = 0.0d0
-        real(real64) :: n2 = 0.0d0
-        real(real64) :: m2 = 0.0d0
-        real(real64) :: w2 = 0.0d0
-        real(real64) :: l = 0.0d0
+        real(real64) :: theta_s = 0.0_real64
+        real(real64) :: theta_r = 0.0_real64
+        real(real64) :: alpha1 = 0.0_real64
+        real(real64) :: n1 = 0.0_real64
+        real(real64) :: m1 = 0.0_real64
+        real(real64) :: w1 = 0.0_real64
+        real(real64) :: h_crit = 0.0_real64
+        real(real64) :: alpha2 = 0.0_real64
+        real(real64) :: n2 = 0.0_real64
+        real(real64) :: m2 = 0.0_real64
+        real(real64) :: w2 = 0.0_real64
+        real(real64) :: l = 0.0_real64
     end type type_materials_water_characteristic_curve
 
     type :: type_equilibrium_model
@@ -94,9 +94,9 @@ module io_input_basic
 
     type :: type_phase_change
         type(type_equilibrium_model) :: equilibrium_model
-        real(real64) :: segregation_potential = 0.0d0
-        real(real64) :: T_fringe_low = -1.0d0
-        real(real64) :: T_fringe_high = 0.0d0
+        real(real64) :: segregation_potential = 0.0_real64
+        real(real64) :: T_fringe_low = -1.0_real64
+        real(real64) :: T_fringe_high = 0.0_real64
     end type type_phase_change
 
     type :: type_hydraulic_conductivity_model
@@ -108,7 +108,7 @@ module io_input_basic
     end type type_hydraulic_conductivity_model
 
     type :: type_hydraulic_storage
-        real(real64) :: specific_storage = 0.0d0
+        real(real64) :: specific_storage = 0.0_real64
     end type type_hydraulic_storage
 
     type :: type_materials_gcc
@@ -139,7 +139,7 @@ module io_input_basic
     type :: type_material_settings
         integer(int32) :: id
         character(:), allocatable :: name
-        logical :: is_active(PHYSICS_TYPES%NUM_ID)
+        logical :: is_active(PHYSICS_TYPES_COUNT)
         integer(int32) :: phase
         type(type_materials_density) :: density
         type(type_materials_specific_heat) :: specific_heat
@@ -151,7 +151,7 @@ module io_input_basic
         type(type_hydraulic_conductivity_model) :: hydraulic_conductivity_model
         type(type_hydraulic_storage) :: hydraulic_storage
     contains
-        procedure, pass(self) :: display => display_material_settings
+        procedure, public, pass(self) :: display => display_material_settings
         ! procedure, pass(self) :: get_density_info => get_density_info_material_settings
         ! procedure, pass(self) :: get_specific_heat_info => get_specific_heat_info_material_settings
         ! procedure, pass(self) :: get_volumetric_heat_capacity_info => get_volumetric_heat_capacity_info_material_settings
@@ -163,7 +163,7 @@ module io_input_basic
 
     interface
         module subroutine display_material_settings(self)
-            implicit none
+            implicit none (type, external)
             class(type_material_settings), intent(in) :: self
         end subroutine display_material_settings
 
@@ -230,10 +230,10 @@ module io_input_basic
         type(type_convergence_criteria) :: residual
         type(type_convergence_criteria) :: update
         !> Conserved-quantity convergence tolerances (used when use_criteria == CONSERVED)
-        real(real64) :: atol_enthalpy = 1.0d2
-        real(real64) :: atol_density = 1.0d-3
-        real(real64) :: rtol_conserved = 1.0d-3
-        real(real64) :: residual_eps = 1.0d-1
+        real(real64) :: atol_enthalpy = 1.0e2_real64
+        real(real64) :: atol_density = 1.0e-3_real64
+        real(real64) :: rtol_conserved = 1.0e-3_real64
+        real(real64) :: residual_eps = 1.0e-1_real64
     end type type_convergence
 
     type :: type_nonlinear_solver
@@ -245,7 +245,7 @@ module io_input_basic
 
     type :: type_linear_solver
         integer(int32) :: max_iterations = 10000
-        real(real64) :: tolerance = 1.0d-6
+        real(real64) :: tolerance = 1.0e-6_real64
         !> Raw PETSc option string, inserted into the option database before
         !> KSPSetFromOptions. Anything -ksp_*/-pc_* accepts can be set here.
         character(len=512) :: petsc_options = ''
@@ -258,12 +258,12 @@ module io_input_basic
         type(type_nonlinear_solver) :: nonlinear_solver
         type(type_linear_solver) :: linear_solver
     contains
-        procedure, pass(self) :: display => display_parameters_solver_settings
+        procedure, public, pass(self) :: display => display_parameters_solver_settings
     end type
 
     interface
         module subroutine display_parameters_solver_settings(self)
-            implicit none
+            implicit none (type, external)
             class(type_solver_settings), intent(in) :: self
         end subroutine display_parameters_solver_settings
     end interface
@@ -276,25 +276,24 @@ module io_input_basic
     !> (`COEFFICIENT_EVALUATIONS` id). Whether a combination is implemented is
     !> decided by the engine, which refuses the ones it has no kernels for.
     type :: type_discretization_settings
-        integer(int32) :: space(PHYSICS_TYPES%NUM_ID) = 1
-        integer(int32) :: degree(PHYSICS_TYPES%NUM_ID) = 1
-        integer(int32) :: coefficient_evaluation(PHYSICS_TYPES%NUM_ID) = 1
+        integer(int32) :: space(PHYSICS_TYPES_COUNT) = 1
+        integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 1
+        integer(int32) :: coefficient_evaluation(PHYSICS_TYPES_COUNT) = 1
         !> Whether `Basic.json` stated the block, as opposed to the defaults.
         logical :: is_given = .false.
     contains
-        procedure, pass(self) :: display => display_discretization_settings
+        procedure, public, pass(self) :: display => display_discretization_settings
     end type type_discretization_settings
 
     interface
         module subroutine display_discretization_settings(self, is_active)
-            implicit none
+            implicit none (type, external)
             class(type_discretization_settings), intent(in) :: self
             logical, intent(in) :: is_active(:)
         end subroutine display_discretization_settings
     end interface
     !!------------------------------------------------------------------------------------------------------------------------------
     type :: type_input_basic
-        class(abst_input), pointer :: parent => null()
         character(:), allocatable :: file_name
         type(type_simulation_settings) :: simulation_settings
         type(type_analysis_controls) :: analysis_controls
@@ -304,56 +303,58 @@ module io_input_basic
         type(type_solver_settings) :: solver_settings
         type(type_discretization_settings) :: discretization_settings
     contains
-        procedure, pass(self) :: initialize => initialize_type_input_basic
-        procedure, pass(self) :: display => display_input_basic
+        procedure, public, pass(self) :: initialize => initialize_type_input_basic
+        procedure, public, pass(self) :: display => display_input_basic
     end type type_input_basic
 
     interface
         module subroutine read_simulation_settings(self, json)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
-            type(json_file), intent(inout) :: json
+            type(type_json_document), intent(inout) :: json
         end subroutine read_simulation_settings
 
         module subroutine read_analysis_controls(self, json)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
-            type(json_file), intent(inout) :: json
+            type(type_json_document), intent(inout) :: json
         end subroutine read_analysis_controls
 
         module subroutine read_geometry_settings(self, json)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
-            type(json_file), intent(inout) :: json
+            type(type_json_document), intent(inout) :: json
         end subroutine read_geometry_settings
 
         module subroutine read_materials(self, json)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
-            type(json_file), intent(inout) :: json
+            type(type_json_document), intent(inout) :: json
         end subroutine read_materials
 
         module subroutine read_solver_settings(self, json)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
-            type(json_file), intent(inout) :: json
+            type(type_json_document), intent(inout) :: json
         end subroutine read_solver_settings
 
         module subroutine read_discretization_settings(self, json)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
-            type(json_file), intent(inout) :: json
+            type(type_json_document), intent(inout) :: json
         end subroutine read_discretization_settings
     end interface
 
     interface
-        module subroutine initialize_type_input_basic(self)
-            implicit none
+        module subroutine initialize_type_input_basic(self, file_name)
+            implicit none (type, external)
             class(type_input_basic), intent(inout) :: self
+            !> Path of Basic.json.
+            character(len=*), intent(in) :: file_name
         end subroutine initialize_type_input_basic
 
         module subroutine display_input_basic(self)
-            implicit none
+            implicit none (type, external)
             class(type_input_basic), intent(in) :: self
         end subroutine display_input_basic
     end interface

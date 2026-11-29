@@ -3,10 +3,10 @@
 !> double precision real and integer components.
 !>
 module core_types_geometry_coordinate
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
     use :: stdlib_optval, only:optval
     use :: stdlib_strings, only:strip
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_coordinate_dp
@@ -16,12 +16,13 @@ module core_types_geometry_coordinate
     !> Represents a 3D coordinate with double precision components.
     !>
     type :: type_coordinate_dp
+        private
         !> The x-component of the coordinate.
-        real(real64) :: x = 0.0d0
+        real(real64) :: x = 0.0_real64
         !> The y-component of the coordinate.
-        real(real64) :: y = 0.0d0
+        real(real64) :: y = 0.0_real64
         !> The z-component of the coordinate.
-        real(real64) :: z = 0.0d0
+        real(real64) :: z = 0.0_real64
     contains
         procedure, private, pass(self) :: set_coordinate_dp
         procedure, private, pass(self) :: set_coordinate_dp_array
@@ -36,6 +37,7 @@ module core_types_geometry_coordinate
     !> Represents a 3D coordinate with integer components.
     !>
     type :: type_coordinate_int
+        private
         !> The x-component of the coordinate.
         integer(int32) :: x = 0
         !> The y-component of the coordinate.
@@ -62,7 +64,7 @@ contains
     !> Sets the coordinate components from individual scalar values.
     !>
     subroutine set_coordinate_dp(self, x_val, y_val, z_val)
-        implicit none
+        implicit none (type, external)
         !> The coordinate object to modify.
         class(type_coordinate_dp), intent(inout) :: self
         !> The new x-component value.
@@ -81,7 +83,7 @@ contains
     !> Sets the coordinate components from a 3-element array.
     !>
     subroutine set_coordinate_dp_array(self, value)
-        implicit none
+        implicit none (type, external)
         !> The coordinate object to modify.
         class(type_coordinate_dp), intent(inout) :: self
         !> A 3-element array containing the new x, y, and z values.
@@ -93,16 +95,16 @@ contains
     end subroutine set_coordinate_dp_array
 
     subroutine reset_coordinate_dp(self)
-        implicit none
+        implicit none (type, external)
         class(type_coordinate_dp), intent(inout) :: self
 
-        self%x = 0.0d0
-        self%y = 0.0d0
-        self%z = 0.0d0
+        self%x = 0.0_real64
+        self%y = 0.0_real64
+        self%z = 0.0_real64
     end subroutine reset_coordinate_dp
 
     subroutine to_array_coordinate_dp(self, arr)
-        implicit none
+        implicit none (type, external)
         class(type_coordinate_dp), intent(in) :: self
         real(real64), intent(inout) :: arr(3)
 
@@ -112,7 +114,7 @@ contains
     end subroutine to_array_coordinate_dp
 
     subroutine display_coordinate_dp(self, unit_in, label_in)
-        implicit none
+        implicit none (type, external)
         class(type_coordinate_dp), intent(in) :: self
         integer(int32), intent(in), optional :: unit_in
         character(len=*), intent(in), optional :: label_in
@@ -136,7 +138,7 @@ contains
     !> Sets the coordinate components from individual scalar values.
     !>
     subroutine set_coordinate_int(self, x_val, y_val, z_val)
-        implicit none
+        implicit none (type, external)
         !> The coordinate object to modify.
         class(type_coordinate_int), intent(inout) :: self
         !> The new x-component value.
@@ -155,7 +157,7 @@ contains
     !> Sets the coordinate components from a 3-element array.
     !>
     subroutine set_coordinate_int_array(self, value)
-        implicit none
+        implicit none (type, external)
         !> The coordinate object to modify.
         class(type_coordinate_int), intent(inout) :: self
         !> A 3-element array containing the new x, y, and z values.
@@ -167,7 +169,7 @@ contains
     end subroutine set_coordinate_int_array
 
     subroutine reset_coordinate_int(self)
-        implicit none
+        implicit none (type, external)
         class(type_coordinate_int), intent(inout) :: self
 
         self%x = 0
@@ -176,7 +178,7 @@ contains
     end subroutine reset_coordinate_int
 
     subroutine to_array_coordinate_int(self, arr)
-        implicit none
+        implicit none (type, external)
         class(type_coordinate_int), intent(in) :: self
         integer(int32), intent(inout) :: arr(3)
 
@@ -186,7 +188,7 @@ contains
     end subroutine to_array_coordinate_int
 
     subroutine display_coordinate_int(self, unit_in, label_in)
-        implicit none
+        implicit none (type, external)
         class(type_coordinate_int), intent(in) :: self
         integer(int32), intent(in), optional :: unit_in
         character(len=*), intent(in), optional :: label_in

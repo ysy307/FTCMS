@@ -1,10 +1,9 @@
 module module_constitutive
-    use :: constitutive_constants
-    use :: physics_constitutive_base
-    use :: constitutive_materials_manager
-    use :: constitutive_models_manager
-    use :: physics_constitutive_manager
+    use :: constitutive_constants, only: gravity_acceleration, reference_water_density, tangent_pressure, tangent_temperature
+    use :: physics_constitutive_manager, only: type_constitutive_manager
 
-    implicit none
+    implicit none (type, external)
+    private
+    public :: gravity_acceleration, reference_water_density, tangent_pressure, tangent_temperature, type_constitutive_manager
 
 end module module_constitutive

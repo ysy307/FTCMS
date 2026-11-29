@@ -1,9 +1,10 @@
 module physics_governing_thermal
-    use, intrinsic :: iso_fortran_env
-    use :: module_core
+    use, intrinsic :: iso_fortran_env, only: int32, real64
+    use :: module_core, only: comp_types, constitutive_properties, type_config_constitutive, type_config_gcc, type_config_hcf, &
+            type_config_wrf, type_state, type_state_thc
     use :: module_input, only:type_input, input_translator
     use :: module_constitutive, only:type_constitutive_manager
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_thermal
@@ -34,7 +35,7 @@ module physics_governing_thermal
 
     interface
         module subroutine calc_enthalpy_density_thermal(self, material_id, state, U, tangent)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(in) :: state
@@ -43,7 +44,7 @@ module physics_governing_thermal
         end subroutine calc_enthalpy_density_thermal
 
         module subroutine calc_density_water_thermal(self, state, rho_water)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: rho_water
@@ -51,7 +52,7 @@ module physics_governing_thermal
         end subroutine calc_density_water_thermal
 
         module subroutine calc_density_ice_thermal(self, state, rho_ice)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: rho_ice
@@ -59,7 +60,7 @@ module physics_governing_thermal
         end subroutine calc_density_ice_thermal
 
         module subroutine update_water_phases_thermal(self, material_id, state)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(inout) :: state
@@ -67,7 +68,7 @@ module physics_governing_thermal
         end subroutine update_water_phases_thermal
 
         module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(inout) :: state
@@ -79,7 +80,7 @@ module physics_governing_thermal
 
 
         module subroutine calc_specific_heat_water_thermal(self, state, c_w)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: c_w
@@ -88,7 +89,7 @@ module physics_governing_thermal
 
     interface
         module subroutine initialize_type_thermal(self, input, active_region_ids)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(inout) :: self
             type(type_input), intent(in) :: input
             integer(int32), intent(in) :: active_region_ids(:)
@@ -115,7 +116,7 @@ module physics_governing_thermal
                                                                configs_wrf, configs_hcf, configs_gcc, &
                                                                computation_type, computation_dimension, &
                                                                enable_vapor_transport)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(inout) :: self
             !> Region identifiers the material laws belong to, one per configuration.
             integer(int32), intent(in) :: active_region_ids(:)
@@ -142,7 +143,7 @@ module physics_governing_thermal
         end subroutine initialize_type_thermal_from_configs
 
         module subroutine destroy_type_thermal(self)
-            implicit none
+            implicit none (type, external)
             class(type_thermal), intent(inout) :: self
 
         end subroutine destroy_type_thermal

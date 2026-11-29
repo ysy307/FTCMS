@@ -1,33 +1,33 @@
 submodule(models_wrf) wrf_ko
-    implicit none
+    implicit none (type, external)
 contains
     module subroutine calculate_wrf_ko(self, h, Qw)
-        implicit none
+        implicit none (type, external)
         class(type_wrf_ko), intent(in) :: self
         real(real64), intent(in) :: h
         real(real64), intent(inout) :: Qw
 
-        if (h < 0.0d0) then
-            Qw = self%config%theta_r + (self%config%theta_s - self%config%theta_r) &
-                 * 0.5d0 * erfc(log(h / self%config%alpha1) / (self%config%n1 * sqrt(2.0d0)))
+        if (h < 0.0_real64) then
+            Qw = self%theta_r + (self%theta_s - self%theta_r) &
+                 * 0.5_real64 * erfc(log(h / self%alpha1) / (self%n1 * sqrt(2.0_real64)))
         else
-            Qw = self%config%theta_s
+            Qw = self%theta_s
         end if
 
     end subroutine calculate_wrf_ko
 
     module subroutine calculate_wrf_ko_derivative(self, h, dQw_dh)
-        implicit none
+        implicit none (type, external)
         class(type_wrf_ko), intent(in) :: self
         real(real64), intent(in) :: h
         real(real64), intent(inout) :: dQw_dh
 
-        if (h < 0.0d0) then
-            dqw_dh = -(self%config%theta_s - self%config%theta_r) * &
-                     exp(-(log(h / self%config%alpha1))**2.0d0 / (2.0d0 * self%config%n1**2.0d0)) / &
-                     (sqrt(2.0d0 * pi) * h * self%config%n1)
+        if (h < 0.0_real64) then
+            dqw_dh = -(self%theta_s - self%theta_r) * &
+                     exp(-(log(h / self%alpha1))**2.0_real64 / (2.0_real64 * self%n1**2.0_real64)) / &
+                     (sqrt(2.0_real64 * pi) * h * self%n1)
         else
-            dqw_dh = 0.0d0
+            dqw_dh = 0.0_real64
         end if
     end subroutine calculate_wrf_ko_derivative
 

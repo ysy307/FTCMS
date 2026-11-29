@@ -75,18 +75,3 @@ PetscErrorCode ftcms_dm_add_boundary_natural(DM dm, const char name[], const cha
   if (g0) PetscCall(PetscWeakFormSetIndexBdJacobian(wf, label, value, field, field, 0, 0, g0, 0, NULL, 0, NULL, 0, NULL));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
-
-/* Interpolate analytic functions, one per field, into a vector of `dm`.
- *
- * PETSc applies each field's own dual functionals, so an H(div) field receives
- * the facet normal moments of the given vector function rather than its point
- * values. That is the only way to state a flux condition on an RT field, and
- * it is why this cannot be written as a VecSetValues loop on the Fortran side.
- *
- * `funcs` holds one pointer per field of `dm`; `ctxs` may be NULL. */
-PetscErrorCode ftcms_dm_project_function(DM dm, PetscReal time, PetscErrorCode (**funcs)(PetscInt, PetscReal, const PetscReal[], PetscInt, PetscScalar *, void *), void **ctxs, InsertMode mode, Vec x)
-{
-  PetscFunctionBegin;
-  PetscCall(DMProjectFunction(dm, time, funcs, ctxs, mode, x));
-  PetscFunctionReturn(PETSC_SUCCESS);
-}

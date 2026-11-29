@@ -3,7 +3,7 @@ module types_config_conditions
         type_config_bc
     use :: types_config_conditions_initial, only: &
         type_config_ic
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_config_bc

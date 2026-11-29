@@ -1,9 +1,9 @@
 submodule(boundary_strategy) strategy_flux
-    implicit none
+    implicit none (type, external)
 contains
 
     module subroutine evaluate_flux_bc(self, current_time, u_curr, result)
-        implicit none
+        implicit none (type, external)
         class(type_bc_flux), intent(inout) :: self
         real(real64), intent(in) :: current_time
         real(real64), intent(in) :: u_curr

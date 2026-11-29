@@ -14,7 +14,6 @@ target_sources(SOLVER_INPUT PRIVATE
 
     # --- Basic ---
     reader/basic/basic_base.F90
-    reader/basic/basic_interface.F90
     reader/basic/basic_simulation_setting.F90
     reader/basic/basic_analysis_controls.F90
     reader/basic/basic_geometry_settings.F90
@@ -24,29 +23,24 @@ target_sources(SOLVER_INPUT PRIVATE
 
     # --- Conditions ---
     reader/conditions/conditions_base.F90
-    reader/conditions/conditions_interface.F90
     reader/conditions/conditions_time_controls.F90
     reader/conditions/conditions_boundary.F90
     reader/conditions/conditions_initial.F90
 
     # --- Output ---
-    reader/output/output_interface.F90
     reader/output/output_fields.F90
     reader/output/output_history.F90
     reader/output/output_standard.F90
 
     # --- Geometry ---
     reader/geometry/geometry_base.F90
-    reader/geometry/geometry_interface.F90
 
     # Input manager
-    reader/assimilation/assimilation_settings.F90
     reader/input_manager.F90
 
     # ----------------------------
     # Translator layer
     # ----------------------------
-    translator/translator_interface.F90
     translator/translator_basic.F90
     translator/translator_conditions.F90
     translator/translator_output.F90

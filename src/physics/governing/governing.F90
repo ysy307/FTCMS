@@ -3,9 +3,7 @@ module module_governing
         type_thermal
     use :: physics_governing_hydraulic, only: &
         type_hydraulic
-    use :: governing_atmosphere
-    use :: module_boundary
-    implicit none
-    public
-
+    implicit none (type, external)
+    private
+    public :: type_thermal, type_hydraulic
 end module module_governing

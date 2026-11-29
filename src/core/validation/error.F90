@@ -5,23 +5,32 @@
 module core_validation_error
     use, intrinsic :: iso_fortran_env, only: int32, error_unit
     use :: stdlib_strings, only:to_string, strip
-    use :: core_constants, only:ERROR_CODES, type_constant_error
-    implicit none
+    use :: core_constants_error, only: ERROR_CODES
+    implicit none (type, external)
     private
 
-    public :: raise_error
+    !> Reports an error code with its message and stops execution.
+    type, public :: type_error
+    contains
+        procedure, public, pass(self) :: raise => raise_error
+    end type type_error
+
+    !> The error reporter.
+    type(type_error), parameter, public :: ERROR = type_error()
 
 contains
 
     !> Raise an error, format the message, and stop execution.
     !>
     !> Usage:
-    !>   call raise_error(ERROR_CODES%FILE_MISSING, opt="data.txt", scope="mod:sub", line=__LINE__)
+    !>   call ERROR%raise(ERROR_CODES_FILE_MISSING, opt="data.txt", scope="mod:sub", line=__LINE__)
     !>
-    subroutine raise_error(err, opt, scope, line)
-        implicit none
-        !> The error constant object (e.g. ERROR_CODES%FILE_MISSING)
-        type(type_constant_error), intent(in) :: err
+    subroutine raise_error(self, code, opt, scope, line)
+        implicit none (type, external)
+        !> The error reporter
+        class(type_error), intent(in) :: self
+        !> The error code (e.g. ERROR_CODES_FILE_MISSING)
+        integer(int32), intent(in) :: code
         !> String to replace '{}' in the message template
         character(*), optional, intent(in) :: opt
         !> Scope name (e.g. 'module_name:procedure_name')
@@ -36,15 +45,15 @@ contains
         ! 1. Base Message Construction
         if (present(opt)) then
             ! replace_placeholder now handles stripming correctly
-            msg_body = replace_placeholder(err%message, opt)
+            msg_body = replace_placeholder(ERROR_CODES%message(code), opt)
         else
-            msg_body = strip(err%message)
+            msg_body = strip(ERROR_CODES%message(code))
         end if
 
         ! 2. Start constructing the full message
         ! Format: "# 901(INPUT_DIR_MISSING): Message body"
-        full_msg = "# "//strip(to_string(err%ID))// &
-                   "("//strip(strip(err%name))//"): "//msg_body
+        full_msg = "# "//strip(to_string(code))// &
+                   "("//ERROR_CODES%to_name(code)//"): "//msg_body
 
         ! 3. Add Scope and Line info
         ! Format: " [scope:line]" or " [scope]" or " [Line:line]"
@@ -72,7 +81,7 @@ contains
         ! 4. Print detailed context and stop execution
         write (error_unit, '(A)') strip(full_msg)
         flush (error_unit)
-        error stop err%ID
+        error stop code
 
     end subroutine raise_error
 
@@ -83,6 +92,7 @@ contains
     !> Simple Pure placeholder replacer for '{}'
     !> Returns an allocated string of the exact required length.
     pure function replace_placeholder(tmpl, val) result(res)
+        implicit none (type, external)
         character(*), intent(in) :: tmpl, val
         character(:), allocatable :: res
         integer(int32) :: idx

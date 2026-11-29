@@ -2,15 +2,13 @@ module constitutive_models_manager
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: iapws, only:type_iapws97, type_iapws06
     use :: constitutive_constants, only: SUCTION_BLEND_EPS => suction_blend_epsilon
-    use :: module_core
-    use :: models_wrf
-    use :: models_hcf
-    use :: models_phase_change_gcc
-    use :: models_phase_change_fusion
-    use :: models_phase_change_vaporization
-    use :: models_phase_change_manager
+    use :: module_core, only: type_config_gcc, type_config_hcf, type_config_wrf, type_state
+    use :: models_wrf, only: holder_wrfs
+    use :: models_hcf, only: holder_hcfs
+    use :: models_phase_change_gcc, only: holder_gccs
+    use :: models_phase_change_manager, only: type_phase_manager
     use :: models_segregation_potential, only: type_segregation_potential
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_models_manager
@@ -49,7 +47,7 @@ module constitutive_models_manager
 contains
 
     subroutine initialize(self, material_id, config_wrf, config_hcf, config_gcc, water, ice)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(inout) :: self
         integer(int32), intent(in) :: material_id
         type(type_config_wrf), intent(in), optional :: config_wrf
@@ -57,6 +55,8 @@ contains
         type(type_config_gcc), intent(in), optional :: config_gcc
         type(type_iapws97), intent(in), optional, target :: water
         type(type_iapws06), intent(in), optional, target :: ice
+
+        real(real64) :: segregation_potential, fringe_low, fringe_high
 
         if (present(config_wrf)) then
             call self%wrf%initialize(config_wrf)
@@ -66,22 +66,22 @@ contains
         end if
         if (present(config_gcc) .and. present(water) .and. present(ice)) then
             call self%gcc%initialize(material_id, config_gcc, water, ice)
-            if (config_gcc%segregation_potential > 0.0d0) then
-                call self%segregation%initialize(config_gcc%segregation_potential, &
-                                                 T_fringe_low=config_gcc%T_fringe_low, &
-                                                 T_fringe_high=config_gcc%T_fringe_high)
+            call config_gcc%get_values(segregation_potential=segregation_potential, T_fringe_low=fringe_low, &
+                                       T_fringe_high=fringe_high)
+            if (segregation_potential > 0.0_real64) then
+                call self%segregation%initialize(segregation_potential, T_fringe_low=fringe_low, T_fringe_high=fringe_high)
             end if
         end if
 
-        if (allocated(self%wrf%p) .and. allocated(self%gcc%p)) then
-            if (self%wrf%p%is_initialized() .and. self%gcc%p%is_initialized()) then
-                call self%phase_manager%initialize(self%gcc%p, self%wrf%p, water, ice)
+        if (self%wrf%is_set() .and. self%gcc%is_set()) then
+            if (self%wrf%is_initialized() .and. self%gcc%is_initialized()) then
+                call self%phase_manager%initialize(self%gcc, self%wrf, water, ice)
             end if
         end if
     end subroutine initialize
 
     subroutine update_water_phases(self, state)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(inout) :: state
 
@@ -90,7 +90,7 @@ contains
 
     subroutine project_ice_content(self, state, projected_ice, ice_increment, equilibrium_error, active_bound, &
                                     dice_dT, dice_dP)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: projected_ice
@@ -105,7 +105,7 @@ contains
     end subroutine project_ice_content
 
     subroutine calc_conserved_target(self, state, target_total_water, available)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: target_total_water
@@ -115,7 +115,7 @@ contains
     end subroutine calc_conserved_target
 
     subroutine solve_local_conserved_equilibrium(self, state, target_total_water, new_pressure, new_ice, converged)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(in) :: target_total_water
@@ -127,24 +127,24 @@ contains
     end subroutine solve_local_conserved_equilibrium
 
     subroutine calc_Kflh(self, state, Kflh, log_tangent)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kflh
         !> \((\partial\ln K/\partial p_w,\partial\ln K/\partial T)\); overwritten on exit when present
         real(real64), intent(inout), optional :: log_tangent(2)
 
-        call self%hcf%p%calc_Kflh(state, Kflh, log_tangent)
+        call self%hcf%calc_Kflh(state, Kflh, log_tangent)
     end subroutine calc_Kflh
 
     !> Thermal liquid conductivity from the surface-tension relation.
     subroutine calc_KlT(self, state, KlT)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KlT
 
-        call self%hcf%p%calc_KlT(state, KlT)
+        call self%hcf%calc_KlT(state, KlT)
     end subroutine calc_KlT
 
     !> dh/dT [m/K] of the generalized head h = -psi_eff/(rho_std g): the
@@ -153,7 +153,7 @@ contains
     !> the pressure solve accounts for the cryosuction flux's dependence on
     !> the freezing-front temperature.
     subroutine calc_cryo_head_dT(self, state, dh_dT)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dh_dT
@@ -164,7 +164,7 @@ contains
     !> Freezing-interface level set consistent with calc_phase_split's own
     !> switch; see type_fusion%calc_freezing_level_set for the definition.
     subroutine calc_freezing_level_set(self, state, phi)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: phi
@@ -173,25 +173,25 @@ contains
     end subroutine calc_freezing_level_set
 
     subroutine calc_Kvh(self, state, Kvh)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kvh
 
-        call self%hcf%p%calc_Kvh(state, Kvh)
+        call self%hcf%calc_Kvh(state, Kvh)
     end subroutine calc_Kvh
 
     subroutine calc_KvT(self, state, KvT)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KvT
 
-        call self%hcf%p%calc_KvT(state, KvT)
+        call self%hcf%calc_KvT(state, KvT)
     end subroutine calc_KvT
 
     subroutine calc_latent_heat_fusion(self, state, L_fusion)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: L_fusion
@@ -200,7 +200,7 @@ contains
     end subroutine calc_latent_heat_fusion
 
     subroutine calc_latent_heat_vaporization(self, state, L_vaporization, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: L_vaporization
@@ -211,7 +211,7 @@ contains
     end subroutine calc_latent_heat_vaporization
 
     subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: saturation_pressure
@@ -223,7 +223,7 @@ contains
     end subroutine calc_saturation_pressure
 
     subroutine calc_pressure_ice_water_derivative(self, state, deriv)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv
@@ -232,7 +232,7 @@ contains
     end subroutine calc_pressure_ice_water_derivative
 
     subroutine calc_cryo_suction_deriv_T(self, state, deriv)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv
@@ -241,12 +241,12 @@ contains
     end subroutine calc_cryo_suction_deriv_T
 
     subroutine calc_lscheme_capacity(self, capacity)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         real(real64), intent(inout) :: capacity
 
-        capacity = 0.0d0
-        if (allocated(self%wrf%p)) call self%wrf%p%calc_lscheme_capacity(capacity)
+        capacity = 0.0_real64
+        if (self%wrf%is_set()) call self%wrf%calc_lscheme_capacity(capacity)
     end subroutine calc_lscheme_capacity
 
     !> Weights of the generalized suction p_c* = max(P_aw, P_iw) with respect to its
@@ -256,26 +256,26 @@ contains
     !> Uses the same smooth max as the water-retention evaluation. With no cryogenic
     !> model (psi_cryo = 0) it returns w_cap = 1, w_cryo = 0 (ordinary unfrozen flow).
     subroutine calc_suction_weights(self, state, w_cap, w_cryo)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: w_cap, w_cryo
 
         real(real64) :: pressure, psi_cap, psi_cryo, delta, denom
 
-        call state%pressure%get(pressure)
-        psi_cap = max(0.0d0, -pressure)
-        psi_cryo = 0.0d0
+        call state%get(pressure=pressure)
+        psi_cap = max(0.0_real64, -pressure)
+        psi_cryo = 0.0_real64
         call self%gcc%calc(state, psi_cryo)
 
         delta = psi_cap - psi_cryo
         denom = sqrt(delta*delta + SUCTION_BLEND_EPS*SUCTION_BLEND_EPS)
-        w_cap = 0.5d0*(1.0d0 + delta/denom)
-        w_cryo = 0.5d0*(1.0d0 - delta/denom)
+        w_cap = 0.5_real64*(1.0_real64 + delta/denom)
+        w_cryo = 0.5_real64*(1.0_real64 - delta/denom)
     end subroutine calc_suction_weights
 
     subroutine calc_segregation_sink(self, state, grad_T_magnitude, S_seg)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(in) :: grad_T_magnitude
@@ -285,7 +285,7 @@ contains
     end subroutine calc_segregation_sink
 
     pure function is_segregation_active(self) result(active)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         logical :: active
 
@@ -295,11 +295,11 @@ contains
     ! Returns .true. when a GCC model is active. The hydraulic element uses
     ! it does not add a separate cryogenic Darcy driving term.
     pure function has_cryo_transport(self) result(active)
-        implicit none
+        implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         logical :: active
 
-        active = allocated(self%gcc%p)
+        active = self%gcc%is_set()
     end function has_cryo_transport
 
 end module constitutive_models_manager

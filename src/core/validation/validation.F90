@@ -1,6 +1,5 @@
 module core_validation
-    use :: core_validation_error, only: &
-        raise_error
+    use :: core_validation_error, only: ERROR
     use :: core_check_nan, only: &
         has_nan
     use :: core_check_range, only: &
@@ -9,7 +8,7 @@ module core_validation
         check_match_length
     use :: core_validation_check_io, only: &
         check_unit_writable
-    implicit none
-    public
-
+    implicit none (type, external)
+    private
+    public :: ERROR, has_nan, value_in_range, check_match_length, check_unit_writable
 end module core_validation

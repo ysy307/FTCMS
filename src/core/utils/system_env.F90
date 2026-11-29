@@ -1,16 +1,14 @@
 module core_utils_system_env
-#ifdef _MPI
-    use :: core_parallel_mpi
-#endif
     use, intrinsic :: iso_fortran_env, only: int32
-    implicit none
+    use :: core_parallel_mpi, only: type_communicator
+    implicit none (type, external)
     private
     public :: get_env_string
 
 contains
 
     subroutine get_env_string(env_var_name, value, status)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: env_var_name
         character(len=:), allocatable, intent(inout) :: value
         integer(int32), intent(inout), optional :: status
@@ -18,30 +16,23 @@ contains
         character(len=2048) :: buffer
         integer(int32) :: nulpos
         integer(int32) :: stat
-#ifdef _MPI
-        integer(int32) :: my_rank, ierr
+        integer(int32) :: ierr
+        type(type_communicator) :: world
 
-        call MPI_Comm_rank(MPI_COMM_WORLD, my_rank, ierr)
-#endif
         if (allocated(value)) deallocate (value)
 
         ! Initialize variables
         buffer = ''
         stat = 0
 
-        ! Rank 0 reads the environment variable
-#ifdef _MPI
-        if (my_rank == 0) then
-#endif
+        ! Rank 0 reads the environment variable and every rank gets its answer.
+        if (world%get_rank() == 0) then
             call get_environment_variable(env_var_name, buffer, status=stat)
             if (stat /= 0) buffer = ''
-#ifdef _MPI
         end if
-
-        ! Broadcast status and buffer to all ranks
-        call MPI_Bcast(stat, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, ierr)
-        call MPI_Bcast(buffer, len(buffer), MPI_CHARACTER, 0, MPI_COMM_WORLD, ierr)
-#endif
+        call world%broadcast(stat, 0, ierr)
+        if (ierr == 0) call world%broadcast(buffer, 0, ierr)
+        if (ierr /= 0) error stop "MPI could not broadcast an environment variable"
 
         ! Set optional status uniformly across all ranks
         if (present(status)) status = stat

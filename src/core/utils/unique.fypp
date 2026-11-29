@@ -10,10 +10,9 @@
 !> elements in integer arrays of various kinds.
 !>
 module core_unique
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int16, int32, int64, int8
     use :: stdlib_sorting, only:sort
-    use :: core_allocate, only:allocate_array
-    implicit none
+    implicit none (type, external)
     private
 
     public :: unique
@@ -31,7 +30,7 @@ contains
         !> Finds the unique elements in an ${kind_name}$ array and returns them in sorted order.
         !>
         subroutine unique_${kind_name}$ (array, unique_array)
-            implicit none
+            implicit none (type, external)
             !> The input array of ${kind_name}$ integers.
             integer(${kind_name}$), intent(in) :: array(:)
             !> An allocatable output array that will contain the sorted unique elements.
@@ -41,7 +40,8 @@ contains
             integer(${count_kind}$) :: i, count
 
             if (size(array) == 0) then
-                call allocate_array(unique_array, 0_${count_kind}$)
+                if (allocated(unique_array)) deallocate (unique_array)
+                allocate (unique_array(0_${count_kind}$))
                 return
             end if
 
@@ -60,7 +60,8 @@ contains
             ! ==========================================================
             ! Second pass: Populate the output array with unique elements
             ! ==========================================================
-            call allocate_array(unique_array, count)
+            if (allocated(unique_array)) deallocate (unique_array)
+            allocate (unique_array(count))
 
             if (count > 0) then
                 unique_array(1) = sorted_array(1)

@@ -1,7 +1,8 @@
 module boundary_data_provider
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: module_core
-    implicit none
+    use :: module_core, only: bc_data_providers, type_config_bc
+    use :: core_deallocate, only: deallocate_array
+    implicit none (type, external)
     private
 
     public :: abst_bc_data
@@ -14,44 +15,39 @@ module boundary_data_provider
     integer(int32), parameter :: BC_DATA_SIZE = 5
 
     type, abstract :: abst_bc_data
-        type(type_constant_id), private :: data_kind = type_constant_id("", "", -1)
+        integer(int32), private :: data_kind = -1
         integer(int32), private :: data_size
     contains
         procedure(abst_initialize_bc_data), public, pass(self), deferred :: initialize
         procedure(abst_destroy_bc_data), public, pass(self), deferred :: destroy
         procedure(abst_get_data), public, pass(self), deferred :: get_data
         procedure, public, pass(self) :: get_data_kind => get_data_kind_abst_bc_data
-        procedure(abst_update_data), public, pass(self), deferred :: update_data
+        !> Replace the values; a provider whose values are fixed ignores them.
+        procedure, public, pass(self) :: update_data => update_data_abst_bc_data
     end type abst_bc_data
 
     abstract interface
         subroutine abst_initialize_bc_data(self, config)
             import :: abst_bc_data, type_config_bc
-            implicit none
+            implicit none (type, external)
             class(abst_bc_data), intent(inout) :: self
             type(type_config_bc), intent(in) :: config
         end subroutine abst_initialize_bc_data
 
         subroutine abst_destroy_bc_data(self)
             import :: abst_bc_data
-            implicit none
+            implicit none (type, external)
             class(abst_bc_data), intent(inout) :: self
         end subroutine abst_destroy_bc_data
 
         pure subroutine abst_get_data(self, current_time, values)
             import :: abst_bc_data, real64, BC_DATA_SIZE
-            implicit none
+            implicit none (type, external)
             class(abst_bc_data), intent(inout) :: self
             real(real64), intent(in) :: current_time
             real(real64), intent(inout) :: values(BC_DATA_SIZE)
         end subroutine abst_get_data
 
-        subroutine abst_update_data(self, new_values)
-            import :: abst_bc_data, real64, BC_DATA_SIZE
-            implicit none
-            class(abst_bc_data), intent(inout) :: self
-            real(real64), intent(in) :: new_values(:)
-        end subroutine abst_update_data
     end interface
 
     type, extends(abst_bc_data) :: type_bc_data_constant
@@ -81,96 +77,95 @@ module boundary_data_provider
         procedure, public, pass(self) :: destroy => destroy_type_bc_data_table
         procedure, public, pass(self) :: get_data => get_data_bc_data_table
         procedure, private, pass(self) :: calc_time_coefficient => calc_time_coefficient_bc_data_table
-        procedure, public, pass(self) :: update_data => update_data_table
     end type type_bc_data_table
 
     interface
         module subroutine initialize_type_bc_data_constant(self, config)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_constant), intent(inout) :: self
             type(type_config_bc), intent(in) :: config
         end subroutine initialize_type_bc_data_constant
 
         module subroutine destroy_type_bc_data_constant(self)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_constant), intent(inout) :: self
         end subroutine destroy_type_bc_data_constant
 
         module pure subroutine get_data_bc_data_constant(self, current_time, values)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_constant), intent(inout) :: self
             real(real64), intent(in) :: current_time
             real(real64), intent(inout) :: values(BC_DATA_SIZE)
         end subroutine get_data_bc_data_constant
 
         module subroutine update_data_constant(self, new_values)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_constant), intent(inout) :: self
             real(real64), intent(in) :: new_values(:)
         end subroutine update_data_constant
 
         module subroutine initialize_type_bc_data_dynamic(self, config)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_dynamic), intent(inout) :: self
             type(type_config_bc), intent(in) :: config
         end subroutine initialize_type_bc_data_dynamic
 
         module subroutine destroy_type_bc_data_dynamic(self)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_dynamic), intent(inout) :: self
         end subroutine destroy_type_bc_data_dynamic
 
         module pure subroutine get_data_bc_data_dynamic(self, current_time, values)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_dynamic), intent(inout) :: self
             real(real64), intent(in) :: current_time
             real(real64), intent(inout) :: values(BC_DATA_SIZE)
         end subroutine get_data_bc_data_dynamic
 
         module subroutine update_data_bc_data_dynamic(self, new_values)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_dynamic), intent(inout) :: self
             real(real64), intent(in) :: new_values(:)
         end subroutine update_data_bc_data_dynamic
 
         module subroutine initialize_type_bc_data_table(self, config)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_table), intent(inout) :: self
             type(type_config_bc), intent(in) :: config
         end subroutine initialize_type_bc_data_table
 
         module subroutine destroy_type_bc_data_table(self)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_table), intent(inout) :: self
         end subroutine destroy_type_bc_data_table
 
         module pure subroutine get_data_bc_data_table(self, current_time, values)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_table), intent(inout) :: self
             real(real64), intent(in) :: current_time
             real(real64), intent(inout) :: values(BC_DATA_SIZE)
         end subroutine get_data_bc_data_table
 
         module pure subroutine calc_time_coefficient_bc_data_table(self, current_time, coef, idx)
-            implicit none
+            implicit none (type, external)
             class(type_bc_data_table), intent(inout) :: self
             real(real64), intent(in) :: current_time
             real(real64), intent(inout) :: coef
             integer(int32), intent(inout) :: idx
         end subroutine calc_time_coefficient_bc_data_table
 
-        module subroutine update_data_table(self, new_values)
-            implicit none
-            class(type_bc_data_table), intent(inout) :: self
+        module subroutine update_data_abst_bc_data(self, new_values)
+            implicit none (type, external)
+            class(abst_bc_data), intent(inout) :: self
             real(real64), intent(in) :: new_values(:)
-        end subroutine update_data_table
+        end subroutine update_data_abst_bc_data
     end interface
 
 contains
     subroutine get_data_kind_abst_bc_data(self, data_kind)
-        implicit none
+        implicit none (type, external)
         class(abst_bc_data), intent(in) :: self
-        type(type_constant_id), intent(inout) :: data_kind
+        integer(int32), intent(inout) :: data_kind
 
         data_kind = self%data_kind
     end subroutine get_data_kind_abst_bc_data

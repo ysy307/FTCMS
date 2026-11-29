@@ -5,8 +5,9 @@
 !> - Assembles enthalpy, transient, mass, diffusion, advection, and latent terms
 submodule(physics_governing_thermal) thermal_coefficients
     use :: constitutive_constants, only:tangent_pressure, tangent_temperature
-    use :: constitutive_laws, only:evaluate_enthalpy_density, evaluate_enthalpy_density_tangent
-    implicit none
+    use :: constitutive_laws, only:ENTHALPY_DENSITY
+    use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XYZ_3D, COMP_TYPES_XZ_2D
+    implicit none (type, external)
 
 contains
 
@@ -15,7 +16,7 @@ contains
     !> Mathematical definition:
     !> - Equation of state: \( U = f(T, \phi, \dots) \)
     module subroutine calc_enthalpy_density_thermal(self, material_id, state, U, tangent)
-        implicit none
+        implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
         !> Material identifier
@@ -39,54 +40,54 @@ contains
         real(real64) :: drho_w(2), dc_w(2), drho_i(2), dc_i(2), dc_v(2), dLv(2)
         logical :: with_tangent, has_water, has_ice, has_vapor
 
-        call state%temperature%get(temperature)
-        call state%porosity%get(porosity)
-        call state%water_content%get(Qw)
-        call state%ice_content%get(Qi)
-        call state%vapor_content%get(Qv)
+        call state%get(temperature=temperature)
+        call state%get(porosity=porosity)
+        call state%get(water_content=Qw)
+        call state%get(ice_content=Qi)
+        call state%get(vapor_content=Qv)
 
         with_tangent = present(tangent)
-        dT = [0.0d0, 0.0d0]
-        dT(tangent_temperature) = 1.0d0
-        dQw(:) = 0.0d0
-        dQi(:) = 0.0d0
-        dQv(:) = 0.0d0
+        dT = [0.0_real64, 0.0_real64]
+        dT(tangent_temperature) = 1.0_real64
+        dQw(:) = 0.0_real64
+        dQi(:) = 0.0_real64
+        dQv(:) = 0.0_real64
         if (with_tangent) then
-            call state%dQw_dP%get(dQw(tangent_pressure))
-            call state%dQw_dT%get(dQw(tangent_temperature))
-            call state%dQi_dP%get(dQi(tangent_pressure))
-            call state%dQi_dT%get(dQi(tangent_temperature))
-            call state%dQv_dP%get(dQv(tangent_pressure))
-            call state%dQv_dT%get(dQv(tangent_temperature))
+            call state%get(dQw_dP=dQw(tangent_pressure))
+            call state%get(dQw_dT=dQw(tangent_temperature))
+            call state%get(dQi_dP=dQi(tangent_pressure))
+            call state%get(dQi_dT=dQi(tangent_temperature))
+            call state%get(dQv_dP=dQv(tangent_pressure))
+            call state%get(dQv_dT=dQv(tangent_temperature))
         end if
 
         ! A phase contributes once it is present, or once its content moves:
         ! the term's partial in that content is needed even at zero content.
-        has_water = Qw > 0.0d0 .or. any(dQw /= 0.0d0)
-        has_ice = Qi > 0.0d0 .or. any(dQi /= 0.0d0)
-        has_vapor = Qv > 0.0d0 .or. any(dQv /= 0.0d0)
+        has_water = Qw > 0.0_real64 .or. any(dQw /= 0.0_real64)
+        has_ice = Qi > 0.0_real64 .or. any(dQi /= 0.0_real64)
+        has_vapor = Qv > 0.0_real64 .or. any(dQv /= 0.0_real64)
 
         ! Properties of an absent phase multiply a zero content and stay zero.
-        solid_heat_capacity = 0.0d0
-        rho_w = 0.0d0
-        c_w = 0.0d0
-        rho_i = 0.0d0
-        c_i = 0.0d0
-        c_v = 0.0d0
-        Lf = 0.0d0
-        Lv = 0.0d0
-        drho_w(:) = 0.0d0
-        dc_w(:) = 0.0d0
-        drho_i(:) = 0.0d0
-        dc_i(:) = 0.0d0
-        dc_v(:) = 0.0d0
-        dLv(:) = 0.0d0
+        solid_heat_capacity = 0.0_real64
+        rho_w = 0.0_real64
+        c_w = 0.0_real64
+        rho_i = 0.0_real64
+        c_i = 0.0_real64
+        c_v = 0.0_real64
+        Lf = 0.0_real64
+        Lv = 0.0_real64
+        drho_w(:) = 0.0_real64
+        dc_w(:) = 0.0_real64
+        drho_i(:) = 0.0_real64
+        dc_i(:) = 0.0_real64
+        dc_v(:) = 0.0_real64
+        dLv(:) = 0.0_real64
 
         ! Solid phase
-        if (porosity > 0.0d0) then
+        if (porosity > 0.0_real64) then
             call self%physics%get_density_solid(material_id, rho_s)
             call self%physics%get_specific_heat_solid(material_id, c_s)
-            solid_heat_capacity = rho_s * c_s * (1.0d0 - porosity)
+            solid_heat_capacity = rho_s * c_s * (1.0_real64 - porosity)
         end if
 
         ! Water phase; vapour is liquid-equivalent, so it carries the liquid density.
@@ -131,11 +132,11 @@ contains
         end if
 
         if (with_tangent) then
-            call evaluate_enthalpy_density_tangent(solid_heat_capacity, Lf, temperature, dT, Qw, dQw, Qi, dQi, Qv, dQv, &
+            call ENTHALPY_DENSITY%evaluate_tangent(solid_heat_capacity, Lf, temperature, dT, Qw, dQw, Qi, dQi, Qv, dQv, &
                                                    rho_w, drho_w, c_w, dc_w, rho_i, drho_i, c_i, dc_i, c_v, dc_v, &
                                                    Lv, dLv, U, tangent)
         else
-            call evaluate_enthalpy_density(solid_heat_capacity, Lf, temperature, Qw, Qi, Qv, rho_w, c_w, rho_i, c_i, &
+            call ENTHALPY_DENSITY%evaluate(solid_heat_capacity, Lf, temperature, Qw, Qi, Qv, rho_w, c_w, rho_i, c_i, &
                                            c_v, Lv, U)
         end if
 
@@ -147,7 +148,7 @@ contains
 
     !> Wrapper to calculate water density
     module subroutine calc_density_water_thermal(self, state, rho_water)
-        implicit none
+        implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
         !> Thermodynamic state
@@ -161,7 +162,7 @@ contains
 
     !> Wrapper to calculate ice density
     module subroutine calc_density_ice_thermal(self, state, rho_ice)
-        implicit none
+        implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
         !> Thermodynamic state
@@ -175,7 +176,7 @@ contains
 
     !> Wrapper to update water phases
     module subroutine update_water_phases_thermal(self, material_id, state)
-        implicit none
+        implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
         !> Material identifier
@@ -200,7 +201,7 @@ contains
     !> Mathematical definition:
     !> - Assembles thermal conductivity tensor based on spatial dimensions
     module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
-        implicit none
+        implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
         !> Material identifier
@@ -217,6 +218,7 @@ contains
 
         type(type_state_thc) :: lambda
         real(real64) :: lambda_0
+        real(real64) :: tensor(3, 3)
 
         call self%physics%calc_thermal_conductivity(material_id, state, lambda)
         ! Dispersion is driven by the flux, which no (p_w,T) tangent moves.
@@ -224,28 +226,15 @@ contains
             call self%physics%calc_thermal_conductivity(material_id, state, lambda_0, isotropic_tangent)
         end if
 
-        D_TT(:, :) = 0.0d0
+        D_TT(:, :) = 0.0_real64
+        tensor = lambda%get_matrix()
         select case (self%computation_type)
-        case (COMP_TYPES%XY_2D%ID)
-            D_TT(1, 1) = lambda%lambda_xx
-            D_TT(1, 2) = lambda%lambda_xy
-            D_TT(2, 1) = lambda%lambda_xy
-            D_TT(2, 2) = lambda%lambda_yy
-        case (COMP_TYPES%XZ_2D%ID)
-            D_TT(1, 1) = lambda%lambda_xx
-            D_TT(1, 2) = lambda%lambda_zx
-            D_TT(2, 1) = lambda%lambda_zx
-            D_TT(2, 2) = lambda%lambda_zz
-        case (COMP_TYPES%XYZ_3D%ID)
-            D_TT(1, 1) = lambda%lambda_xx
-            D_TT(1, 2) = lambda%lambda_xy
-            D_TT(1, 3) = lambda%lambda_zx
-            D_TT(2, 1) = lambda%lambda_xy
-            D_TT(2, 2) = lambda%lambda_yy
-            D_TT(2, 3) = lambda%lambda_yz
-            D_TT(3, 1) = lambda%lambda_zx
-            D_TT(3, 2) = lambda%lambda_yz
-            D_TT(3, 3) = lambda%lambda_zz
+        case (COMP_TYPES_XY_2D)
+            D_TT(1:2, 1:2) = tensor([1, 2], [1, 2])
+        case (COMP_TYPES_XZ_2D)
+            D_TT(1:2, 1:2) = tensor([1, 3], [1, 3])
+        case (COMP_TYPES_XYZ_3D)
+            D_TT(1:3, 1:3) = tensor
         end select
     end subroutine compute_diffusion_term_thermal
 
@@ -254,7 +243,7 @@ contains
     ! ==========================================================================
 
     module subroutine calc_specific_heat_water_thermal(self, state, c_w)
-        implicit none
+        implicit none (type, external)
         class(type_thermal), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: c_w

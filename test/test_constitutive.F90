@@ -11,9 +11,15 @@ module test_constitutive_suite
     use :: models_phase_change_manager, only: type_phase_manager
     use :: models_wrf, only: holder_wrfs
     use :: numerical_special_functions, only: type_regularized_incomplete_beta
-    use :: constitutive_laws
+    use :: constitutive_laws, only: ENTHALPY_DENSITY, ICE_IMPEDANCE, ICE_IMPEDANCE_RATIO, KR_BROOKS_COREY, KR_DURNER, &
+            KR_KOSUGI, KR_MODIFIED_VAN_GENUCHTEN, KR_VAN_GENUCHTEN, KR_VAN_GENUCHTEN_MUALEM, &
+            THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON, THERMAL_CONDUCTIVITY_GEOMETRIC4, TOTAL_STORED_WATER, &
+            VAN_GENUCHTEN_MUALEM_ARGUMENT, WATER_VISCOSITY_EXPONENTIAL, WATER_VISCOSITY_SUPERCOOLED
     use :: physics_constitutive_base, only: type_iapws_wrapper
-    implicit none
+    use :: core_constants_ids, only: GCC_TYPES_NON_SEGREGATION, HCF_MODES_BASE, PHYSICS_UNITS_CM, PHYSICS_UNITS_M, &
+            PHYSICS_UNITS_PA, SWCC_MODELS_BC, SWCC_MODELS_DURNER, SWCC_MODELS_DVGCH, SWCC_MODELS_KO, SWCC_MODELS_MVG, &
+            SWCC_MODELS_VG
+    implicit none (type, external)
     private
 
     public :: type_constitutive_test_suite
@@ -46,7 +52,7 @@ module test_constitutive_suite
 contains
 
     subroutine run_constitutive_tests(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         call self%test_translator_units()
@@ -73,83 +79,93 @@ contains
     end subroutine run_constitutive_tests
 
     subroutine test_translator_units(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_input) :: input
         type(type_config_wrf) :: config
-        real(real64), parameter :: rho_g = 1000.0d0 * 9.80665d0
+        real(real64), parameter :: rho_g = 1000.0_real64 * 9.80665_real64
+        real(real64) :: alpha1, h_crit, alpha2
 
-        input%basic%num_materials = 1
-        allocate (input%basic%materials(1))
+        call input%set_num_materials(1)
 
-        input%basic%materials(1)%water_characteristic_curve%model_number = SWCC_MODELS%VG%ID
-        input%basic%materials(1)%water_characteristic_curve%theta_s = 0.45d0
-        input%basic%materials(1)%water_characteristic_curve%theta_r = 0.05d0
-        input%basic%materials(1)%water_characteristic_curve%n1 = 2.0d0
-        input%basic%materials(1)%water_characteristic_curve%m1 = 0.5d0
-        input%basic%materials(1)%water_characteristic_curve%l = 0.5d0
+        call input%set_water_characteristic_curve(1, model_number=SWCC_MODELS_VG)
+        call input%set_water_characteristic_curve(1, theta_s=0.45_real64)
+        call input%set_water_characteristic_curve(1, theta_r=0.05_real64)
+        call input%set_water_characteristic_curve(1, n1=2.0_real64)
+        call input%set_water_characteristic_curve(1, m1=0.5_real64)
+        call input%set_water_characteristic_curve(1, l=0.5_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%unit = PHYSICS_UNITS%M%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = 2.0d0
+        call input%set_water_characteristic_curve(1, unit=PHYSICS_UNITS_M)
+        call input%set_water_characteristic_curve(1, alpha1=2.0_real64)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("VG alpha: m to 1/m", config%alpha1, 2.0d0, 1.0d-14)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("VG alpha: m to 1/m", alpha1, 2.0_real64, 1.0e-14_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%unit = PHYSICS_UNITS%CM%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = 0.02d0
+        call input%set_water_characteristic_curve(1, unit=PHYSICS_UNITS_CM)
+        call input%set_water_characteristic_curve(1, alpha1=0.02_real64)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("VG alpha: 1/cm to 1/m", config%alpha1, 2.0d0, 1.0d-14)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("VG alpha: 1/cm to 1/m", alpha1, 2.0_real64, 1.0e-14_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%unit = PHYSICS_UNITS%PA%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = 2.0d0 / rho_g
+        call input%set_water_characteristic_curve(1, unit=PHYSICS_UNITS_PA)
+        call input%set_water_characteristic_curve(1, alpha1=2.0_real64 / rho_g)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("VG alpha: 1/Pa to 1/m", config%alpha1, 2.0d0, 1.0d-12)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("VG alpha: 1/Pa to 1/m", alpha1, 2.0_real64, 1.0e-12_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%model_number = SWCC_MODELS%BC%ID
-        input%basic%materials(1)%water_characteristic_curve%n1 = 2.0d0
+        call input%set_water_characteristic_curve(1, model_number=SWCC_MODELS_BC)
+        call input%set_water_characteristic_curve(1, n1=2.0_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%unit = PHYSICS_UNITS%M%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = -0.5d0
+        call input%set_water_characteristic_curve(1, unit=PHYSICS_UNITS_M)
+        call input%set_water_characteristic_curve(1, alpha1=-0.5_real64)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("BC air-entry: m to m", config%alpha1, -0.5d0, 1.0d-14)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("BC air-entry: m to m", alpha1, -0.5_real64, 1.0e-14_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%unit = PHYSICS_UNITS%CM%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = -50.0d0
+        call input%set_water_characteristic_curve(1, unit=PHYSICS_UNITS_CM)
+        call input%set_water_characteristic_curve(1, alpha1=-50.0_real64)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("BC air-entry: cm to m", config%alpha1, -0.5d0, 1.0d-14)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("BC air-entry: cm to m", alpha1, -0.5_real64, 1.0e-14_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%unit = PHYSICS_UNITS%PA%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = -0.5d0 * rho_g
+        call input%set_water_characteristic_curve(1, unit=PHYSICS_UNITS_PA)
+        call input%set_water_characteristic_curve(1, alpha1=-0.5_real64 * rho_g)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("BC air-entry: Pa to m", config%alpha1, -0.5d0, 1.0d-12)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("BC air-entry: Pa to m", alpha1, -0.5_real64, 1.0e-12_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%model_number = SWCC_MODELS%KO%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = -0.25d0 * rho_g
+        call input%set_water_characteristic_curve(1, model_number=SWCC_MODELS_KO)
+        call input%set_water_characteristic_curve(1, alpha1=-0.25_real64 * rho_g)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("KO median head: Pa to m", config%alpha1, -0.25d0, 1.0d-12)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("KO median head: Pa to m", alpha1, -0.25_real64, 1.0e-12_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%model_number = SWCC_MODELS%MVG%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = 1.5d0 / rho_g
-        input%basic%materials(1)%water_characteristic_curve%h_crit = -0.1d0 * rho_g
+        call input%set_water_characteristic_curve(1, model_number=SWCC_MODELS_MVG)
+        call input%set_water_characteristic_curve(1, alpha1=1.5_real64 / rho_g)
+        call input%set_water_characteristic_curve(1, h_crit=-0.1_real64 * rho_g)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("MVG alpha: 1/Pa to 1/m", config%alpha1, 1.5d0, 1.0d-12)
-        call self%check_close("MVG critical head: Pa to m", config%h_crit, -0.1d0, 1.0d-12)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("MVG alpha: 1/Pa to 1/m", alpha1, 1.5_real64, 1.0e-12_real64)
+        call self%check_close("MVG critical head: Pa to m", h_crit, -0.1_real64, 1.0e-12_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%model_number = SWCC_MODELS%DURNER%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = 2.0d0 / rho_g
-        input%basic%materials(1)%water_characteristic_curve%alpha2 = 0.4d0 / rho_g
+        call input%set_water_characteristic_curve(1, model_number=SWCC_MODELS_DURNER)
+        call input%set_water_characteristic_curve(1, alpha1=2.0_real64 / rho_g)
+        call input%set_water_characteristic_curve(1, alpha2=0.4_real64 / rho_g)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("Durner alpha1: 1/Pa to 1/m", config%alpha1, 2.0d0, 1.0d-12)
-        call self%check_close("Durner alpha2: 1/Pa to 1/m", config%alpha2, 0.4d0, 1.0d-12)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("Durner alpha1: 1/Pa to 1/m", alpha1, 2.0_real64, 1.0e-12_real64)
+        call self%check_close("Durner alpha2: 1/Pa to 1/m", alpha2, 0.4_real64, 1.0e-12_real64)
 
-        input%basic%materials(1)%water_characteristic_curve%model_number = SWCC_MODELS%DVGCH%ID
-        input%basic%materials(1)%water_characteristic_curve%alpha1 = 0.8d0 / rho_g
+        call input%set_water_characteristic_curve(1, model_number=SWCC_MODELS_DVGCH)
+        call input%set_water_characteristic_curve(1, alpha1=0.8_real64 / rho_g)
         call input_translator%execute(input, 1_int32, config)
-        call self%check_close("DVGCH alpha: 1/Pa to 1/m", config%alpha1, 0.8d0, 1.0d-12)
+        call config%get_values(alpha1=alpha1, h_crit=h_crit, alpha2=alpha2)
+        call self%check_close("DVGCH alpha: 1/Pa to 1/m", alpha1, 0.8_real64, 1.0e-12_real64)
     end subroutine test_translator_units
 
     subroutine test_wrf_derivatives(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: config
@@ -159,55 +175,55 @@ contains
         real(real64) :: derivative, derivative_fd
         character(len=64) :: label
 
-        h = -1.0d0
-        dh = 1.0d-6
+        h = -1.0_real64
+        dh = 1.0e-6_real64
 
-        do model_id = SWCC_MODELS%BC%ID, SWCC_MODELS%DVGCH%ID
+        do model_id = SWCC_MODELS_BC, SWCC_MODELS_DVGCH
             call self%configure_wrf(config, model_id)
             call wrf%initialize(config)
 
-            call wrf%p%calc(h - dh, theta_minus)
-            call wrf%p%calc(h + dh, theta_plus)
-            call wrf%p%deriv(h, derivative)
-            derivative_fd = (theta_plus - theta_minus) / (2.0d0 * dh)
+            call wrf%calc(h - dh, theta_minus)
+            call wrf%calc(h + dh, theta_plus)
+            call wrf%deriv(h, derivative)
+            derivative_fd = (theta_plus - theta_minus) / (2.0_real64 * dh)
 
             write (label, '(A,I0)') "WRF dtheta/dh finite difference, model ", model_id
-            call self%check_close(trim(label), derivative, derivative_fd, 2.0d-6)
-            call self%check_true(trim(label)//" is non-negative", derivative >= 0.0d0)
+            call self%check_close(trim(label), derivative, derivative_fd, 2.0e-6_real64)
+            call self%check_true(trim(label)//" is non-negative", derivative >= 0.0_real64)
         end do
     end subroutine test_wrf_derivatives
 
     subroutine test_pressure_capacity_units(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: config
         type(holder_wrfs) :: wrf
-        real(real64), parameter :: rho_g = 1000.0d0 * 9.80665d0
+        real(real64), parameter :: rho_g = 1000.0_real64 * 9.80665_real64
         real(real64) :: h, pressure, dp
         real(real64) :: theta_minus, theta_plus
         real(real64) :: dtheta_dh, dtheta_dP, dtheta_dP_fd
         real(real64) :: physical_capacity_saturated, lscheme_capacity
 
-        call self%configure_wrf(config, SWCC_MODELS%VG%ID)
+        call self%configure_wrf(config, SWCC_MODELS_VG)
         call wrf%initialize(config)
 
-        h = -1.0d0
+        h = -1.0_real64
         pressure = rho_g * h
-        dp = 1.0d-2
-        call wrf%p%deriv(h, dtheta_dh)
+        dp = 1.0e-2_real64
+        call wrf%deriv(h, dtheta_dh)
         dtheta_dP = dtheta_dh / rho_g
-        call wrf%p%calc((pressure - dp) / rho_g, theta_minus)
-        call wrf%p%calc((pressure + dp) / rho_g, theta_plus)
-        dtheta_dP_fd = (theta_plus - theta_minus) / (2.0d0 * dp)
-        call self%check_close("dtheta/dP conversion from pressure head", dtheta_dP, dtheta_dP_fd, 2.0d-6)
+        call wrf%calc((pressure - dp) / rho_g, theta_minus)
+        call wrf%calc((pressure + dp) / rho_g, theta_plus)
+        dtheta_dP_fd = (theta_plus - theta_minus) / (2.0_real64 * dp)
+        call self%check_close("dtheta/dP conversion from pressure head", dtheta_dP, dtheta_dP_fd, 2.0e-6_real64)
 
-        call wrf%p%deriv(0.0d0, dtheta_dh)
+        call wrf%deriv(0.0_real64, dtheta_dh)
         physical_capacity_saturated = dtheta_dh / rho_g
-        call wrf%p%calc_lscheme_capacity(lscheme_capacity)
+        call wrf%calc_lscheme_capacity(lscheme_capacity)
 
-        call self%check_close("physical saturated capacity", physical_capacity_saturated, 0.0d0, 1.0d-14)
-        call self%check_true("L-scheme capacity is positive at saturation", lscheme_capacity > 0.0d0)
+        call self%check_close("physical saturated capacity", physical_capacity_saturated, 0.0_real64, 1.0e-14_real64)
+        call self%check_true("L-scheme capacity is positive at saturation", lscheme_capacity > 0.0_real64)
         write (output_unit, '(A,ES24.16)') "physical saturated dtheta/dP [1/Pa] = ", physical_capacity_saturated
         write (output_unit, '(A,ES24.16)') "L-scheme capacity floor [1/Pa]       = ", lscheme_capacity
     end subroutine test_pressure_capacity_units
@@ -218,176 +234,190 @@ contains
     !> direction at a time: a law with n inputs is called with the n unit
     !> tangents, so its output tangent is its gradient.
     subroutine test_law_tangents(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
-        real(real64), parameter :: tolerance = 1.0d-6
+        real(real64), parameter :: tolerance = 1.0e-6_real64
         type(type_regularized_incomplete_beta) :: beta
         real(real64) :: h, step, value, ahead, behind, zeta, beta_value, a, b
         real(real64) :: tangent(1), gradient(10), x(10), unit(10, 10)
         integer(int32) :: k
 
-        unit(:, :) = 0.0d0
+        unit(:, :) = 0.0_real64
         do k = 1, 10
-            unit(k, k) = 1.0d0
+            unit(k, k) = 1.0_real64
         end do
 
         ! Single-input laws: d/dh or d/dT.
-        h = -0.7d0
-        step = 1.0d-6
-        call evaluate_kr_brooks_corey_tangent(-0.3d0, 2.0d0, 0.5d0, h, [1.0d0], value, tangent)
-        call evaluate_kr_brooks_corey(-0.3d0, 2.0d0, 0.5d0, h + step, ahead)
-        call evaluate_kr_brooks_corey(-0.3d0, 2.0d0, 0.5d0, h - step, behind)
-        call self%check_close("Brooks-Corey kr tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        h = -0.7_real64
+        step = 1.0e-6_real64
+        call KR_BROOKS_COREY%evaluate_tangent(-0.3_real64, 2.0_real64, 0.5_real64, h, [1.0_real64], value, tangent)
+        call KR_BROOKS_COREY%evaluate(-0.3_real64, 2.0_real64, 0.5_real64, h + step, ahead)
+        call KR_BROOKS_COREY%evaluate(-0.3_real64, 2.0_real64, 0.5_real64, h - step, behind)
+        call self%check_close("Brooks-Corey kr tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
-        call evaluate_kr_van_genuchten_tangent(1.11d0, 1.48d0, 1.0d0 - 1.0d0 / 1.48d0, 0.5d0, h, [1.0d0], value, tangent)
-        call evaluate_kr_van_genuchten(1.11d0, 1.48d0, 1.0d0 - 1.0d0 / 1.48d0, 0.5d0, h + step, ahead)
-        call evaluate_kr_van_genuchten(1.11d0, 1.48d0, 1.0d0 - 1.0d0 / 1.48d0, 0.5d0, h - step, behind)
-        call self%check_close("van Genuchten kr tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call KR_VAN_GENUCHTEN%evaluate_tangent(1.11_real64, 1.48_real64, 1.0_real64 - 1.0_real64 / 1.48_real64, 0.5_real64, &
+                h, [1.0_real64], value, tangent)
+        call KR_VAN_GENUCHTEN%evaluate(1.11_real64, 1.48_real64, 1.0_real64 - 1.0_real64 / 1.48_real64, 0.5_real64, h + step, ahead)
+        call KR_VAN_GENUCHTEN%evaluate(1.11_real64, 1.48_real64, 1.0_real64 - 1.0_real64 / 1.48_real64, 0.5_real64, &
+                h - step, behind)
+        call self%check_close("van Genuchten kr tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
         ! Independent m: the incomplete beta is evaluated by the caller at each head.
-        a = 0.2d0 + 1.0d0 / 1.48d0
-        b = 1.0d0 - 1.0d0 / 1.48d0
+        a = 0.2_real64 + 1.0_real64 / 1.48_real64
+        b = 1.0_real64 - 1.0_real64 / 1.48_real64
         call beta%initialize(a, b)
-        call evaluate_van_genuchten_mualem_argument(1.11d0, 1.48d0, h, zeta)
+        call VAN_GENUCHTEN_MUALEM_ARGUMENT%evaluate(1.11_real64, 1.48_real64, h, zeta)
         call beta%evaluate(zeta, beta_value)
-        call evaluate_kr_van_genuchten_mualem_tangent(1.11d0, 1.48d0, 0.2d0, 0.5d0, a, b, beta%get_log_normalization(), &
-                                                      beta_value, h, [1.0d0], value, tangent)
-        call evaluate_van_genuchten_mualem_argument(1.11d0, 1.48d0, h + step, zeta)
+        call KR_VAN_GENUCHTEN_MUALEM%evaluate_tangent(1.11_real64, 1.48_real64, 0.2_real64, 0.5_real64, a, b, &
+                beta%get_log_normalization(), &
+                                                      beta_value, h, [1.0_real64], value, tangent)
+        call VAN_GENUCHTEN_MUALEM_ARGUMENT%evaluate(1.11_real64, 1.48_real64, h + step, zeta)
         call beta%evaluate(zeta, beta_value)
-        call evaluate_kr_van_genuchten_mualem(1.11d0, 1.48d0, 0.2d0, 0.5d0, beta_value, h + step, ahead)
-        call evaluate_van_genuchten_mualem_argument(1.11d0, 1.48d0, h - step, zeta)
+        call KR_VAN_GENUCHTEN_MUALEM%evaluate(1.11_real64, 1.48_real64, 0.2_real64, 0.5_real64, beta_value, h + step, ahead)
+        call VAN_GENUCHTEN_MUALEM_ARGUMENT%evaluate(1.11_real64, 1.48_real64, h - step, zeta)
         call beta%evaluate(zeta, beta_value)
-        call evaluate_kr_van_genuchten_mualem(1.11d0, 1.48d0, 0.2d0, 0.5d0, beta_value, h - step, behind)
-        call self%check_close("van Genuchten-Mualem kr tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call KR_VAN_GENUCHTEN_MUALEM%evaluate(1.11_real64, 1.48_real64, 0.2_real64, 0.5_real64, beta_value, h - step, behind)
+        call self%check_close("van Genuchten-Mualem kr tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
-        call evaluate_kr_modified_van_genuchten_tangent(1.11d0, 1.48d0, 0.32d0, 0.5d0, -0.02d0, h, [1.0d0], value, tangent)
-        call evaluate_kr_modified_van_genuchten(1.11d0, 1.48d0, 0.32d0, 0.5d0, -0.02d0, h + step, ahead)
-        call evaluate_kr_modified_van_genuchten(1.11d0, 1.48d0, 0.32d0, 0.5d0, -0.02d0, h - step, behind)
-        call self%check_close("modified van Genuchten kr tangent", tangent(1), (ahead - behind) / (2.0d0 * step), &
+        call KR_MODIFIED_VAN_GENUCHTEN%evaluate_tangent(1.11_real64, 1.48_real64, 0.32_real64, 0.5_real64, -0.02_real64, h, &
+                [1.0_real64], value, tangent)
+        call KR_MODIFIED_VAN_GENUCHTEN%evaluate(1.11_real64, 1.48_real64, 0.32_real64, 0.5_real64, -0.02_real64, h + step, ahead)
+        call KR_MODIFIED_VAN_GENUCHTEN%evaluate(1.11_real64, 1.48_real64, 0.32_real64, 0.5_real64, -0.02_real64, h - step, behind)
+        call self%check_close("modified van Genuchten kr tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), &
                               tolerance)
 
-        call evaluate_kr_kosugi_tangent(-0.5d0, 1.2d0, 0.5d0, h, [1.0d0], value, tangent)
-        call evaluate_kr_kosugi(-0.5d0, 1.2d0, 0.5d0, h + step, ahead)
-        call evaluate_kr_kosugi(-0.5d0, 1.2d0, 0.5d0, h - step, behind)
-        call self%check_close("Kosugi kr tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call KR_KOSUGI%evaluate_tangent(-0.5_real64, 1.2_real64, 0.5_real64, h, [1.0_real64], value, tangent)
+        call KR_KOSUGI%evaluate(-0.5_real64, 1.2_real64, 0.5_real64, h + step, ahead)
+        call KR_KOSUGI%evaluate(-0.5_real64, 1.2_real64, 0.5_real64, h - step, behind)
+        call self%check_close("Kosugi kr tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
-        call evaluate_kr_durner_tangent(1.1d0, 1.5d0, 0.33d0, 5.0d0, 2.0d0, 0.5d0, 0.6d0, 0.4d0, 0.5d0, h, [1.0d0], &
+        call KR_DURNER%evaluate_tangent(1.1_real64, 1.5_real64, 0.33_real64, 5.0_real64, 2.0_real64, 0.5_real64, 0.6_real64, &
+                0.4_real64, 0.5_real64, h, [1.0_real64], &
                                         value, tangent)
-        call evaluate_kr_durner(1.1d0, 1.5d0, 0.33d0, 5.0d0, 2.0d0, 0.5d0, 0.6d0, 0.4d0, 0.5d0, h + step, ahead)
-        call evaluate_kr_durner(1.1d0, 1.5d0, 0.33d0, 5.0d0, 2.0d0, 0.5d0, 0.6d0, 0.4d0, 0.5d0, h - step, behind)
-        call self%check_close("Durner kr tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call KR_DURNER%evaluate(1.1_real64, 1.5_real64, 0.33_real64, 5.0_real64, 2.0_real64, 0.5_real64, 0.6_real64, &
+                0.4_real64, 0.5_real64, h + step, ahead)
+        call KR_DURNER%evaluate(1.1_real64, 1.5_real64, 0.33_real64, 5.0_real64, 2.0_real64, 0.5_real64, 0.6_real64, &
+                0.4_real64, 0.5_real64, h - step, behind)
+        call self%check_close("Durner kr tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
-        call evaluate_water_viscosity_exponential_tangent(-2.0d0, [1.0d0], value, tangent)
-        call evaluate_water_viscosity_exponential(-2.0d0 + step, ahead)
-        call evaluate_water_viscosity_exponential(-2.0d0 - step, behind)
-        call self%check_close("exponential viscosity tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call WATER_VISCOSITY_EXPONENTIAL%evaluate_tangent(-2.0_real64, [1.0_real64], value, tangent)
+        call WATER_VISCOSITY_EXPONENTIAL%evaluate(-2.0_real64 + step, ahead)
+        call WATER_VISCOSITY_EXPONENTIAL%evaluate(-2.0_real64 - step, behind)
+        call self%check_close("exponential viscosity tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
-        call evaluate_water_viscosity_supercooled_tangent(-2.0d0, [1.0d0], value, tangent)
-        call evaluate_water_viscosity_supercooled(-2.0d0 + step, ahead)
-        call evaluate_water_viscosity_supercooled(-2.0d0 - step, behind)
-        call self%check_close("supercooled viscosity tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call WATER_VISCOSITY_SUPERCOOLED%evaluate_tangent(-2.0_real64, [1.0_real64], value, tangent)
+        call WATER_VISCOSITY_SUPERCOOLED%evaluate(-2.0_real64 + step, ahead)
+        call WATER_VISCOSITY_SUPERCOOLED%evaluate(-2.0_real64 - step, behind)
+        call self%check_close("supercooled viscosity tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
-        call evaluate_ice_impedance_tangent(7.0d0, 0.3d0, [1.0d0], value, tangent)
-        call evaluate_ice_impedance(7.0d0, 0.3d0 + step, ahead)
-        call evaluate_ice_impedance(7.0d0, 0.3d0 - step, behind)
-        call self%check_close("ice impedance tangent", tangent(1), (ahead - behind) / (2.0d0 * step), tolerance)
+        call ICE_IMPEDANCE%evaluate_tangent(7.0_real64, 0.3_real64, [1.0_real64], value, tangent)
+        call ICE_IMPEDANCE%evaluate(7.0_real64, 0.3_real64 + step, ahead)
+        call ICE_IMPEDANCE%evaluate(7.0_real64, 0.3_real64 - step, behind)
+        call self%check_close("ice impedance tangent", tangent(1), (ahead - behind) / (2.0_real64 * step), tolerance)
 
         ! Multi-input laws: the gradient, one unit direction per input.
-        x(1:2) = [0.2d0, 0.1d0]
-        call evaluate_ice_impedance_ratio_tangent(0.05d0, x(1), unit(1:2, 1), x(2), unit(1:2, 2), value, gradient(1:2))
+        x(1:2) = [0.2_real64, 0.1_real64]
+        call ICE_IMPEDANCE_RATIO%evaluate_tangent(0.05_real64, x(1), unit(1:2, 1), x(2), unit(1:2, 2), value, gradient(1:2))
         do k = 1, 2
-            call evaluate_ice_impedance_ratio(0.05d0, x(1) + step * unit(1, k), x(2) + step * unit(2, k), ahead)
-            call evaluate_ice_impedance_ratio(0.05d0, x(1) - step * unit(1, k), x(2) - step * unit(2, k), behind)
-            call self%check_close("ice ratio gradient", gradient(k), (ahead - behind) / (2.0d0 * step), tolerance)
+            call ICE_IMPEDANCE_RATIO%evaluate(0.05_real64, x(1) + step * unit(1, k), x(2) + step * unit(2, k), ahead)
+            call ICE_IMPEDANCE_RATIO%evaluate(0.05_real64, x(1) - step * unit(1, k), x(2) - step * unit(2, k), behind)
+            call self%check_close("ice ratio gradient", gradient(k), (ahead - behind) / (2.0_real64 * step), tolerance)
         end do
 
-        x(1:4) = [0.465d0, 0.2d0, 0.15d0, 0.185d0]
-        call evaluate_thermal_conductivity_geometric4_tangent(3.78d0, 0.6d0, 2.2d0, 0.0241d0, &
+        x(1:4) = [0.465_real64, 0.2_real64, 0.15_real64, 0.185_real64]
+        call THERMAL_CONDUCTIVITY_GEOMETRIC4%evaluate_tangent(3.78_real64, 0.6_real64, 2.2_real64, 0.0241_real64, &
                                                               x(1), unit(1:4, 1), x(2), unit(1:4, 2), &
                                                               x(3), unit(1:4, 3), x(4), unit(1:4, 4), value, gradient(1:4))
         do k = 1, 4
-            call evaluate_thermal_conductivity_geometric4(3.78d0, 0.6d0, 2.2d0, 0.0241d0, &
+            call THERMAL_CONDUCTIVITY_GEOMETRIC4%evaluate(3.78_real64, 0.6_real64, 2.2_real64, 0.0241_real64, &
                                                           x(1) + step * unit(1, k), x(2) + step * unit(2, k), &
                                                           x(3) + step * unit(3, k), x(4) + step * unit(4, k), ahead)
-            call evaluate_thermal_conductivity_geometric4(3.78d0, 0.6d0, 2.2d0, 0.0241d0, &
+            call THERMAL_CONDUCTIVITY_GEOMETRIC4%evaluate(3.78_real64, 0.6_real64, 2.2_real64, 0.0241_real64, &
                                                           x(1) - step * unit(1, k), x(2) - step * unit(2, k), &
                                                           x(3) - step * unit(3, k), x(4) - step * unit(4, k), behind)
-            call self%check_close("geometric conductivity gradient", gradient(k), (ahead - behind) / (2.0d0 * step), &
+            call self%check_close("geometric conductivity gradient", gradient(k), (ahead - behind) / (2.0_real64 * step), &
                                   tolerance)
         end do
 
-        x(1:2) = [0.2d0, 0.15d0]
-        call evaluate_thermal_conductivity_campbell_hansson_tangent(0.55d0, 0.8d0, 3.07d0, 0.13d0, 13.05d0, 1.06d0, &
+        x(1:2) = [0.2_real64, 0.15_real64]
+        call THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON%evaluate_tangent(0.55_real64, 0.8_real64, 3.07_real64, 0.13_real64, &
+                13.05_real64, 1.06_real64, &
                                                                     x(1), unit(1:2, 1), x(2), unit(1:2, 2), &
                                                                     value, gradient(1:2))
         do k = 1, 2
-            call evaluate_thermal_conductivity_campbell_hansson(0.55d0, 0.8d0, 3.07d0, 0.13d0, 13.05d0, 1.06d0, &
+            call THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON%evaluate(0.55_real64, 0.8_real64, 3.07_real64, 0.13_real64, &
+                    13.05_real64, 1.06_real64, &
                                                                 x(1) + step * unit(1, k), x(2) + step * unit(2, k), ahead)
-            call evaluate_thermal_conductivity_campbell_hansson(0.55d0, 0.8d0, 3.07d0, 0.13d0, 13.05d0, 1.06d0, &
+            call THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON%evaluate(0.55_real64, 0.8_real64, 3.07_real64, 0.13_real64, &
+                    13.05_real64, 1.06_real64, &
                                                                 x(1) - step * unit(1, k), x(2) - step * unit(2, k), behind)
-            call self%check_close("Campbell-Hansson gradient", gradient(k), (ahead - behind) / (2.0d0 * step), tolerance)
+            call self%check_close("Campbell-Hansson gradient", gradient(k), (ahead - behind) / (2.0_real64 * step), tolerance)
         end do
 
         ! T, theta_w, theta_i, theta_v, rho_w, c_w, rho_i, c_i, c_v, L_v.
-        x(:) = [-1.0d0, 0.2d0, 0.15d0, 1.0d-6, 999.8d0, 4217.0d0, 916.7d0, 2093.0d0, 1859.0d0, 2.5d6]
-        call evaluate_enthalpy_density_tangent(2.5536d6 * 0.465d0, 334560.0d0, x(1), unit(:, 1), x(2), unit(:, 2), &
+        x(:) = [-1.0_real64, 0.2_real64, 0.15_real64, 1.0e-6_real64, 999.8_real64, 4217.0_real64, 916.7_real64, &
+                2093.0_real64, 1859.0_real64, 2.5e6_real64]
+        call ENTHALPY_DENSITY%evaluate_tangent(2.5536e6_real64 * 0.465_real64, 334560.0_real64, x(1), unit(:, 1), x(2), &
+                unit(:, 2), &
                                                x(3), unit(:, 3), x(4), unit(:, 4), x(5), unit(:, 5), x(6), unit(:, 6), &
                                                x(7), unit(:, 7), x(8), unit(:, 8), x(9), unit(:, 9), x(10), unit(:, 10), &
                                                value, gradient)
         do k = 1, 10
             ! U is linear in each input, so a central difference is exact at any
             ! step; a large one keeps it clear of the cancellation in U itself.
-            step = 1.0d-1 * max(1.0d0, abs(x(k)))
+            step = 1.0e-1_real64 * max(1.0_real64, abs(x(k)))
             associate (p => x + step * unit(:, k), m => x - step * unit(:, k))
-                call evaluate_enthalpy_density(2.5536d6 * 0.465d0, 334560.0d0, p(1), p(2), p(3), p(4), p(5), p(6), &
+                call ENTHALPY_DENSITY%evaluate(2.5536e6_real64 * 0.465_real64, 334560.0_real64, p(1), p(2), p(3), p(4), &
+                        p(5), p(6), &
                                                p(7), p(8), p(9), p(10), ahead)
-                call evaluate_enthalpy_density(2.5536d6 * 0.465d0, 334560.0d0, m(1), m(2), m(3), m(4), m(5), m(6), &
+                call ENTHALPY_DENSITY%evaluate(2.5536e6_real64 * 0.465_real64, 334560.0_real64, m(1), m(2), m(3), m(4), &
+                        m(5), m(6), &
                                                m(7), m(8), m(9), m(10), behind)
             end associate
-            call self%check_close("enthalpy gradient", gradient(k), (ahead - behind) / (2.0d0 * step), tolerance)
+            call self%check_close("enthalpy gradient", gradient(k), (ahead - behind) / (2.0_real64 * step), tolerance)
         end do
 
         ! theta_w, theta_i, theta_v, rho_w, rho_i, S_c.
-        x(1:6) = [0.2d0, 0.15d0, 1.0d-6, 999.8d0, 916.7d0, 1.0d-7]
-        call evaluate_total_stored_water_tangent(x(1), unit(1:6, 1), x(2), unit(1:6, 2), x(3), unit(1:6, 3), &
+        x(1:6) = [0.2_real64, 0.15_real64, 1.0e-6_real64, 999.8_real64, 916.7_real64, 1.0e-7_real64]
+        call TOTAL_STORED_WATER%evaluate_tangent(x(1), unit(1:6, 1), x(2), unit(1:6, 2), x(3), unit(1:6, 3), &
                                                  x(4), unit(1:6, 4), x(5), unit(1:6, 5), x(6), unit(1:6, 6), &
                                                  value, gradient(1:6))
         do k = 1, 6
-            step = 1.0d-6 * max(1.0d0, abs(x(k)))
+            step = 1.0e-6_real64 * max(1.0_real64, abs(x(k)))
             associate (p => x(1:6) + step * unit(1:6, k), m => x(1:6) - step * unit(1:6, k))
-                call evaluate_total_stored_water(p(1), p(2), p(3), p(4), p(5), p(6), ahead)
-                call evaluate_total_stored_water(m(1), m(2), m(3), m(4), m(5), m(6), behind)
+                call TOTAL_STORED_WATER%evaluate(p(1), p(2), p(3), p(4), p(5), p(6), ahead)
+                call TOTAL_STORED_WATER%evaluate(m(1), m(2), m(3), m(4), m(5), m(6), behind)
             end associate
-            call self%check_close("stored water gradient", gradient(k), (ahead - behind) / (2.0d0 * step), tolerance)
+            call self%check_close("stored water gradient", gradient(k), (ahead - behind) / (2.0_real64 * step), tolerance)
         end do
     end subroutine test_law_tangents
 
     subroutine test_special_functions(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_regularized_incomplete_beta) :: incomplete_beta
         real(real64) :: value
         logical :: converged
 
-        value = 0.0d0
+        value = 0.0_real64
         converged = .false.
-        call incomplete_beta%initialize(2.0d0, 3.0d0)
-        call incomplete_beta%evaluate(0.5d0, value, converged)
+        call incomplete_beta%initialize(2.0_real64, 3.0_real64)
+        call incomplete_beta%evaluate(0.5_real64, value, converged)
         call self%check_true("incomplete beta continued fraction converged", converged)
-        call self%check_close("regularized incomplete beta I_0.5(2,3)", value, 0.6875d0, 2.0d-14)
+        call self%check_close("regularized incomplete beta I_0.5(2,3)", value, 0.6875_real64, 2.0e-14_real64)
 
-        value = 0.0d0
+        value = 0.0_real64
         converged = .false.
-        call incomplete_beta%initialize(0.5d0, 0.5d0)
-        call incomplete_beta%evaluate(0.5d0, value, converged)
+        call incomplete_beta%initialize(0.5_real64, 0.5_real64)
+        call incomplete_beta%evaluate(0.5_real64, value, converged)
         call self%check_true("incomplete beta symmetric case converged", converged)
-        call self%check_close("regularized incomplete beta I_0.5(0.5,0.5)", value, 0.5d0, 2.0d-14)
+        call self%check_close("regularized incomplete beta I_0.5(0.5,0.5)", value, 0.5_real64, 2.0e-14_real64)
     end subroutine test_special_functions
 
     subroutine test_hcf_vg_dispatch(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_hcf) :: config
@@ -396,39 +426,36 @@ contains
         type(type_iapws97), target :: water
         type(type_iapws06), target :: ice
         type(type_regularized_incomplete_beta) :: incomplete_beta
-        real(real64), parameter :: rho_g = 1000.0d0 * 9.80665d0
+        real(real64), parameter :: rho_g = 1000.0_real64 * 9.80665_real64
         real(real64) :: effective_saturation, zeta, beta_value
         real(real64) :: conductivity, expected_conductivity
         logical :: converged
+        real(real64), parameter :: K_SAT = 1.0_real64, L = 0.5_real64
+        real(real64), parameter :: ALPHA1 = 2.0_real64, N1 = 1.48_real64, M1 = 0.2_real64
 
         call config%reset()
-        config%model = HCF_MODES%BASE
-        config%swcc_model = SWCC_MODELS%VG
-        config%k_sat = 1.0d0
-        config%l = 0.5d0
-        config%alpha1 = 2.0d0
-        config%n1 = 1.48d0
-        config%m1 = 0.2d0
+        call config%set_hcf_values(model=HCF_MODES_BASE, k_sat=K_SAT, l=L)
+        call config%set_values(swcc_model=SWCC_MODELS_VG, alpha1=ALPHA1, n1=N1, m1=M1)
         call hcf%initialize(config, water, ice)
 
-        call state%pressure%set(-rho_g)
-        conductivity = 0.0d0
-        call hcf%p%calc_Kflh(state, conductivity)
+        call state%set(pressure=-rho_g)
+        conductivity = 0.0_real64
+        call hcf%calc_Kflh(state, conductivity)
 
-        effective_saturation = (1.0d0 + config%alpha1**config%n1)**(-config%m1)
-        zeta = effective_saturation**(1.0d0 / config%m1)
-        call incomplete_beta%initialize(config%m1 + 1.0d0 / config%n1, 1.0d0 - 1.0d0 / config%n1)
-        beta_value = 0.0d0
+        effective_saturation = (1.0_real64 + ALPHA1**N1)**(-M1)
+        zeta = effective_saturation**(1.0_real64 / M1)
+        call incomplete_beta%initialize(M1 + 1.0_real64 / N1, 1.0_real64 - 1.0_real64 / N1)
+        beta_value = 0.0_real64
         converged = .false.
         call incomplete_beta%evaluate(zeta, beta_value, converged)
-        expected_conductivity = config%k_sat * effective_saturation**config%l * beta_value**2
+        expected_conductivity = K_SAT * effective_saturation**L * beta_value**2
 
         call self%check_true("HCF VG incomplete beta converged through bound model", converged)
-        call self%check_close("HCF VG polymorphic calc_Kflh dispatch", conductivity, expected_conductivity, 2.0d-14)
+        call self%check_close("HCF VG polymorphic calc_Kflh dispatch", conductivity, expected_conductivity, 2.0e-14_real64)
     end subroutine test_hcf_vg_dispatch
 
     subroutine test_hcf_thermal_conductivity(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_hcf) :: config
@@ -436,45 +463,47 @@ contains
         type(holder_hcfs) :: hcf
         type(type_iapws97), target :: water
         type(type_iapws06), target :: ice
-        real(real64), parameter :: rho_g = 1000.0d0 * 9.80665d0
-        real(real64), parameter :: gamma_0 = 71.88875d0
+        real(real64), parameter :: rho_g = 1000.0_real64 * 9.80665_real64
+        real(real64) :: gain_factor
+        real(real64), parameter :: gamma_0 = 71.88875_real64
         real(real64) :: conductivity, thermal_conductivity, expected_thermal_conductivity
         real(real64) :: temperature, head, dgamma_dT
 
         call config%reset()
-        config%model = HCF_MODES%BASE
-        config%swcc_model = SWCC_MODELS%VG
-        config%k_sat = 3.2d-6
-        config%gain_factor = 1.0d0
-        config%l = 0.5d0
-        config%alpha1 = 1.11d0
-        config%n1 = 1.48d0
-        config%m1 = 0.2d0
+        call config%set_hcf_values(model=HCF_MODES_BASE)
+        call config%set_values(swcc_model=SWCC_MODELS_VG)
+        call config%set_hcf_values(k_sat=3.2e-6_real64)
+        call config%set_hcf_values(gain_factor=1.0_real64)
+        call config%set_hcf_values(l=0.5_real64)
+        call config%set_values(alpha1=1.11_real64)
+        call config%set_values(n1=1.48_real64)
+        call config%set_values(m1=0.2_real64)
         call water%initialize()
         call ice%initialize()
         call hcf%initialize(config, water, ice)
 
-        temperature = -1.0d0
-        head = -0.5d0
-        call state%temperature%set(temperature)
-        call state%pressure%set(rho_g * head)
-        call state%water_content%set(0.3d0)
-        call state%ice_content%set(0.0d0)
+        temperature = -1.0_real64
+        head = -0.5_real64
+        call state%set(temperature=temperature)
+        call state%set(pressure=rho_g * head)
+        call state%set(water_content=0.3_real64)
+        call state%set(ice_content=0.0_real64)
 
-        conductivity = 0.0d0
-        thermal_conductivity = 0.0d0
-        call hcf%p%calc_Kflh(state, conductivity)
-        call hcf%p%calc_KlT(state, thermal_conductivity)
+        conductivity = 0.0_real64
+        thermal_conductivity = 0.0_real64
+        call hcf%calc_Kflh(state, conductivity)
+        call hcf%calc_KlT(state, thermal_conductivity)
 
-        dgamma_dT = -0.1425d0 - 4.76d-4 * temperature
-        expected_thermal_conductivity = conductivity * head * config%gain_factor * dgamma_dT / gamma_0
+        dgamma_dT = -0.1425_real64 - 4.76e-4_real64 * temperature
+        call config%get_hcf_values(gain_factor=gain_factor)
+        expected_thermal_conductivity = conductivity * head * gain_factor * dgamma_dT / gamma_0
         call self%check_close("Hansson thermal liquid conductivity", thermal_conductivity, &
-                              expected_thermal_conductivity, 2.0d-14)
-        call self%check_true("thermal liquid conductivity is active", thermal_conductivity > 0.0d0)
+                              expected_thermal_conductivity, 2.0e-14_real64)
+        call self%check_true("thermal liquid conductivity is active", thermal_conductivity > 0.0_real64)
     end subroutine test_hcf_thermal_conductivity
 
     subroutine test_freezing_storage_transport_split(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: wrf_config
@@ -491,22 +520,22 @@ contains
         real(real64) :: d_effective_dP, d_effective_dT, d_cryo_dT, freezing_level_set
         integer(int32) :: i
 
-        call self%configure_wrf(wrf_config, SWCC_MODELS%VG%ID)
-        wrf_config%theta_s = 0.535d0
-        wrf_config%theta_r = 0.05d0
-        wrf_config%alpha1 = 1.11d0
-        wrf_config%n1 = 1.48d0
-        wrf_config%m1 = 0.2d0
+        call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
+        call wrf_config%set_values(theta_s=0.535_real64)
+        call wrf_config%set_values(theta_r=0.05_real64)
+        call wrf_config%set_values(alpha1=1.11_real64)
+        call wrf_config%set_values(n1=1.48_real64)
+        call wrf_config%set_values(m1=0.2_real64)
         call wrf%initialize(wrf_config)
 
         call gcc_config%reset()
-        gcc_config%gcc_model = GCC_TYPES%NON_SEGREGATION
+        call gcc_config%set_values(gcc_model=GCC_TYPES_NON_SEGREGATION)
         call water%initialize()
         call ice%initialize()
         call gcc%initialize(1_int32, gcc_config, water, ice)
-        call fusion%initialize(wrf%p, gcc%p, water, ice)
+        call fusion%initialize(wrf, gcc, water, ice)
 
-        call state%porosity%set(0.535d0)
+        call state%set(porosity=0.535_real64)
 
         ! The liquid follows whichever chemical-potential lowering binds, so the
         ! generalized suction is max(s_m, s_f), not their sum: a single mu_w is
@@ -514,12 +543,12 @@ contains
         ! measures how far the state is from equilibrium, which is not a
         ! transport potential. Deep in the frozen zone (here s_f is two orders
         ! above s_m) the max selects s_f exactly.
-        call state%temperature%set(-1.0d0)
-        call state%pressure%set(-1.0d5)
-        call gcc%p%calc(state, cryogenic_suction)
+        call state%set(temperature=-1.0_real64)
+        call state%set(pressure=-1.0e5_real64)
+        call gcc%calc(state, cryogenic_suction)
         call fusion%calc_effective_suction(state, effective_suction)
         call self%check_close("generalized suction selects the binding constraint", &
-                              effective_suction, max(cryogenic_suction, 1.0d5), 1.0d-12)
+                              effective_suction, max(cryogenic_suction, 1.0e5_real64), 1.0e-12_real64)
 
         ! On that branch theta_l rides the freezing characteristic and no longer
         ! responds to the pore pressure. The pressure equation does not lose its
@@ -527,19 +556,19 @@ contains
         ! dtheta_SWRC/ds_m, which is untouched by freezing, and a pressure
         ! change there moves ice rather than liquid.
         call fusion%calc_water_content_derivatives(state, dwater_dP, dwater_dT_cryo)
-        call self%check_close("frozen liquid content is pressure independent", dwater_dP, 0.0d0, 1.0d-14)
-        call self%check_true("frozen liquid storage gains a freezing-curve slope", dwater_dT_cryo > 0.0d0)
+        call self%check_close("frozen liquid content is pressure independent", dwater_dP, 0.0_real64, 1.0e-14_real64)
+        call self%check_true("frozen liquid storage gains a freezing-curve slope", dwater_dT_cryo > 0.0_real64)
 
         ! Above freezing psi_cryo vanishes and the relation reduces to ordinary
         ! unfrozen retention in p_w alone.
-        call state%temperature%set(0.5d0)
-        call state%pressure%set(-1.0d5)
+        call state%set(temperature=0.5_real64)
+        call state%set(pressure=-1.0e5_real64)
         call fusion%calc_effective_suction(state, effective_suction)
         call self%check_close("unfrozen suction reduces to the capillary term", &
-                              effective_suction, 1.0d5, 1.0d-12)
+                              effective_suction, 1.0e5_real64, 1.0e-12_real64)
         call fusion%calc_water_content_derivatives(state, dwater_dP, dwater_dT)
-        call self%check_true("unfrozen liquid storage retains its pore-pressure derivative", dwater_dP > 0.0d0)
-        call self%check_close("unfrozen liquid storage has no freezing-curve slope", dwater_dT, 0.0d0, 1.0d-14)
+        call self%check_true("unfrozen liquid storage retains its pore-pressure derivative", dwater_dP > 0.0_real64)
+        call self%check_close("unfrozen liquid storage has no freezing-curve slope", dwater_dT, 0.0_real64, 1.0e-14_real64)
 
         ! A warm, nearly saturated soil holds no ice. The generalized-Clapeyron
         ! suction is SIGNED above melting: ice is stable only where the liquid
@@ -551,29 +580,29 @@ contains
         ! content below theta_s and the complement becomes ice. Measured on the
         ! clipped closure at this state: theta_i = 1.2e-2, in soil seven degrees
         ! above freezing.
-        call state%temperature%set(6.7d0)
-        call state%pressure%set(2.0d3)
-        call gcc%p%calc(state, cryogenic_suction)
-        call self%check_true("freezing suction is signed above melting", cryogenic_suction < -1.0d6)
+        call state%set(temperature=6.7_real64)
+        call state%set(pressure=2.0e3_real64)
+        call gcc%calc(state, cryogenic_suction)
+        call self%check_true("freezing suction is signed above melting", cryogenic_suction < -1.0e6_real64)
         ! calc_effective_suction clamps the matric term at zero, so above
         ! saturation it publishes zero rather than the negative suction
         ! calc_phase_split works with; either way the freezing branch is not
         ! selected, which is what this measures.
         call fusion%calc_effective_suction(state, effective_suction)
-        call self%check_close("warm saturated suction is not the freezing one", effective_suction, 0.0d0, 1.0d-12)
+        call self%check_close("warm saturated suction is not the freezing one", effective_suction, 0.0_real64, 1.0e-12_real64)
         call fusion%calc_ice_content(state, ice_content)
-        call self%check_close("warm saturated soil carries no ice", ice_content, 0.0d0, 0.0d0)
+        call self%check_close("warm saturated soil carries no ice", ice_content, 0.0_real64, 0.0_real64)
 
         ! At the capillary/freezing crossing, the compact C1 maximum gives
         ! equal weights to both branches. This is the point where the exact
         ! maximum has a discontinuous tangent.
-        call state%temperature%set(-0.1d0)
+        call state%set(temperature=-0.1_real64)
         do i = 1, 4
-            call gcc%p%calc(state, cryogenic_suction)
-            call state%pressure%set(-cryogenic_suction)
+            call gcc%calc(state, cryogenic_suction)
+            call state%set(pressure=-cryogenic_suction)
         end do
-        call gcc%p%calc(state, cryogenic_suction)
-        call gcc%p%deriv_temperature(state, d_cryo_dT)
+        call gcc%calc(state, cryogenic_suction)
+        call gcc%deriv_temperature(state, d_cryo_dT)
         call fusion%calc_phase_split(state, theta_total, theta_liquid, theta_ice, &
                                      suction_effective_out=effective_suction, &
                                      dsuction_eff_dP_out=d_effective_dP, &
@@ -581,17 +610,17 @@ contains
         call self%check_true("C1 maximum rounds the suction value at the crossing", &
                              effective_suction > cryogenic_suction)
         call self%check_close("C1 maximum shares the pressure tangent at the crossing", &
-                              d_effective_dP, -0.5d0, 1.0d-12)
+                              d_effective_dP, -0.5_real64, 1.0e-12_real64)
         call self%check_close("C1 maximum shares the temperature tangent at the crossing", &
-                              d_effective_dT, 0.5d0 * d_cryo_dT, 1.0d-12)
+                              d_effective_dT, 0.5_real64 * d_cryo_dT, 1.0e-12_real64)
         call fusion%calc_freezing_level_set(state, freezing_level_set)
         call self%check_true("C1 level set places the exact crossing inside the ice band", &
-                             freezing_level_set > 0.0d0)
+                             freezing_level_set > 0.0_real64)
     end subroutine test_freezing_storage_transport_split
 
 
     subroutine test_vapor_combined_evaluation(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_evaporation) :: evaporation
@@ -603,26 +632,26 @@ contains
 
         call water%initialize()
         call evaporation%initialize(water)
-        call state%temperature%set(-1.0d0)
-        call state%pressure%set(-10000.0d0)
-        call state%air_content%set(0.2d0)
-        call state%dQa_dP%set(-1.0d-7)
-        call state%dQa_dT%set(1.0d-3)
+        call state%set(temperature=-1.0_real64)
+        call state%set(pressure=-10000.0_real64)
+        call state%set(air_content=0.2_real64)
+        call state%set(dQa_dP=-1.0e-7_real64)
+        call state%set(dQa_dT=1.0e-3_real64)
         call evaporation%calc_relative_humidity(state, rh)
-        call state%relative_humidity%set(rh)
+        call state%set(relative_humidity=rh)
 
         call evaporation%calc_vapor_content(state, vapor_separate)
         call evaporation%calc_vapor_content_derivatives(state, dP_separate, dT_separate)
         call evaporation%calc_vapor_content_with_derivatives(state, vapor_combined, dP_combined, dT_combined)
 
-        call self%check_close("combined vapor content", vapor_combined, vapor_separate, 2.0d-14)
-        call self%check_close("combined vapor pressure derivative", dP_combined, dP_separate, 2.0d-14)
-        call self%check_close("combined vapor temperature derivative", dT_combined, dT_separate, 2.0d-14)
+        call self%check_close("combined vapor content", vapor_combined, vapor_separate, 2.0e-14_real64)
+        call self%check_close("combined vapor pressure derivative", dP_combined, dP_separate, 2.0e-14_real64)
+        call self%check_close("combined vapor temperature derivative", dT_combined, dT_separate, 2.0e-14_real64)
     end subroutine test_vapor_combined_evaluation
 
     !> The IAPWS memo answers what IAPWS answers, bit for bit, whatever the order of the states.
     subroutine test_iapws_memo(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_iapws_wrapper) :: wrapper
@@ -630,10 +659,10 @@ contains
         type(type_iapws06), target :: ice
         type(type_state) :: state
         ! A warm saturated state, a frozen suction state, then the first again.
-        real(real64), parameter :: temperatures(3) = [5.0d0, -2.0d0, 5.0d0]
-        real(real64), parameter :: pressures(3) = [2.0d4, -3.0d4, 2.0d4]
-        real(real64), parameter :: T_K(3) = temperatures + 273.15d0
-        real(real64), parameter :: P_abs(3) = [101325.0d0 + 2.0d4, 101325.0d0, 101325.0d0 + 2.0d4]
+        real(real64), parameter :: temperatures(3) = [5.0_real64, -2.0_real64, 5.0_real64]
+        real(real64), parameter :: pressures(3) = [2.0e4_real64, -3.0e4_real64, 2.0e4_real64]
+        real(real64), parameter :: T_K(3) = temperatures + 273.15_real64
+        real(real64), parameter :: P_abs(3) = [101325.0_real64 + 2.0e4_real64, 101325.0_real64, 101325.0_real64 + 2.0e4_real64]
         real(real64) :: memo(9), direct(9), unused(6)
         integer(int32) :: k
 
@@ -641,15 +670,15 @@ contains
         call ice%initialize()
         call wrapper%initialize(water, ice)
         do k = 1, size(temperatures)
-            call state%temperature%set(temperatures(k))
-            call state%pressure%set(pressures(k))
+            call state%set(temperature=temperatures(k))
+            call state%set(pressure=pressures(k))
             call wrapper%calc_rho_water(state, memo(1))
             call wrapper%calc_cp_water(state, memo(2))
             call wrapper%calc_drho_water_dT(state, memo(3))
             call wrapper%calc_rho_ice(state, memo(4))
             call wrapper%calc_cp_ice(state, memo(5))
             call wrapper%calc_rho_vapor_saturation(state, memo(6))
-            call wrapper%calc_latent_heat_saturation(max(T_K(k), 273.16d0), memo(7))
+            call wrapper%calc_latent_heat_saturation(max(T_K(k), 273.16_real64), memo(7))
             call wrapper%calc_dcp_water_dT(state, memo(8))
             call wrapper%calc_dcp_water_dP(state, memo(9))
             call water%calc_rho(T_K(k), P_abs(k), direct(1))
@@ -658,19 +687,19 @@ contains
             call ice%calc_rho(T_K(k), P_abs(k), direct(4))
             call ice%calc_cp(T_K(k), P_abs(k), direct(5))
             ! The memo fills every saturation quantity from one call with these outputs.
-            call water%calc_saturation_properties(max(T_K(k), 273.16d0), rho_vap=direct(6), drho_dT_vap=unused(1), &
+            call water%calc_saturation_properties(max(T_K(k), 273.16_real64), rho_vap=direct(6), drho_dT_vap=unused(1), &
                                                   drho_dP_vap=unused(2), density_dT_vap=unused(3), cp_vap=unused(4), &
                                                   dcp_dT_vap=unused(5), latent_heat=direct(7), dlatent_heat_dT=unused(6))
             call water%calc_dcp_dT(T_K(k), P_abs(k), direct(8))
             call water%calc_dcp_dp(T_K(k), P_abs(k), direct(9))
             ! Suction holds the pressure at atmospheric, so the pressure derivative is zero there.
-            if (pressures(k) < 0.0d0) direct(9) = 0.0d0
+            if (pressures(k) < 0.0_real64) direct(9) = 0.0_real64
             call self%check_true("IAPWS memo returns the IAPWS values", all(memo == direct))
         end do
     end subroutine test_iapws_memo
 
     subroutine test_saturation_pressure(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: wrf_config
@@ -691,99 +720,99 @@ contains
         real(real64) :: theta_predicted, rho_w_probe, rho_i_probe
         logical :: is_saturated
 
-        call self%configure_wrf(wrf_config, SWCC_MODELS%VG%ID)
-        wrf_config%theta_s = 0.535d0
-        wrf_config%theta_r = 0.05d0
-        wrf_config%alpha1 = 1.11d0
-        wrf_config%n1 = 1.48d0
-        wrf_config%m1 = 0.2d0
+        call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
+        call wrf_config%set_values(theta_s=0.535_real64)
+        call wrf_config%set_values(theta_r=0.05_real64)
+        call wrf_config%set_values(alpha1=1.11_real64)
+        call wrf_config%set_values(n1=1.48_real64)
+        call wrf_config%set_values(m1=0.2_real64)
         call wrf%initialize(wrf_config)
 
         call gcc_config%reset()
-        gcc_config%gcc_model = GCC_TYPES%NON_SEGREGATION
+        call gcc_config%set_values(gcc_model=GCC_TYPES_NON_SEGREGATION)
         call water%initialize()
         call ice%initialize()
         call gcc%initialize(1_int32, gcc_config, water, ice)
-        call phase_manager%initialize(gcc%p, wrf%p, water, ice)
-        call fusion_probe%initialize(wrf%p, gcc%p, water, ice)
+        call phase_manager%initialize(gcc, wrf, water, ice)
+        call fusion_probe%initialize(wrf, gcc, water, ice)
 
-        porosity = 0.535d0
-        call state%temperature%set(-1.0d0)
-        call state%pressure%set(-5.4d4)
-        call state%porosity%set(porosity)
-        call state%ice_content%set(0.0d0)
+        porosity = 0.535_real64
+        call state%set(temperature=-1.0_real64)
+        call state%set(pressure=-5.4e4_real64)
+        call state%set(porosity=porosity)
+        call state%set(ice_content=0.0_real64)
         call phase_manager%update_water_phases(state)
-        call state%water_content%get(Qw)
-        call state%ice_content%get(Qi)
-        call state%air_content%get(Qa)
-        call state%dQw_dP%get(dQw_dP)
-        call state%dQw_dT%get(dQw_dT)
-        call state%dQi_dP%get(dQi_dP)
-        call state%dQi_dT%get(dQi_dT)
+        call state%get(water_content=Qw)
+        call state%get(ice_content=Qi)
+        call state%get(air_content=Qa)
+        call state%get(dQw_dP=dQw_dP)
+        call state%get(dQw_dT=dQw_dT)
+        call state%get(dQi_dP=dQi_dP)
+        call state%get(dQi_dT=dQi_dT)
         ! theta_i is a dependent state function of (T,p): a zeroed ice field is
         ! overwritten by the freezing curve, it is not carried forward.
-        call self%check_true("cold state function produces ice from T-p alone", Qi > 0.0d0)
-        call self%check_close("cold direct phase volumes close the pore volume", Qw + Qi + Qa, porosity, 2.0d-14)
-        call state%ice_content%set(0.0d0)
+        call self%check_true("cold state function produces ice from T-p alone", Qi > 0.0_real64)
+        call self%check_close("cold direct phase volumes close the pore volume", Qw + Qi + Qa, porosity, 2.0e-14_real64)
+        call state%set(ice_content=0.0_real64)
         call phase_manager%update_water_phases(state)
-        call state%ice_content%get(Qi_fwd)
-        call self%check_close("ice content carries no history of its own", Qi_fwd, Qi, 1.0d-14)
+        call state%get(ice_content=Qi_fwd)
+        call self%check_close("ice content carries no history of its own", Qi_fwd, Qi, 1.0e-14_real64)
 
-        t0 = -1.0d0
-        p0 = -5.4d4
-        fd_step_T = 1.0d-5
-        fd_step_P = 1.0d2
+        t0 = -1.0_real64
+        p0 = -5.4e4_real64
+        fd_step_T = 1.0e-5_real64
+        fd_step_P = 1.0e2_real64
 
-        call state%temperature%set(t0 + fd_step_T)
+        call state%set(temperature=t0 + fd_step_T)
         call phase_manager%update_water_phases(state)
-        call state%water_content%get(Qw_fwd)
-        call state%ice_content%get(Qi_fwd)
-        call state%temperature%set(t0 - fd_step_T)
+        call state%get(water_content=Qw_fwd)
+        call state%get(ice_content=Qi_fwd)
+        call state%set(temperature=t0 - fd_step_T)
         call phase_manager%update_water_phases(state)
-        call state%water_content%get(Qw_bwd)
-        call state%ice_content%get(Qi_bwd)
-        call state%temperature%set(t0)
-        dQw_dT_fd = (Qw_fwd - Qw_bwd) / (2.0d0 * fd_step_T)
-        dQi_dT_fd = (Qi_fwd - Qi_bwd) / (2.0d0 * fd_step_T)
-        call self%check_close("direct dQw/dT matches finite difference", dQw_dT, dQw_dT_fd, 1.0d-4)
-        call self%check_close("state-function dQi/dT matches finite difference", dQi_dT, dQi_dT_fd, 1.0d-4)
+        call state%get(water_content=Qw_bwd)
+        call state%get(ice_content=Qi_bwd)
+        call state%set(temperature=t0)
+        dQw_dT_fd = (Qw_fwd - Qw_bwd) / (2.0_real64 * fd_step_T)
+        dQi_dT_fd = (Qi_fwd - Qi_bwd) / (2.0_real64 * fd_step_T)
+        call self%check_close("direct dQw/dT matches finite difference", dQw_dT, dQw_dT_fd, 1.0e-4_real64)
+        call self%check_close("state-function dQi/dT matches finite difference", dQi_dT, dQi_dT_fd, 1.0e-4_real64)
 
-        call state%pressure%set(p0 + fd_step_P)
+        call state%set(pressure=p0 + fd_step_P)
         call phase_manager%update_water_phases(state)
-        call state%water_content%get(Qw_fwd)
-        call state%ice_content%get(Qi_fwd)
-        call state%pressure%set(p0 - fd_step_P)
+        call state%get(water_content=Qw_fwd)
+        call state%get(ice_content=Qi_fwd)
+        call state%set(pressure=p0 - fd_step_P)
         call phase_manager%update_water_phases(state)
-        call state%water_content%get(Qw_bwd)
-        call state%ice_content%get(Qi_bwd)
-        call state%pressure%set(p0)
-        dQw_dP_fd = (Qw_fwd - Qw_bwd) / (2.0d0 * fd_step_P)
-        dQi_dP_fd = (Qi_fwd - Qi_bwd) / (2.0d0 * fd_step_P)
-        call self%check_close("direct dQw/dP matches finite difference", dQw_dP, dQw_dP_fd, 1.0d-4)
-        call self%check_close("state-function dQi/dP matches finite difference", dQi_dP, dQi_dP_fd, 1.0d-4)
+        call state%get(water_content=Qw_bwd)
+        call state%get(ice_content=Qi_bwd)
+        call state%set(pressure=p0)
+        dQw_dP_fd = (Qw_fwd - Qw_bwd) / (2.0_real64 * fd_step_P)
+        dQi_dP_fd = (Qi_fwd - Qi_bwd) / (2.0_real64 * fd_step_P)
+        call self%check_close("direct dQw/dP matches finite difference", dQw_dP, dQw_dP_fd, 1.0e-4_real64)
+        call self%check_close("state-function dQi/dP matches finite difference", dQi_dP, dQi_dP_fd, 1.0e-4_real64)
 
-        call state%temperature%set(1.0d0)
-        call state%pressure%set(-5.4d4)
+        call state%set(temperature=1.0_real64)
+        call state%set(pressure=-5.4e4_real64)
         call phase_manager%update_water_phases(state)
-        call state%ice_content%get(Qi)
-        call self%check_close("warm direct T-p state is ice-free", Qi, 0.0d0, 1.0d-14)
+        call state%get(ice_content=Qi)
+        call self%check_close("warm direct T-p state is ice-free", Qi, 0.0_real64, 1.0e-14_real64)
 
         ! At zero gauge pressure s_m = 0, so Theta = theta_SWRC(s_m) = theta_s =
         ! porosity: the medium is saturated on the total/matric branch, so the
         ! saturation pressure is the pressure itself.
-        call state%temperature%set(-1.0d0)
-        call state%pressure%set(0.0d0)
+        call state%set(temperature=-1.0_real64)
+        call state%set(pressure=0.0_real64)
         call phase_manager%update_water_phases(state)
-        saturation_pressure = 1.0d0
+        saturation_pressure = 1.0_real64
         is_saturated = .false.
         call phase_manager%calc_saturation_pressure(state, saturation_pressure, is_saturated)
         call self%check_true("zero gauge pressure is saturated while frozen", is_saturated)
-        call state%water_content%get(Qw)
-        call state%ice_content%get(Qi)
-        call state%air_content%get(Qa)
-        call state%dQw_dP%get(dQw_dP)
-        call state%dQi_dP%get(dQi_dP)
-        call self%check_true("saturated state has zero gas volume", abs(Qa) < 1.0d-12)
+        call state%get(water_content=Qw)
+        call state%get(ice_content=Qi)
+        call state%get(air_content=Qa)
+        call state%get(dQw_dP=dQw_dP)
+        call state%get(dQi_dP=dQi_dP)
+        call self%check_true("saturated state has zero gas volume", abs(Qa) < 1.0e-12_real64)
         ! theta_i = (rho_w/rho_i)*(Theta - theta_w) is the complement of theta_w
         ! against Theta, not against the pore volume (see calc_phase_split,
         ! fusion.F90). Without a limit, ice being less dense than water would
@@ -796,9 +825,9 @@ contains
         ! stressed ice phase, see that routine's docstring), so the check below
         ! is now an equality up to the bisection's residual, not a volume-
         ! expansion overflow. air_content still saturates at zero either way.
-        call self%check_true("ice is present in the saturated frozen state", Qi > 0.0d0)
+        call self%check_true("ice is present in the saturated frozen state", Qi > 0.0_real64)
         call self%check_true("saturated phase volumes exceed the pore volume when ice is present", &
-                             Qw + Qi >= 0.535d0 - 2.0d-14)
+                             Qw + Qi >= 0.535_real64 - 2.0e-14_real64)
         ! Pore-volume limiter identities (this state activates
         ! calc_limited_cryo_suction, see comment above): the active constraint
         ! r*Theta+(1-r)*theta_l=phi caps theta_w+theta_i AT the pore volume and
@@ -809,14 +838,14 @@ contains
         ! The residual is small relative to the unlimited overfill and vanishes
         ! outside the regularization band.
         call self%check_true("limited saturated state stays within the C1 pore tolerance", &
-                             Qw + Qi <= porosity + 1.0d-2)
+                             Qw + Qi <= porosity + 1.0e-2_real64)
         call self%check_true("limited-branch volumetric derivatives cancel: d(Qw+Qi)/dP = 0", &
-                             abs(dQw_dP + dQi_dP) <= 1.0d-8)
+                             abs(dQw_dP + dQi_dP) <= 1.0e-8_real64)
         ! The two closures make different promises here, so the assertion has to
         ! follow whichever one was compiled.
         call fusion_probe%calc_rho_water(state, rho_w_probe)
         call fusion_probe%calc_rho_ice(state, rho_i_probe)
-        call wrf%p%calc(0.0d0, theta_predicted)
+        call wrf%calc(0.0_real64, theta_predicted)
         if (PORE_LIMIT_EXPELS_WATER) then
             ! Expelling closure: theta_i is defined as phi - theta_l, so the
             ! pore volume is an exact equality, and the stored water
@@ -825,29 +854,29 @@ contains
             ! the node - closing against theta_SWRC here would mean the
             ! constraint was being met by suppressing the phase change again.
             call self%check_close("saturated frozen state fills the pore exactly", &
-                                  Qw + Qi, porosity, 1.0d-12)
+                                  Qw + Qi, porosity, 1.0e-12_real64)
             call self%check_true("saturated frozen state stores less than the retention curve demands", &
-                                 Qw + (rho_i_probe / rho_w_probe) * Qi < theta_predicted - 1.0d-6)
+                                 Qw + (rho_i_probe / rho_w_probe) * Qi < theta_predicted - 1.0e-6_real64)
         else
             ! Suction-pinning closure: the split stays on the retention curve,
             ! and the pore bound is approached within the compact C1 band (see
             ! the note above).
             call self%check_close("saturated frozen state closes the water-conservation identity", &
-                                  Qw + (rho_i_probe / rho_w_probe) * Qi, theta_predicted, 1.0d-10)
+                                  Qw + (rho_i_probe / rho_w_probe) * Qi, theta_predicted, 1.0e-10_real64)
         end if
 
         ! Dropping the pressure far enough takes theta(psi_cap) below the bound,
         ! which deactivates it and lets a gas phase appear. The offset has to be
         ! on the retention curve's own pressure scale, not a fixed few Pa.
-        call state%pressure%set(-5.4d4)
+        call state%set(pressure=-5.4e4_real64)
         call phase_manager%update_water_phases(state)
         call phase_manager%calc_saturation_pressure(state, saturation_pressure, is_saturated)
         call self%check_true("state well below saturation contains gas", .not. is_saturated)
-        call state%water_content%get(Qw)
-        call state%ice_content%get(Qi)
-        call state%air_content%get(Qa)
-        call self%check_true("unsaturated state has positive gas volume", Qa > 0.0d0)
-        call self%check_close("unsaturated phase volumes close the pore volume", Qw + Qi + Qa, 0.535d0, 2.0d-14)
+        call state%get(water_content=Qw)
+        call state%get(ice_content=Qi)
+        call state%get(air_content=Qa)
+        call self%check_true("unsaturated state has positive gas volume", Qa > 0.0_real64)
+        call self%check_close("unsaturated phase volumes close the pore volume", Qw + Qi + Qa, 0.535_real64, 2.0e-14_real64)
     end subroutine test_saturation_pressure
 
     !> Headline regression test for the smoothing defect: at the real case's
@@ -859,7 +888,7 @@ contains
     !> Compact support reaches the ice-free branch exactly outside the band,
     !> so ice_content and its P,T tangents must be bitwise zero here.
     subroutine test_no_spurious_ice_at_warm_state(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: wrf_config
@@ -872,34 +901,34 @@ contains
         type(type_state) :: state
         real(real64) :: Qi, dQi_dP, dQi_dT
 
-        call self%configure_wrf(wrf_config, SWCC_MODELS%VG%ID)
-        wrf_config%theta_s = 0.535d0
-        wrf_config%theta_r = 0.05d0
-        wrf_config%alpha1 = 1.11d0
-        wrf_config%n1 = 1.48d0
-        wrf_config%m1 = 0.2d0
+        call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
+        call wrf_config%set_values(theta_s=0.535_real64)
+        call wrf_config%set_values(theta_r=0.05_real64)
+        call wrf_config%set_values(alpha1=1.11_real64)
+        call wrf_config%set_values(n1=1.48_real64)
+        call wrf_config%set_values(m1=0.2_real64)
         call wrf%initialize(wrf_config)
 
         call gcc_config%reset()
-        gcc_config%gcc_model = GCC_TYPES%NON_SEGREGATION
+        call gcc_config%set_values(gcc_model=GCC_TYPES_NON_SEGREGATION)
         call water%initialize()
         call ice%initialize()
         call gcc%initialize(1_int32, gcc_config, water, ice)
-        call phase_manager%initialize(gcc%p, wrf%p, water, ice)
+        call phase_manager%initialize(gcc, wrf, water, ice)
 
-        call state%porosity%set(0.535d0)
-        call state%ice_content%set(0.0d0)
-        call state%temperature%set(6.7d0)
-        call state%pressure%set(-54066.0d0)
+        call state%set(porosity=0.535_real64)
+        call state%set(ice_content=0.0_real64)
+        call state%set(temperature=6.7_real64)
+        call state%set(pressure=-54066.0_real64)
         call phase_manager%update_water_phases(state)
 
-        call state%ice_content%get(Qi)
-        call state%dQi_dP%get(dQi_dP)
-        call state%dQi_dT%get(dQi_dT)
+        call state%get(ice_content=Qi)
+        call state%get(dQi_dP=dQi_dP)
+        call state%get(dQi_dT=dQi_dT)
 
-        call self%check_close("warm initial condition is exactly ice-free", Qi, 0.0d0, 0.0d0)
-        call self%check_close("warm initial condition has zero dQi/dP", dQi_dP, 0.0d0, 0.0d0)
-        call self%check_close("warm initial condition has zero dQi/dT", dQi_dT, 0.0d0, 0.0d0)
+        call self%check_close("warm initial condition is exactly ice-free", Qi, 0.0_real64, 0.0_real64)
+        call self%check_close("warm initial condition has zero dQi/dP", dQi_dP, 0.0_real64, 0.0_real64)
+        call self%check_close("warm initial condition has zero dQi/dT", dQi_dT, 0.0_real64, 0.0_real64)
     end subroutine test_no_spurious_ice_at_warm_state
 
     !> FD-vs-analytic acceptance sweep across the pore-volume limit
@@ -934,7 +963,7 @@ contains
     !> the exported d(s_eff)/dX on both branches, and that cooling a closed
     !> point leaves Theta and p_w untouched while p_l follows Clapeyron.
     subroutine test_liquid_pressure_driver(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: wrf_config
@@ -946,117 +975,117 @@ contains
         type(type_iapws06), target :: ice
         type(type_state) :: state
         ! Mizoguchi column initial condition: theta_SWRC(-p_w0) = 0.330.
-        real(real64), parameter :: p_w0 = -5.40657412d4
-        real(real64), parameter :: delta_p = 10.0d0
-        real(real64), parameter :: delta_T = 1.0d-5
+        real(real64), parameter :: p_w0 = -5.40657412e4_real64
+        real(real64), parameter :: delta_p = 10.0_real64
+        real(real64), parameter :: delta_T = 1.0e-5_real64
         real(real64) :: theta_total, theta_liquid, theta_ice
         real(real64) :: theta_total_warm, theta_liquid_warm, theta_ice_warm
         real(real64) :: s_eff, s_eff_warm, dSeff_dP, dSeff_dT, dtotal_dT
         real(real64) :: s_fwd, s_bwd, dSeff_dP_fd, dSeff_dT_fd
         real(real64) :: cryogenic_suction, rho_w, rho_i
 
-        call self%configure_wrf(wrf_config, SWCC_MODELS%VG%ID)
-        wrf_config%theta_s = 0.535d0
-        wrf_config%theta_r = 0.05d0
-        wrf_config%alpha1 = 1.11d0
-        wrf_config%n1 = 1.48d0
-        wrf_config%m1 = 0.2d0
+        call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
+        call wrf_config%set_values(theta_s=0.535_real64)
+        call wrf_config%set_values(theta_r=0.05_real64)
+        call wrf_config%set_values(alpha1=1.11_real64)
+        call wrf_config%set_values(n1=1.48_real64)
+        call wrf_config%set_values(m1=0.2_real64)
         call wrf%initialize(wrf_config)
 
         call gcc_config%reset()
-        gcc_config%gcc_model = GCC_TYPES%NON_SEGREGATION
+        call gcc_config%set_values(gcc_model=GCC_TYPES_NON_SEGREGATION)
         call water%initialize()
         call ice%initialize()
         call gcc%initialize(1_int32, gcc_config, water, ice)
-        call fusion%initialize(wrf%p, gcc%p, water, ice)
+        call fusion%initialize(wrf, gcc, water, ice)
 
-        call state%porosity%set(0.535d0)
-        call state%ice_content%set(0.0d0)
+        call state%set(porosity=0.535_real64)
+        call state%set(ice_content=0.0_real64)
 
         ! --- Unlimited frozen branch: s_eff = s_f(T), so the driver loses its
         !     pressure sensitivity and keeps only the Clapeyron one. ---
-        call state%temperature%set(-1.0d0)
-        call state%pressure%set(-1.0d5)
+        call state%set(temperature=-1.0_real64)
+        call state%set(pressure=-1.0e5_real64)
         call split_here()
         call finite_difference_here()
         call self%check_close("frozen-branch d(s_eff)/dP matches finite difference", &
-                              dSeff_dP, dSeff_dP_fd, 1.0d-6)
+                              dSeff_dP, dSeff_dP_fd, 1.0e-6_real64)
         call self%check_close("frozen-branch d(s_eff)/dT matches finite difference", &
-                              dSeff_dT, dSeff_dT_fd, 1.0d-4)
-        call self%check_close("frozen branch carries no pressure sensitivity", dSeff_dP, 0.0d0, 1.0d-14)
-        call self%check_true("frozen branch carries the Clapeyron slope", dSeff_dT < -1.0d5)
+                              dSeff_dT, dSeff_dT_fd, 1.0e-4_real64)
+        call self%check_close("frozen branch carries no pressure sensitivity", dSeff_dP, 0.0_real64, 1.0e-14_real64)
+        call self%check_true("frozen branch carries the Clapeyron slope", dSeff_dT < -1.0e5_real64)
 
         ! --- Pore-volume-limited state: the suction is NOT pinned any more.
         !     The constraint is carried by the stored water instead, so the
         !     Clapeyron slope must survive here - suppressing it is exactly the
         !     apparent-capacity collapse the expelling closure removes. ---
-        call state%temperature%set(-0.5d0)
-        call state%pressure%set(-1.0d3)
+        call state%set(temperature=-0.5_real64)
+        call state%set(pressure=-1.0e3_real64)
         call split_here()
         call finite_difference_here()
         call self%check_close("pore-limited d(s_eff)/dP matches finite difference", &
-                              dSeff_dP, dSeff_dP_fd, 1.0d-4)
+                              dSeff_dP, dSeff_dP_fd, 1.0e-4_real64)
         if (PORE_LIMIT_EXPELS_WATER) then
             ! Nothing pins the suction, so the Clapeyron slope survives - that
             ! survival is the whole point of the expelling closure.
             call self%check_close("pore-limited d(s_eff)/dT matches finite difference", &
-                                  dSeff_dT, dSeff_dT_fd, 1.0d-4)
-            call self%check_true("pore-volume limit keeps the Clapeyron coupling", dSeff_dT < -1.0d5)
+                                  dSeff_dT, dSeff_dT_fd, 1.0e-4_real64)
+            call self%check_true("pore-volume limit keeps the Clapeyron coupling", dSeff_dT < -1.0e5_real64)
         else
             ! The pinned branch drops dpsi_star_dT (~10 Pa/K) and suppresses the
             ! Clapeyron coupling, which is what collapses the apparent capacity.
             call self%check_true("limited-branch d(s_eff)/dT omits only the density-ratio term", &
-                                 abs(dSeff_dT - dSeff_dT_fd) <= 5.0d1)
+                                 abs(dSeff_dT - dSeff_dT_fd) <= 5.0e1_real64)
             call self%check_true("pore-volume limit suppresses the Clapeyron coupling", &
-                                 abs(dSeff_dT_fd) < 1.0d3)
-            call self%check_true("pore-volume limit revives the pressure sensitivity", abs(dSeff_dP) > 1.0d-6)
+                                 abs(dSeff_dT_fd) < 1.0e3_real64)
+            call self%check_true("pore-volume limit revives the pressure sensitivity", abs(dSeff_dP) > 1.0e-6_real64)
         end if
 
         ! --- Closed material point, cooled from the melting point. ---
-        call state%temperature%set(0.0d0)
-        call state%pressure%set(p_w0)
+        call state%set(temperature=0.0_real64)
+        call state%set(pressure=p_w0)
         call fusion%calc_phase_split(state, theta_total_warm, theta_liquid_warm, theta_ice_warm, &
                                      suction_effective_out=s_eff_warm)
-        call self%check_close("melting point is ice-free", theta_ice_warm, 0.0d0, 1.0d-14)
+        call self%check_close("melting point is ice-free", theta_ice_warm, 0.0_real64, 1.0e-14_real64)
         call self%check_close("melting-point driver reduces to the pore pressure", &
-                              -s_eff_warm, p_w0, 1.0d-12)
+                              -s_eff_warm, p_w0, 1.0e-12_real64)
 
-        call state%temperature%set(-0.1d0)
+        call state%set(temperature=-0.1_real64)
         call split_here()
 
         call self%check_close("cooling a closed point leaves the total water invariant", &
-                              theta_total, theta_total_warm, 1.0d-12)
+                              theta_total, theta_total_warm, 1.0e-12_real64)
         ! The pore cap is inactive at this state under either closure, so the
         ! retention total's zero temperature tangent must survive the expelling
         ! branch's longer cancellation too. Absolute, not relative: check_close
         ! scales its tolerance by max(1e-14, |values|), which against an exact
         ! zero demands 1e-28 and so cannot express "zero to round-off".
-        call self%check_true("total water carries no temperature tangent", abs(dtotal_dT) <= 1.0d-14)
-        call self%check_true("cooling a closed point produces ice", theta_ice > 0.0d0)
+        call self%check_true("total water carries no temperature tangent", abs(dtotal_dT) <= 1.0e-14_real64)
+        call self%check_true("cooling a closed point produces ice", theta_ice > 0.0_real64)
         call fusion%calc_rho_water(state, rho_w)
         call fusion%calc_rho_ice(state, rho_i)
         call self%check_close("closed point closes the water-conservation identity", &
-                              theta_liquid + (rho_i / rho_w) * theta_ice, theta_total, 1.0d-12)
+                              theta_liquid + (rho_i / rho_w) * theta_ice, theta_total, 1.0e-12_real64)
 
         ! The Clapeyron depression lands on p_l, not on p_w.
-        call gcc%p%calc(state, cryogenic_suction)
-        call self%check_close("Clapeyron suction at -0.1 C", cryogenic_suction, 1.2249d5, 5.0d-3)
+        call gcc%calc(state, cryogenic_suction)
+        call self%check_close("Clapeyron suction at -0.1 C", cryogenic_suction, 1.2249e5_real64, 5.0e-3_real64)
         call self%check_close("driver selects the binding constraint", &
-                              s_eff, max(cryogenic_suction, -p_w0), 1.0d-12)
+                              s_eff, max(cryogenic_suction, -p_w0), 1.0e-12_real64)
         call self%check_true("liquid pressure is far below the pore pressure", &
-                             (-s_eff) - p_w0 < -5.0d4)
+                             (-s_eff) - p_w0 < -5.0e4_real64)
 
     contains
 
         subroutine split_here()
-            implicit none
+            implicit none (type, external)
 
-            theta_total = 0.0d0
-            theta_liquid = 0.0d0
-            theta_ice = 0.0d0
-            dtotal_dT = 0.0d0
-            dSeff_dP = 0.0d0
-            dSeff_dT = 0.0d0
+            theta_total = 0.0_real64
+            theta_liquid = 0.0_real64
+            theta_ice = 0.0_real64
+            dtotal_dT = 0.0_real64
+            dSeff_dP = 0.0_real64
+            dSeff_dT = 0.0_real64
             call fusion%calc_phase_split(state, theta_total, theta_liquid, theta_ice, &
                                          dtotal_dT=dtotal_dT, &
                                          suction_effective_out=s_eff, &
@@ -1067,31 +1096,31 @@ contains
         !> Central differences of the published effective suction around the
         !> state currently held in `state`, which is restored on exit.
         subroutine finite_difference_here()
-            implicit none
+            implicit none (type, external)
 
             real(real64) :: pressure, temperature
 
-            call state%pressure%get(pressure)
-            call state%temperature%get(temperature)
+            call state%get(pressure=pressure)
+            call state%get(temperature=temperature)
 
-            call state%pressure%set(pressure + delta_p)
+            call state%set(pressure=pressure + delta_p)
             call fusion%calc_effective_suction(state, s_fwd)
-            call state%pressure%set(pressure - delta_p)
+            call state%set(pressure=pressure - delta_p)
             call fusion%calc_effective_suction(state, s_bwd)
-            call state%pressure%set(pressure)
-            dSeff_dP_fd = (s_fwd - s_bwd) / (2.0d0 * delta_p)
+            call state%set(pressure=pressure)
+            dSeff_dP_fd = (s_fwd - s_bwd) / (2.0_real64 * delta_p)
 
-            call state%temperature%set(temperature + delta_T)
+            call state%set(temperature=temperature + delta_T)
             call fusion%calc_effective_suction(state, s_fwd)
-            call state%temperature%set(temperature - delta_T)
+            call state%set(temperature=temperature - delta_T)
             call fusion%calc_effective_suction(state, s_bwd)
-            call state%temperature%set(temperature)
-            dSeff_dT_fd = (s_fwd - s_bwd) / (2.0d0 * delta_T)
+            call state%set(temperature=temperature)
+            dSeff_dT_fd = (s_fwd - s_bwd) / (2.0_real64 * delta_T)
         end subroutine finite_difference_here
     end subroutine test_liquid_pressure_driver
 
     subroutine test_blend_derivative_sweep(self)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
 
         type(type_config_wrf) :: wrf_config
@@ -1103,64 +1132,64 @@ contains
         type(type_iapws06), target :: ice
         type(type_state) :: state
         real(real64), parameter :: pressures(7) = &
-            [-3.0d4, -2.0d4, -1.2d4, -8.0d3, -4.0d3, -1.0d3, 0.0d0]
-        real(real64), parameter :: delta_p = 10.0d0
-        real(real64), parameter :: delta_T = 1.0d-5
-        real(real64), parameter :: rel_tol = 1.0d-4
-        real(real64), parameter :: dP_abs_floor = 1.0d-5
-        real(real64), parameter :: dT_abs_floor = 1.0d-3
+            [-3.0e4_real64, -2.0e4_real64, -1.2e4_real64, -8.0e3_real64, -4.0e3_real64, -1.0e3_real64, 0.0_real64]
+        real(real64), parameter :: delta_p = 10.0_real64
+        real(real64), parameter :: delta_T = 1.0e-5_real64
+        real(real64), parameter :: rel_tol = 1.0e-4_real64
+        real(real64), parameter :: dP_abs_floor = 1.0e-5_real64
+        real(real64), parameter :: dT_abs_floor = 1.0e-3_real64
         real(real64) :: porosity, t0
         real(real64) :: Qw, dQw_dP, dQw_dT
         real(real64) :: Qw_fwd, Qw_bwd, dQw_dP_fd, dQw_dT_fd
         integer(int32) :: i, fail_count
         character(len=96) :: label
 
-        call self%configure_wrf(wrf_config, SWCC_MODELS%VG%ID)
-        wrf_config%theta_s = 0.52d0
-        wrf_config%theta_r = 0.05d0
-        wrf_config%alpha1 = 1.11d0
-        wrf_config%n1 = 1.48d0
-        wrf_config%m1 = 0.2d0
+        call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
+        call wrf_config%set_values(theta_s=0.52_real64)
+        call wrf_config%set_values(theta_r=0.05_real64)
+        call wrf_config%set_values(alpha1=1.11_real64)
+        call wrf_config%set_values(n1=1.48_real64)
+        call wrf_config%set_values(m1=0.2_real64)
         call wrf%initialize(wrf_config)
 
         call gcc_config%reset()
-        gcc_config%gcc_model = GCC_TYPES%NON_SEGREGATION
+        call gcc_config%set_values(gcc_model=GCC_TYPES_NON_SEGREGATION)
         call water%initialize()
         call ice%initialize()
         call gcc%initialize(1_int32, gcc_config, water, ice)
-        call phase_manager%initialize(gcc%p, wrf%p, water, ice)
+        call phase_manager%initialize(gcc, wrf, water, ice)
 
-        porosity = 0.535d0
-        t0 = -1.0d0
-        call state%porosity%set(porosity)
-        call state%ice_content%set(0.0d0)
+        porosity = 0.535_real64
+        t0 = -1.0_real64
+        call state%set(porosity=porosity)
+        call state%set(ice_content=0.0_real64)
 
         fail_count = 0
         do i = 1, size(pressures)
-            call state%temperature%set(t0)
-            call state%pressure%set(pressures(i))
+            call state%set(temperature=t0)
+            call state%set(pressure=pressures(i))
             call phase_manager%update_water_phases(state)
-            call state%water_content%get(Qw)
-            call state%dQw_dP%get(dQw_dP)
-            call state%dQw_dT%get(dQw_dT)
+            call state%get(water_content=Qw)
+            call state%get(dQw_dP=dQw_dP)
+            call state%get(dQw_dT=dQw_dT)
 
-            call state%pressure%set(pressures(i) + delta_p)
+            call state%set(pressure=pressures(i) + delta_p)
             call phase_manager%update_water_phases(state)
-            call state%water_content%get(Qw_fwd)
-            call state%pressure%set(pressures(i) - delta_p)
+            call state%get(water_content=Qw_fwd)
+            call state%set(pressure=pressures(i) - delta_p)
             call phase_manager%update_water_phases(state)
-            call state%water_content%get(Qw_bwd)
-            call state%pressure%set(pressures(i))
-            dQw_dP_fd = (Qw_fwd - Qw_bwd) / (2.0d0 * delta_p)
+            call state%get(water_content=Qw_bwd)
+            call state%set(pressure=pressures(i))
+            dQw_dP_fd = (Qw_fwd - Qw_bwd) / (2.0_real64 * delta_p)
 
-            call state%temperature%set(t0 + delta_T)
+            call state%set(temperature=t0 + delta_T)
             call phase_manager%update_water_phases(state)
-            call state%water_content%get(Qw_fwd)
-            call state%temperature%set(t0 - delta_T)
+            call state%get(water_content=Qw_fwd)
+            call state%set(temperature=t0 - delta_T)
             call phase_manager%update_water_phases(state)
-            call state%water_content%get(Qw_bwd)
-            call state%temperature%set(t0)
-            dQw_dT_fd = (Qw_fwd - Qw_bwd) / (2.0d0 * delta_T)
+            call state%get(water_content=Qw_bwd)
+            call state%set(temperature=t0)
+            dQw_dT_fd = (Qw_fwd - Qw_bwd) / (2.0_real64 * delta_T)
 
             write (label, '(A,ES10.3,A)') "blend sweep dQw/dP at p=", pressures(i), " Pa"
             if (.not. within_tolerance(dQw_dP, dQw_dP_fd, dP_abs_floor)) fail_count = fail_count + 1
@@ -1179,19 +1208,20 @@ contains
         !> leg only matters where the compared derivative itself is small
         !> (see the routine's docstring for which residual it covers here).
         function within_tolerance(analytic, fd, abs_floor) result(ok)
-            implicit none
+            implicit none (type, external)
             real(real64), intent(in) :: analytic, fd, abs_floor
             logical :: ok
             real(real64) :: diff, scale
 
             diff = abs(analytic - fd)
-            scale = max(abs(analytic), abs(fd), tiny(1.0d0))
+            scale = max(abs(analytic), abs(fd), tiny(1.0_real64))
             ok = (diff <= rel_tol * scale) .or. (diff <= abs_floor)
         end function within_tolerance
     end subroutine test_blend_derivative_sweep
 
     subroutine benchmark_hot_paths(self)
-        implicit none
+        implicit none (type, external)
+        real(real64) :: h_crit, alpha1, alpha2, n1, m1, n2, m2
         class(type_constitutive_test_suite), intent(inout) :: self
 
         integer(int32), parameter :: beta_evaluations = 2000000
@@ -1200,7 +1230,7 @@ contains
         integer(int32), parameter :: capacity_scans = 100000
         integer(int32), parameter :: wrf_initializations = 2000
         integer(int32), parameter :: vapor_evaluations = 20000
-        real(real64), parameter :: rho_g = 1000.0d0 * 9.80665d0
+        real(real64), parameter :: rho_g = 1000.0_real64 * 9.80665_real64
         type(type_regularized_incomplete_beta) :: incomplete_beta
         type(type_config_wrf) :: wrf_config
         type(type_config_hcf) :: hcf_config
@@ -1221,12 +1251,12 @@ contains
         call system_clock(count_rate=clock_rate)
         call water%initialize()
 
-        call incomplete_beta%initialize(0.2d0 + 1.0d0 / 1.48d0, 1.0d0 - 1.0d0 / 1.48d0)
-        checksum = 0.0d0
+        call incomplete_beta%initialize(0.2_real64 + 1.0_real64 / 1.48_real64, 1.0_real64 - 1.0_real64 / 1.48_real64)
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, beta_evaluations
-            x = 0.01d0 + 0.98d0 * real(mod(i, 997), real64) / 996.0d0
-            value = 0.0d0
+            x = 0.01_real64 + 0.98_real64 * real(mod(i, 997), real64) / 996.0_real64
+            value = 0.0_real64
             converged = .false.
             call incomplete_beta%evaluate(x, value, converged)
             if (converged) checksum = checksum + value
@@ -1235,44 +1265,46 @@ contains
         elapsed_seconds = real(clock_end - clock_start, real64) / real(clock_rate, real64)
         call self%report_benchmark("incomplete beta evaluate", elapsed_seconds, beta_evaluations, checksum)
 
-        call self%configure_wrf(wrf_config, SWCC_MODELS%VG%ID)
+        call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
+
+        call wrf_config%get_values(h_crit=h_crit, alpha1=alpha1, alpha2=alpha2, n1=n1, m1=m1, n2=n2, m2=m2)
         call wrf%initialize(wrf_config)
-        checksum = 0.0d0
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, capacity_gets
-            value = 0.0d0
-            call wrf%p%calc_lscheme_capacity(value)
+            value = 0.0_real64
+            call wrf%calc_lscheme_capacity(value)
             checksum = checksum + value
         end do
         call system_clock(clock_end)
         elapsed_seconds = real(clock_end - clock_start, real64) / real(clock_rate, real64)
         call self%report_benchmark("cached capacity get", elapsed_seconds, capacity_gets, checksum)
 
-        h_abs_min = min(abs(wrf_config%h_crit), 1.0d0 / wrf_config%alpha1, 1.0d0 / wrf_config%alpha2) * 1.0d-4
-        h_abs_max = max(abs(wrf_config%h_crit), 1.0d0 / wrf_config%alpha1, 1.0d0 / wrf_config%alpha2) * 1.0d4
-        checksum = 0.0d0
+        h_abs_min = min(abs(h_crit), 1.0_real64 / alpha1, 1.0_real64 / alpha2) * 1.0e-4_real64
+        h_abs_max = max(abs(h_crit), 1.0_real64 / alpha1, 1.0_real64 / alpha2) * 1.0e4_real64
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, capacity_scans
-            maximum_derivative = 0.0d0
+            maximum_derivative = 0.0_real64
             do j = 0, 96
-                fraction = real(j, real64) / 96.0d0
+                fraction = real(j, real64) / 96.0_real64
                 h_abs = exp(log(h_abs_min) + fraction * (log(h_abs_max) - log(h_abs_min)))
-                derivative = 0.0d0
-                call wrf%p%deriv(-h_abs, derivative)
+                derivative = 0.0_real64
+                call wrf%deriv(-h_abs, derivative)
                 maximum_derivative = max(maximum_derivative, derivative)
             end do
-            x_peak = ((wrf_config%n1 - 1.0d0) / &
-                      (wrf_config%m1 * wrf_config%n1 + 1.0d0))**(1.0d0 / wrf_config%n1)
-            derivative = 0.0d0
-            call wrf%p%deriv(-x_peak / wrf_config%alpha1, derivative)
+            x_peak = ((n1 - 1.0_real64) / &
+                      (m1 * n1 + 1.0_real64))**(1.0_real64 / n1)
+            derivative = 0.0_real64
+            call wrf%deriv(-x_peak / alpha1, derivative)
             maximum_derivative = max(maximum_derivative, derivative)
-            x_peak = ((wrf_config%n2 - 1.0d0) / &
-                      (wrf_config%m2 * wrf_config%n2 + 1.0d0))**(1.0d0 / wrf_config%n2)
-            derivative = 0.0d0
-            call wrf%p%deriv(-x_peak / wrf_config%alpha2, derivative)
+            x_peak = ((n2 - 1.0_real64) / &
+                      (m2 * n2 + 1.0_real64))**(1.0_real64 / n2)
+            derivative = 0.0_real64
+            call wrf%deriv(-x_peak / alpha2, derivative)
             maximum_derivative = max(maximum_derivative, derivative)
-            derivative = 0.0d0
-            call wrf%p%deriv(wrf_config%h_crit * (1.0d0 + 1.0d-8), derivative)
+            derivative = 0.0_real64
+            call wrf%deriv(h_crit * (1.0_real64 + 1.0e-8_real64), derivative)
             maximum_derivative = max(maximum_derivative, derivative)
             checksum = checksum + maximum_derivative / rho_g
         end do
@@ -1280,12 +1312,12 @@ contains
         elapsed_seconds = real(clock_end - clock_start, real64) / real(clock_rate, real64)
         call self%report_benchmark("legacy-equivalent capacity scan", elapsed_seconds, capacity_scans, checksum)
 
-        checksum = 0.0d0
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, wrf_initializations
             call wrf%initialize(wrf_config)
-            value = 0.0d0
-            call wrf%p%calc_lscheme_capacity(value)
+            value = 0.0_real64
+            call wrf%calc_lscheme_capacity(value)
             checksum = checksum + value
         end do
         call system_clock(clock_end)
@@ -1293,20 +1325,20 @@ contains
         call self%report_benchmark("WRF initialize and capacity scan", elapsed_seconds, wrf_initializations, checksum)
 
         call evaporation%initialize(water)
-        call state%temperature%set(-1.0d0)
-        call state%pressure%set(-10000.0d0)
-        call state%air_content%set(0.2d0)
-        call state%dQa_dP%set(-1.0d-7)
-        call state%dQa_dT%set(1.0d-3)
+        call state%set(temperature=-1.0_real64)
+        call state%set(pressure=-10000.0_real64)
+        call state%set(air_content=0.2_real64)
+        call state%set(dQa_dP=-1.0e-7_real64)
+        call state%set(dQa_dT=1.0e-3_real64)
         call evaporation%calc_relative_humidity(state, rh)
-        call state%relative_humidity%set(rh)
+        call state%set(relative_humidity=rh)
 
-        checksum = 0.0d0
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, vapor_evaluations
-            value = 0.0d0
-            dvapor_dP = 0.0d0
-            dvapor_dT = 0.0d0
+            value = 0.0_real64
+            dvapor_dP = 0.0_real64
+            dvapor_dT = 0.0_real64
             call evaporation%calc_vapor_content(state, value)
             call evaporation%calc_vapor_content_derivatives(state, dvapor_dP, dvapor_dT)
             checksum = checksum + value + dvapor_dP + dvapor_dT
@@ -1315,12 +1347,12 @@ contains
         elapsed_seconds = real(clock_end - clock_start, real64) / real(clock_rate, real64)
         call self%report_benchmark("separate vapor value and derivatives", elapsed_seconds, vapor_evaluations, checksum)
 
-        checksum = 0.0d0
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, vapor_evaluations
-            value = 0.0d0
-            dvapor_dP = 0.0d0
-            dvapor_dT = 0.0d0
+            value = 0.0_real64
+            dvapor_dP = 0.0_real64
+            dvapor_dT = 0.0_real64
             call evaporation%calc_vapor_content_with_derivatives(state, value, dvapor_dP, dvapor_dT)
             checksum = checksum + value + dvapor_dP + dvapor_dT
         end do
@@ -1329,37 +1361,37 @@ contains
         call self%report_benchmark("combined vapor value and derivatives", elapsed_seconds, vapor_evaluations, checksum)
 
         call hcf_config%reset()
-        hcf_config%model = HCF_MODES%BASE
-        hcf_config%swcc_model = SWCC_MODELS%VG
-        hcf_config%k_sat = 1.0d0
-        hcf_config%l = 0.5d0
-        hcf_config%alpha1 = 2.0d0
-        hcf_config%n1 = 1.48d0
-        hcf_config%m1 = 0.2d0
+        call hcf_config%set_hcf_values(model=HCF_MODES_BASE)
+        call hcf_config%set_values(swcc_model=SWCC_MODELS_VG)
+        call hcf_config%set_hcf_values(k_sat=1.0_real64)
+        call hcf_config%set_hcf_values(l=0.5_real64)
+        call hcf_config%set_values(alpha1=2.0_real64)
+        call hcf_config%set_values(n1=1.48_real64)
+        call hcf_config%set_values(m1=0.2_real64)
         call hcf_beta%initialize(hcf_config, water, ice)
 
-        hcf_config%n1 = 2.0d0
-        hcf_config%m1 = 0.5d0
+        call hcf_config%set_values(n1=2.0_real64)
+        call hcf_config%set_values(m1=0.5_real64)
         call hcf_closed%initialize(hcf_config, water, ice)
 
         pressure = -rho_g
-        call state%pressure%set(pressure)
-        checksum = 0.0d0
+        call state%set(pressure=pressure)
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, hcf_evaluations
-            value = 0.0d0
-            call hcf_closed%p%calc_Kflh(state, value)
+            value = 0.0_real64
+            call hcf_closed%calc_Kflh(state, value)
             checksum = checksum + value
         end do
         call system_clock(clock_end)
         elapsed_seconds = real(clock_end - clock_start, real64) / real(clock_rate, real64)
         call self%report_benchmark("HCF VG closed form", elapsed_seconds, hcf_evaluations, checksum)
 
-        checksum = 0.0d0
+        checksum = 0.0_real64
         call system_clock(clock_start)
         do i = 1, hcf_evaluations
-            value = 0.0d0
-            call hcf_beta%p%calc_Kflh(state, value)
+            value = 0.0_real64
+            call hcf_beta%calc_Kflh(state, value)
             checksum = checksum + value
         end do
         call system_clock(clock_end)
@@ -1368,7 +1400,7 @@ contains
     end subroutine benchmark_hot_paths
 
     subroutine report_benchmark(self, name, elapsed_seconds, evaluations, checksum)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(in) :: self
         character(len=*), intent(in) :: name
         real(real64), intent(in) :: elapsed_seconds
@@ -1377,41 +1409,41 @@ contains
 
         real(real64) :: nanoseconds_per_evaluation
 
-        nanoseconds_per_evaluation = elapsed_seconds * 1.0d9 / real(evaluations, real64)
+        nanoseconds_per_evaluation = elapsed_seconds * 1.0e9_real64 / real(evaluations, real64)
         write (output_unit, '(A,A,A,F10.6,A,F12.3,A,ES16.8)') &
             "BENCH: ", trim(name), " total[s]=", elapsed_seconds, &
             " ns/eval=", nanoseconds_per_evaluation, " checksum=", checksum
     end subroutine report_benchmark
 
     subroutine configure_wrf(self, config, model_id)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(in) :: self
         type(type_config_wrf), intent(inout) :: config
         integer(int32), intent(in) :: model_id
 
         call config%reset()
-        config%material_id = 1
-        config%swcc_model = SWCC_MODELS%to_object(model_id)
-        config%theta_s = 0.45d0
-        config%theta_r = 0.05d0
-        config%alpha1 = 2.0d0
-        config%n1 = 2.0d0
-        config%m1 = 0.5d0
-        config%h_crit = -0.05d0
-        config%alpha2 = 0.2d0
-        config%n2 = 3.0d0
-        config%m2 = 2.0d0 / 3.0d0
-        config%w1 = 0.4d0
-        config%w2 = 0.6d0
+        call config%set_base_values(material_id=1)
+        call config%set_values(swcc_model=SWCC_MODELS%to_id(SWCC_MODELS%to_name(model_id)))
+        call config%set_values(theta_s=0.45_real64)
+        call config%set_values(theta_r=0.05_real64)
+        call config%set_values(alpha1=2.0_real64)
+        call config%set_values(n1=2.0_real64)
+        call config%set_values(m1=0.5_real64)
+        call config%set_values(h_crit=-0.05_real64)
+        call config%set_values(alpha2=0.2_real64)
+        call config%set_values(n2=3.0_real64)
+        call config%set_values(m2=2.0_real64 / 3.0_real64)
+        call config%set_values(w1=0.4_real64)
+        call config%set_values(w2=0.6_real64)
 
-        if (model_id == SWCC_MODELS%BC%ID .or. model_id == SWCC_MODELS%KO%ID) then
-            config%alpha1 = -0.5d0
-            config%n1 = 2.0d0
+        if (model_id == SWCC_MODELS_BC .or. model_id == SWCC_MODELS_KO) then
+            call config%set_values(alpha1=-0.5_real64)
+            call config%set_values(n1=2.0_real64)
         end if
     end subroutine configure_wrf
 
     subroutine check_close(self, name, actual, expected, relative_tolerance)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
         character(len=*), intent(in) :: name
         real(real64), intent(in) :: actual
@@ -1420,7 +1452,7 @@ contains
 
         real(real64) :: scale
 
-        scale = max(1.0d-14, abs(actual), abs(expected))
+        scale = max(1.0e-14_real64, abs(actual), abs(expected))
         if (abs(actual - expected) <= relative_tolerance * scale) then
             write (output_unit, '(A)') "PASS: "//trim(name)
         else
@@ -1432,7 +1464,7 @@ contains
     end subroutine check_close
 
     subroutine check_true(self, name, condition)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_test_suite), intent(inout) :: self
         character(len=*), intent(in) :: name
         logical, intent(in) :: condition
@@ -1449,9 +1481,12 @@ end module test_constitutive_suite
 
 program test_constitutive
     use :: test_constitutive_suite, only: type_constitutive_test_suite
-    implicit none
+    implicit none (type, external)
 
-    type(type_constitutive_test_suite) :: suite
+    ! The suite lives in a block: a main program's own variables are implicitly saved.
+    block
+        type(type_constitutive_test_suite) :: suite
 
-    call suite%run()
+        call suite%run()
+    end block
 end program test_constitutive

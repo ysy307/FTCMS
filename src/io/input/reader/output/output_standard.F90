@@ -1,5 +1,5 @@
-submodule(io_input_output_conditions) input_output_conditions_standard
-    implicit none
+submodule(io_input) input_output_conditions_standard
+    implicit none (type, external)
 
     !!------------------------------------------------------------------------------------------------------------------------------
     !! JSON key names for standard output
@@ -10,26 +10,28 @@ submodule(io_input_output_conditions) input_output_conditions_standard
     !!------------------------------------------------------------------------------------------------------------------------------
 contains
     module subroutine read_output_settings_standard(self, json)
-        implicit none
+        implicit none (type, external)
         class(type_output_settings), intent(inout) :: self
-        type(json_file), intent(inout) :: json
-        character(256) :: buffer(3) = [character(256) :: standard_output, "", ""]
+        type(type_json_document), intent(inout) :: json
+        character(256) :: buffer(3)
+
+        buffer = [character(256) :: standard_output, "", ""]
 
         buffer(2) = print_progress
-        call get_json_value(json, join(buffer), self%standard_output%print_progress, default_value=.true.)
+        call json%get_value(json%join(buffer), self%standard_output%print_progress, default_value=.true.)
 
         buffer(2) = print_interval
         buffer(3) = unit
-        call get_json_value(json, join(buffer), self%standard_output%print_progress_unit, &
+        call json%get_value(json%join(buffer), self%standard_output%print_progress_unit, &
                             is_required=.true., valid_list=valid_time_units)
         buffer(3) = value
-        call get_json_value(json, join(buffer), self%standard_output%print_progress_interval, is_required=.true., &
-                            valid_range=[0.0d0, huge(0.0d0)])
+        call json%get_value(json%join(buffer), self%standard_output%print_progress_interval, is_required=.true., &
+                            valid_range=[0.0_real64, huge(0.0_real64)])
 
     end subroutine read_output_settings_standard
 
     module subroutine display_output_settings_standard(self)
-        implicit none
+        implicit none (type, external)
         class(type_standard_output), intent(in) :: self
 
         write (output_unit, '(A)') "  Standard Output Settings:"

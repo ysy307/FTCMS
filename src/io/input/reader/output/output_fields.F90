@@ -1,5 +1,5 @@
-submodule(io_input_output_conditions) input_output_conditions_fields
-    implicit none
+submodule(io_input) input_output_conditions_fields
+    implicit none (type, external)
     !!------------------------------------------------------------------------------------------------------------------------------
     !! JSON key names for field output
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -11,14 +11,16 @@ submodule(io_input_output_conditions) input_output_conditions_fields
     !!------------------------------------------------------------------------------------------------------------------------------
 contains
     module subroutine read_output_settings_fields(self, json)
-        implicit none
+        implicit none (type, external)
         class(type_output_settings), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
 
-        character(256) :: buffer(3) = [character(256) :: field_output, "", ""]
+        character(256) :: buffer(3)
+
+        buffer = [character(256) :: field_output, "", ""]
 
         buffer(2) = file_format
-        call get_json_value(json, join(buffer(1:2)), self%field_output%file_format, &
+        call json%get_value(json%join(buffer(1:2)), self%field_output%file_format, &
                             is_required=.true., valid_list=valid_field_file_formats)
 
         if (self%field_output%file_format == valid_field_file_formats(1)) then
@@ -26,27 +28,27 @@ contains
         end if
 
         buffer(2) = output_time_unit
-        call get_json_value(json, join(buffer(1:2)), self%field_output%output_time_unit, &
+        call json%get_value(json%join(buffer(1:2)), self%field_output%output_time_unit, &
                             is_required=.true., valid_list=valid_time_units)
         buffer(2) = output_time_offset_key
-        call get_json_value(json, join(buffer(1:2)), self%field_output%output_time_offset, &
-                            is_required=.false., default_value=0.0d0)
+        call json%get_value(json%join(buffer(1:2)), self%field_output%output_time_offset, &
+                            is_required=.false., default_value=0.0_real64)
         buffer(2) = output_interval
         buffer(3) = unit
-        call get_json_value(json, join(buffer), self%field_output%output_interval_unit, &
+        call json%get_value(json%join(buffer), self%field_output%output_interval_unit, &
                             is_required=.true., valid_list=valid_time_units)
         buffer(3) = value
-        call get_json_value(json, join(buffer), self%field_output%output_interval_step, is_required=.true., &
-                            valid_range=[0.0d0, huge(0.0d0)])
+        call json%get_value(json%join(buffer), self%field_output%output_interval_step, is_required=.true., &
+                            valid_range=[0.0_real64, huge(0.0_real64)])
 
         buffer(2) = variables
         buffer(3) = ""
-        call get_json_value(json, join(buffer), self%field_output%variable_names, is_required=.true., &
+        call json%get_value(json%join(buffer), self%field_output%variable_names, is_required=.true., &
                             valid_list=valid_variables_lists)
     end subroutine read_output_settings_fields
 
     module subroutine display_output_settings_fields(self)
-        implicit none
+        implicit none (type, external)
         class(type_field_output), intent(in) :: self
         integer(int32) :: i
 

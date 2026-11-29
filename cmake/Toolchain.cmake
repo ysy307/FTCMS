@@ -78,24 +78,20 @@ function(enable_build_flags target)
         target_compile_options(${target} ${KEYWORD}
             # Fortran: Intel / IntelLLVM on Windows
             $<$<AND:$<COMPILE_LANGUAGE:Fortran>,$<Fortran_COMPILER_ID:Intel,IntelLLVM>,$<PLATFORM_ID:Windows>>:
-            /stand:f18 /fpp /fpscomp:logicals /extend-source /traceback
+            /traceback
             $<$<CONFIG:Release>:/O2>
-            $<$<CONFIG:Debug>:/Od /debug:full /check:all /init:snan /init:arrays /warn:all /warn:errors /implicitnone>
+            $<$<CONFIG:Debug>:/Od /debug:full /check:all /init:snan /init:arrays>
             >
             # Fortran: Intel / IntelLLVM on Unix
             $<$<AND:$<COMPILE_LANGUAGE:Fortran>,$<Fortran_COMPILER_ID:Intel,IntelLLVM>,$<NOT:$<PLATFORM_ID:Windows>>>:
-            -stand f18 -fpp -fpscomp logicals -extend-source -g -traceback
+            -g -traceback
             $<$<CONFIG:Release>:-O2>
-            $<$<CONFIG:Debug>:-O0 -check all -init=snan -init=arrays -warn all -warn errors -implicitnone -fstack-protector-all>
+            $<$<CONFIG:Debug>:-O0 -check all -init=snan -init=arrays -fstack-protector-all>
             >
             # Fortran: GNU
             $<$<AND:$<COMPILE_LANGUAGE:Fortran>,$<Fortran_COMPILER_ID:GNU>>:
-            -std=f2018 -cpp
             $<$<CONFIG:Release>:-O3 -march=native>
-            $<$<CONFIG:Debug>:-g -fbacktrace -fcheck=all -ffpe-trap=invalid,zero,overflow -finit-real=snan -finit-integer=-9999999
-            -Wall -Wextra
-            -Wno-maybe-uninitialized -Wno-uninitialized -Wno-c-binding-type -Wno-surprising
-            -Wno-unused-dummy-argument -Wno-compare-reals -Wno-unused-function -Wno-unused-value>
+            $<$<CONFIG:Debug>:-g -fbacktrace -fcheck=all -ffpe-trap=invalid,zero,overflow -finit-real=snan -finit-integer=-9999999>
             >
             # Fortran: NVHPC
             $<$<AND:$<COMPILE_LANGUAGE:Fortran>,$<Fortran_COMPILER_ID:NVHPC,PGI>>:

@@ -1,15 +1,20 @@
 module physics_governing_boundary_manager
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: module_core
-    use :: boundary_data_provider
-    use :: boundary_strategy
-    use :: boundary_strategy_factory
-    implicit none
+    use :: module_core, only: HYDRAULIC_BC_TYPES, PHYSICS_TYPES, THERMAL_BC_TYPES, type_config_bc
+    use :: boundary_data_provider, only: BC_DATA_SIZE
+    use :: boundary_strategy, only: abst_bc, type_bc_result, type_bc_atmospheric, type_bc_convective, type_bc_dirichlet, &
+            type_bc_flux, type_bc_radiation, type_bc_robin, type_bc_seepage
+    use :: core_constants_ids, only: HYDRAULIC_BC_TYPES_ATMOSPHERIC, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
+            HYDRAULIC_BC_TYPES_ROBIN, HYDRAULIC_BC_TYPES_SEEPAGE, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
+            THERMAL_BC_TYPES_ATMOSPHERIC, THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, &
+            THERMAL_BC_TYPES_RADIATION, THERMAL_BC_TYPES_ROBIN
+    implicit none (type, external)
     private
 
     public :: type_bc_manager
 
     type :: holder_bc_strategy
+        private
         class(abst_bc), allocatable :: p
     end type holder_bc_strategy
 
@@ -21,7 +26,7 @@ module physics_governing_boundary_manager
     contains
         procedure, public, pass(self) :: initialize => initialize_bc_manager
         procedure, public, pass(self) :: destroy => destroy_bc_manager
-        generic :: evaluate => evaluate_bc, evaluate_bcs
+        generic, public :: evaluate => evaluate_bc, evaluate_bcs
         procedure, public, pass(self) :: evaluate_bc => evaluate_bc_manager
         procedure, public, pass(self) :: evaluate_bcs => evaluate_bcs_manager
         procedure, public, pass(self) :: get_num_boundaries => get_num_boundaries_bc_manager
@@ -34,7 +39,7 @@ module physics_governing_boundary_manager
 contains
 
     subroutine initialize_bc_manager(self, configs)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         type(type_config_bc), intent(in) :: configs(:)
 
@@ -51,14 +56,14 @@ contains
 
             do i = 1, self%num_boundaries
                 self%strategies(i)%p = create_bc_strategy(configs(i))
-                self%boundary_ids(i) = configs(i)%boundary_id
+                call configs(i)%get_values(boundary_id=self%boundary_ids(i))
             end do
         end if
 
     end subroutine initialize_bc_manager
 
     subroutine destroy_bc_manager(self)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32) :: i
 
@@ -76,7 +81,7 @@ contains
     end subroutine destroy_bc_manager
 
     subroutine evaluate_bc_manager(self, bc_id, current_time, u_curr, result)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32), intent(in) :: bc_id
         real(real64), intent(in) :: current_time
@@ -91,7 +96,7 @@ contains
     end subroutine evaluate_bc_manager
 
     subroutine evaluate_bcs_manager(self, bc_id, current_time, u_curr, results)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32), intent(in) :: bc_id
         real(real64), intent(in) :: current_time
@@ -116,7 +121,7 @@ contains
     end subroutine evaluate_bcs_manager
 
     pure subroutine get_num_boundaries_bc_manager(self, num_boundaries)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(in) :: self
         integer(int32), intent(inout) :: num_boundaries
 
@@ -124,7 +129,7 @@ contains
     end subroutine get_num_boundaries_bc_manager
 
     subroutine update_bc_data_manager(self, entity_id, new_values)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32), intent(in) :: entity_id
         real(real64), intent(in) :: new_values(:)
@@ -142,7 +147,7 @@ contains
     !> Returns the positional strategy index whose boundary_id matches entity_id.
     !> Returns -1 if no match is found.
     pure subroutine get_bc_index_bc_manager(self, entity_id, bc_index)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(in) :: self
         integer(int32), intent(in) :: entity_id
         integer(int32), intent(inout) :: bc_index
@@ -162,7 +167,7 @@ contains
 
     !> The provider data of the condition at index `bc_index`, at `current_time`.
     subroutine get_data_bc_manager(self, bc_index, current_time, values)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32), intent(in) :: bc_index
         real(real64), intent(in) :: current_time
@@ -173,12 +178,66 @@ contains
 
     !> The JSON boundary id of the condition at index `bc_index`.
     pure function get_boundary_id_bc_manager(self, bc_index) result(boundary_id)
-        implicit none
+        implicit none (type, external)
         class(type_bc_manager), intent(in) :: self
         integer(int32), intent(in) :: bc_index
         integer(int32) :: boundary_id
 
         boundary_id = self%boundary_ids(bc_index)
     end function get_boundary_id_bc_manager
+
+
+
+    !> The boundary strategy a condition asks for.
+    function create_bc_strategy(config) result(bc)
+        implicit none (type, external)
+        type(type_config_bc), intent(in) :: config
+        class(abst_bc), allocatable :: bc
+
+        integer(int32) :: physics_type
+        integer(int32) :: bc_kind
+
+        call config%get_values(bc_kind=bc_kind)
+
+        select case (bc_kind)
+        case (THERMAL_BC_TYPES_DIRICHLET)
+            allocate (type_bc_dirichlet :: bc)
+            physics_type = PHYSICS_TYPES_THERMAL
+        case (HYDRAULIC_BC_TYPES_DIRICHLET)
+            allocate (type_bc_dirichlet :: bc)
+            physics_type = PHYSICS_TYPES_HYDRAULIC
+        case (THERMAL_BC_TYPES_FLUX)
+            allocate (type_bc_flux :: bc)
+            physics_type = PHYSICS_TYPES_THERMAL
+        case (HYDRAULIC_BC_TYPES_FLUX)
+            allocate (type_bc_flux :: bc)
+            physics_type = PHYSICS_TYPES_HYDRAULIC
+        case (THERMAL_BC_TYPES_ROBIN)
+            allocate (type_bc_robin :: bc)
+            physics_type = PHYSICS_TYPES_THERMAL
+        case (HYDRAULIC_BC_TYPES_ROBIN)
+            allocate (type_bc_robin :: bc)
+            physics_type = PHYSICS_TYPES_HYDRAULIC
+        case (THERMAL_BC_TYPES_ATMOSPHERIC)
+            allocate (type_bc_atmospheric :: bc)
+            physics_type = PHYSICS_TYPES_THERMAL
+        case (HYDRAULIC_BC_TYPES_ATMOSPHERIC)
+            allocate (type_bc_atmospheric :: bc)
+            physics_type = PHYSICS_TYPES_HYDRAULIC
+        case (THERMAL_BC_TYPES_RADIATION)
+            allocate (type_bc_radiation :: bc)
+            physics_type = PHYSICS_TYPES_THERMAL
+        case (THERMAL_BC_TYPES_CONVECTIVE)
+            allocate (type_bc_convective :: bc)
+            physics_type = PHYSICS_TYPES_THERMAL
+        case (HYDRAULIC_BC_TYPES_SEEPAGE)
+            allocate (type_bc_seepage :: bc)
+            physics_type = PHYSICS_TYPES_HYDRAULIC
+        case default
+            error stop "create_bc_strategy: unknown bc_kind. Check that boundary is active for the target physics."
+        end select
+
+        call bc%initialize(physics_type, config)
+    end function create_bc_strategy
 
 end module physics_governing_boundary_manager

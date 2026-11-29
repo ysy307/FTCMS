@@ -1,17 +1,20 @@
 submodule(materials_heat_capacity) heat_capacity_base
-    implicit none
+    implicit none (type, external)
 
 contains
 
     module subroutine initialize_holder_vhcs(self, material_id, constitutive_info, water, ice)
-        implicit none
+        implicit none (type, external)
         class(holder_vhcs), intent(inout) :: self
         integer(int32), intent(in) :: material_id
         type(type_config_constitutive), intent(in) :: constitutive_info
         type(type_iapws97), intent(in), target :: water
         type(type_iapws06), intent(in), target :: ice
+        integer(int32) :: num_phases
 
-        select case (constitutive_info%num_phases)
+        call constitutive_info%get_base_values(num_phases=num_phases)
+
+        select case (num_phases)
         case (1)
             allocate (type_vhc_1phase :: self%p)
             call self%p%initialize(material_id, constitutive_info, water, ice)
@@ -30,7 +33,7 @@ contains
 
     module subroutine calc_vhc_2(vhc_soil, phi_soil, &
                                  vhc_water, phi_water, vhc)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: vhc_soil
         real(real64), intent(in) :: phi_soil
         real(real64), intent(in) :: vhc_water
@@ -50,7 +53,7 @@ contains
     !> thermal_coefficients.F90.
     module subroutine calc_vhc_3a(vhc_soil, phi_soil, vhc_water, phi_water, &
                                   vhc_ice, phi_ice, density_ice, latent_heat_fusion, dQi_dT, vhc)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: vhc_soil
         real(real64), intent(in) :: phi_soil
         real(real64), intent(in) :: vhc_water
@@ -68,7 +71,7 @@ contains
     module subroutine calc_vhc_4a(vhc_soil, phi_soil, vhc_water, phi_water, &
                                   vhc_ice, phi_ice, phi_vapor, vhc_vapor, density_water, density_ice, &
                                   latent_heat_fusion, dQi_dT, latent_heat_vaporization, dQv_dT, vhc)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: vhc_soil
         real(real64), intent(in) :: phi_soil
         real(real64), intent(in) :: vhc_water

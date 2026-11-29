@@ -3,18 +3,18 @@
 !> Integrates Fusion and Vaporization models to ensure thermodynamic consistency.
 !>
 module models_phase_change_manager
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, real64
     use, intrinsic :: ieee_arithmetic, only:ieee_is_finite
     use :: iapws, only:type_iapws97, type_iapws06
     use :: module_core, only:type_state
     use :: constitutive_constants, only:latent_heat_fusion_water_0C, &
         TtoK => celsius_to_kelvin, Rg => universal_gas_constant, Mw => molar_mass_water, rho_std => reference_water_density, &
         tangent_pressure, tangent_temperature
-    use :: models_phase_change_gcc, only:abst_gcc
-    use :: models_wrf, only:abst_wrf
+    use :: models_phase_change_gcc, only:holder_gccs
+    use :: models_wrf, only:holder_wrfs
     use :: models_phase_change_fusion, only:type_fusion
     use :: models_phase_change_vaporization, only:type_evaporation
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_phase_manager
@@ -26,6 +26,8 @@ module models_phase_change_manager
         private
         type(type_fusion) :: fusion
         type(type_evaporation) :: evap
+        !> \(L_f\), the latent heat of fusion of the phase system, J/kg.
+        real(real64) :: latent_heat_fusion = latent_heat_fusion_water_0C
     contains
         procedure, public :: initialize
         procedure, public :: update_water_phases
@@ -44,15 +46,16 @@ module models_phase_change_manager
 contains
 
     subroutine initialize(self, gcc, wrf, water, ice)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(inout) :: self
-        class(abst_gcc), intent(in), target :: gcc
-        class(abst_wrf), intent(in), target :: wrf
+        type(holder_gccs), intent(in) :: gcc
+        type(holder_wrfs), intent(in) :: wrf
         type(type_iapws97), intent(in), target :: water
         type(type_iapws06), intent(in), target :: ice
 
         call self%fusion%initialize(wrf, gcc, water, ice)
         call self%evap%initialize(water)
+        self%latent_heat_fusion = latent_heat_fusion_water_0C
 
     end subroutine initialize
 
@@ -60,7 +63,7 @@ contains
     !> @brief Update all phase quantities and their derivatives from P and T.
     !>
     subroutine update_water_phases(self, state)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(inout) :: state
 
@@ -78,8 +81,8 @@ contains
         real(real64) :: psi_eff, dSeff_dP, dSeff_dT
 
         ! 1. Get porosity
-        call state%porosity%get(porosity)
-        porosity = min(max(porosity, 0.0d0), 1.0d0)
+        call state%get(porosity=porosity)
+        porosity = min(max(porosity, 0.0_real64), 1.0_real64)
 
         ! 2. Ice is a dependent state function theta_i(T, p_w) of the
         !    generalized Clapeyron freezing curve, not an independent unknown:
@@ -105,12 +108,12 @@ contains
         ! calc_effective_suction call) guarantees the storage split and the
         ! transport potential can never disagree about which suction is
         ! limited.
-        psi_eff = 0.0d0
-        dSeff_dP = 0.0d0
-        dSeff_dT = 0.0d0
+        psi_eff = 0.0_real64
+        dSeff_dP = 0.0_real64
+        dSeff_dT = 0.0_real64
         block
             real(real64) :: theta_total
-            theta_total = 0.0d0
+            theta_total = 0.0_real64
             call self%fusion%calc_phase_split(state, theta_total, water_content, ice_content, &
                                               dQw_dP, dQw_dT, dQi_dP, dQi_dT, &
                                               dtotal_dP=dTheta_dP, dtotal_dT=dTheta_dT, &
@@ -118,9 +121,9 @@ contains
                                               dsuction_eff_dP_out=dSeff_dP, &
                                               dsuction_eff_dT_out=dSeff_dT)
         end block
-        call state%effective_suction%set(psi_eff)
-        call state%dSeff_dP%set(dSeff_dP)
-        call state%dSeff_dT%set(dSeff_dT)
+        call state%set(effective_suction=psi_eff)
+        call state%set(dSeff_dP=dSeff_dP)
+        call state%set(dSeff_dT=dSeff_dT)
 
         ! No post-hoc clamp on water_content/ice_content here: the identity
         ! theta_w + (rho_i/rho_w) theta_i = Theta holds pointwise by
@@ -129,40 +132,42 @@ contains
         ! would break that identity and make the assembled storage tangent
         ! (dTheta_dP/dT, set below) inconsistent with the values it is the
         ! derivative of.
-        air_content = max(0.0d0, porosity - water_content - ice_content)
+        air_content = max(0.0_real64, porosity - water_content - ice_content)
         dQa_dP = -(dQw_dP + dQi_dP)
         dQa_dT = -(dQw_dT + dQi_dT)
 
         ! 4. Set values (consistency ensured)
-        call state%ice_content%set(ice_content)
-        call state%dQi_dP%set(dQi_dP)
-        call state%dQi_dT%set(dQi_dT)
+        call state%set(ice_content=ice_content)
+        call state%set(dQi_dP=dQi_dP)
+        call state%set(dQi_dT=dQi_dT)
 
-        call state%water_content%set(water_content)
-        call state%dQw_dP%set(dQw_dP)
-        call state%dQw_dT%set(dQw_dT)
+        call state%set(water_content=water_content)
+        call state%set(dQw_dP=dQw_dP)
+        call state%set(dQw_dT=dQw_dT)
 
         ! Storage tangent d(Theta)/dP, d(Theta)/dT, evaluated directly by
         ! calc_phase_split rather than recombined from dQw_dP + (rho_i/rho_w)
         ! dQi_dP + Qi*d(rho_i/rho_w)/dP: calc_phase_split treats the density
         ! ratio as frozen in its own derivatives, so adding a ratio-derivative
         ! term here would double count physics the split does not carry.
-        call state%dTheta_dP%set(dTheta_dP)
-        call state%dTheta_dT%set(dTheta_dT)
+        call state%set(dTheta_dP=dTheta_dP)
+        call state%set(dTheta_dT=dTheta_dT)
 
-        call state%air_content%set(air_content)
-        call state%dQa_dP%set(dQa_dP)
-        call state%dQa_dT%set(dQa_dT)
+        call state%set(air_content=air_content)
+        call state%set(dQa_dP=dQa_dP)
+        call state%set(dQa_dT=dQa_dT)
 
         ! 5. Update relative humidity and vapor content (theta_v)
-        call state%temperature%get(temperature, temperature_set)
-        call state%pressure%get(pressure, pressure_set)
+        temperature_set = state%has_temperature()
+        pressure_set = state%has_pressure()
+        if (temperature_set) call state%get(temperature=temperature)
+        if (pressure_set) call state%get(pressure=pressure)
         if (.not. temperature_set) then
             write (*, '(A,L1,A,L1)') 'Error: phase state unset before RH. T_set=', temperature_set, ', P_set=', pressure_set
             error stop 'update_water_phases: temperature unset before RH.'
         end if
         if (.not. pressure_set) then
-            pressure = 0.0d0
+            pressure = 0.0_real64
         end if
 
         if (.not. ieee_is_finite(temperature) .or. .not. ieee_is_finite(pressure)) then
@@ -171,7 +176,7 @@ contains
         end if
 
         temperature_K = temperature + TtoK
-        if (.not. ieee_is_finite(temperature_K) .or. temperature_K <= tiny(1.0d0)) then
+        if (.not. ieee_is_finite(temperature_K) .or. temperature_K <= tiny(1.0_real64)) then
             write (*, '(A,2(1X,ES13.5))') 'Error: phase invalid absolute temperature T/Tk =', temperature, temperature_K
             error stop 'update_water_phases: invalid absolute temperature before RH.'
         end if
@@ -182,13 +187,13 @@ contains
             error stop 'update_water_phases: invalid RH exponent before RH.'
         end if
 
-        if (abs(exponent) > 700.0d0) then
+        if (abs(exponent) > 700.0_real64) then
             write (*, '(A,3(1X,ES13.5))') 'Error: phase RH exponent out-of-range P/Tk/exp =', pressure, temperature_K, exponent
             error stop 'update_water_phases: RH exponent outside exp-safe range.'
         end if
 
         call self%evap%calc_relative_humidity(state, relative_humidity)
-        call state%relative_humidity%set(relative_humidity)
+        call state%set(relative_humidity=relative_humidity)
 
         !    Note: If the model depends on gas-phase volume, the logic for
         !    vapor=0 when air_content=0 should be handled inside evap,
@@ -196,21 +201,21 @@ contains
         call self%evap%calc_vapor_content_with_derivatives(state, vapor_content, dQv_dP, dQv_dT)
 
         ! Guard: if air_content is zero, vapor cannot physically exist
-        if (air_content <= epsilon(0.0d0)) then
-            vapor_content = 0.0d0
-            dQv_dP = 0.0d0
-            dQv_dT = 0.0d0
+        if (air_content <= epsilon(0.0_real64)) then
+            vapor_content = 0.0_real64
+            dQv_dP = 0.0_real64
+            dQv_dT = 0.0_real64
         end if
 
-        if (vapor_content < 0.0d0) then
-            vapor_content = 0.0d0
-            dQv_dP = 0.0d0
-            dQv_dT = 0.0d0
+        if (vapor_content < 0.0_real64) then
+            vapor_content = 0.0_real64
+            dQv_dP = 0.0_real64
+            dQv_dT = 0.0_real64
         end if
 
-        call state%vapor_content%set(vapor_content)
-        call state%dQv_dP%set(dQv_dP)
-        call state%dQv_dT%set(dQv_dT)
+        call state%set(vapor_content=vapor_content)
+        call state%set(dQv_dP=dQv_dP)
+        call state%set(dQv_dT=dQv_dT)
 
     end subroutine update_water_phases
 
@@ -218,7 +223,7 @@ contains
     !> where h = -psi_eff/(rho_std g) drives the liquid Darcy flux. It is the
     !> consistent T-tangent of the cryosuction flux assembled into K_HT.
     subroutine calc_cryo_head_dT(self, state, dh_dT)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dh_dT
@@ -229,7 +234,7 @@ contains
     !> Freezing-interface level set consistent with calc_phase_split's own
     !> switch; see type_fusion%calc_freezing_level_set for the definition.
     subroutine calc_freezing_level_set(self, state, phi)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: phi
@@ -239,7 +244,7 @@ contains
 
     subroutine project_ice_content(self, state, projected_ice, ice_increment, equilibrium_error, active_bound, &
                                     dice_dT, dice_dP)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: projected_ice
@@ -254,7 +259,7 @@ contains
     end subroutine project_ice_content
 
     subroutine calc_conserved_target(self, state, target_total_water, available)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: target_total_water
@@ -264,7 +269,7 @@ contains
     end subroutine calc_conserved_target
 
     subroutine solve_local_conserved_equilibrium(self, state, target_total_water, new_pressure, new_ice, converged)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(in) :: target_total_water
@@ -276,17 +281,17 @@ contains
     end subroutine solve_local_conserved_equilibrium
 
     subroutine calc_latent_heat_fusion(self, state, Lf)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Lf
 
-        Lf = latent_heat_fusion_water_0C
+        Lf = self%latent_heat_fusion
 
     end subroutine calc_latent_heat_fusion
 
     subroutine calc_latent_heat_vaporization(self, state, Lv, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Lv
@@ -295,10 +300,10 @@ contains
 
         real(real64) :: temperature
 
-        call state%temperature%get(temperature)
+        call state%get(temperature=temperature)
         if (present(tangent)) then
             ! The latent heat is a function of the temperature alone.
-            tangent(tangent_pressure) = 0.0d0
+            tangent(tangent_pressure) = 0.0_real64
             call self%evap%calc_latent_heat_vaporization(temperature, Lv, tangent(tangent_temperature))
         else
             call self%evap%calc_latent_heat_vaporization(temperature, Lv)
@@ -307,7 +312,7 @@ contains
     end subroutine calc_latent_heat_vaporization
 
     subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: saturation_pressure
@@ -319,7 +324,7 @@ contains
     end subroutine calc_saturation_pressure
 
     subroutine deriv_pressure_ice_water(self, state, deriv)
-        implicit none
+        implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv
@@ -330,17 +335,17 @@ contains
 
     !> C1 cubic Hermite weight: 1 when x<=0, smoothly decays to 0 at x=delta.
     pure function smooth_weight(x, delta) result(w)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: x, delta
         real(real64) :: w, t
 
-        if (x <= 0.0d0) then
-            w = 1.0d0
+        if (x <= 0.0_real64) then
+            w = 1.0_real64
         else if (x >= delta) then
-            w = 0.0d0
+            w = 0.0_real64
         else
             t = x / delta
-            w = 1.0d0 - t * t * (3.0d0 - 2.0d0 * t)
+            w = 1.0_real64 - t * t * (3.0_real64 - 2.0_real64 * t)
         end if
     end function smooth_weight
 

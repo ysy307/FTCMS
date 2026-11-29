@@ -14,7 +14,7 @@
 module core_check_nan
     use, intrinsic :: iso_fortran_env, only: real32, real64, real128
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
-    implicit none
+    implicit none (type, external)
     private
 
     public :: has_nan
@@ -39,7 +39,7 @@ contains
         #:for r_name, r_dim, is_array in RANKS
             !> Checks if a ${r_name}$ ${k}$ value contains NaN.
             logical function has_nan_${r_name}$_${k}$ (val)
-                implicit none
+                implicit none (type, external)
                 !> The value to check.
                 real(${k}$), intent(in) :: val${r_dim}$
 

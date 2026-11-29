@@ -1,11 +1,13 @@
 module core_types_physics_meteorology
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: stdlib_optval, only:optval
     use :: core_constants, only:TIME_UNITS
-    use :: core_memory, only:allocate_array, deallocate_array
     use :: core_types_utils_datetime, only:type_datetime
+    use :: core_allocate, only: allocate_array
+    use :: core_deallocate, only: deallocate_array
+    use :: core_constants_values, only: TIME_UNITS_HOURS
 
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_meteorology_data
@@ -16,27 +18,28 @@ module core_types_physics_meteorology
     !> Suitable for file I/O, single point access, and raw data storage.
     !---------------------------------------------------------------------------
     type :: type_meteorology_data
+        private
         !> Date and time of the data record
         type(type_datetime) :: datetime
 
         !> Duration of the measurement accumulation/averaging in seconds
-        real(real64) :: duration_seconds = 3600.0d0
+        real(real64) :: duration_seconds = 3600.0_real64
 
         !> State Variables
-        real(real64) :: temperature = 0.0d0
-        real(real64) :: humidity = 0.0d0
-        real(real64) :: wind_speed = 0.0d0
-        real(real64) :: wind_direction = 0.0d0
-        real(real64) :: pressure_station = 1013.25d0
-        real(real64) :: pressure_sea_level = 1013.25d0
-        real(real64) :: sunshine_hours = 0.0d0
-        real(real64) :: snow_depth = 0.0d0
+        real(real64) :: temperature = 0.0_real64
+        real(real64) :: humidity = 0.0_real64
+        real(real64) :: wind_speed = 0.0_real64
+        real(real64) :: wind_direction = 0.0_real64
+        real(real64) :: pressure_station = 1013.25_real64
+        real(real64) :: pressure_sea_level = 1013.25_real64
+        real(real64) :: sunshine_hours = 0.0_real64
+        real(real64) :: snow_depth = 0.0_real64
 
         !> Flux Variables (Converted to Rate/Intensity)
-        real(real64) :: precipitation_rate_mmh = 0.0d0
-        real(real64) :: solar_irradiance_wm2 = 0.0d0
-        real(real64) :: longwave_radiation_wm2 = 0.0d0
-        real(real64) :: snowfall_rate_cmh = 0.0d0
+        real(real64) :: precipitation_rate_mmh = 0.0_real64
+        real(real64) :: solar_irradiance_wm2 = 0.0_real64
+        real(real64) :: longwave_radiation_wm2 = 0.0_real64
+        real(real64) :: snowfall_rate_cmh = 0.0_real64
 
     contains
         procedure, public, pass(self) :: initialize => initialize_meteorology_data
@@ -48,6 +51,7 @@ module core_types_physics_meteorology
     !> Suitable for vectorized computation and efficient memory access.
     !---------------------------------------------------------------------------
     type :: type_meteorology
+        private
         integer(int32) :: n_steps = 0
 
         type(type_datetime), allocatable :: datetime(:)
@@ -87,7 +91,7 @@ contains
                                            pressure_station, pressure_sea_level, &
                                            snow_depth, snowfall_amount, &
                                            longwave_radiation, duration)
-        implicit none
+        implicit none (type, external)
         class(type_meteorology_data), intent(inout) :: self
         character(*), intent(in) :: datetime_str
 
@@ -101,10 +105,10 @@ contains
         real(real64) :: precip_mm, snow_cm
         real(real64) :: ONE_HOUR_SEC
 
-        ONE_HOUR_SEC = TIME_UNITS%HOURS%value
+        ONE_HOUR_SEC = TIME_UNITS%value(TIME_UNITS_HOURS)
 
         dt_sec = optval(duration, ONE_HOUR_SEC)
-        if (dt_sec < epsilon(0.0d0)) dt_sec = ONE_HOUR_SEC
+        if (dt_sec < epsilon(0.0_real64)) dt_sec = ONE_HOUR_SEC
         self%duration_seconds = dt_sec
 
         call self%datetime%set(datetime_str)
@@ -115,47 +119,47 @@ contains
         self%humidity = humidity
         self%sunshine_hours = sunshine
 
-        self%pressure_station = optval(pressure_station, 1013.25d0)
-        self%pressure_sea_level = optval(pressure_sea_level, 1013.25d0)
-        self%snow_depth = optval(snow_depth, 0.0d0)
+        self%pressure_station = optval(pressure_station, 1013.25_real64)
+        self%pressure_sea_level = optval(pressure_sea_level, 1013.25_real64)
+        self%snow_depth = optval(snow_depth, 0.0_real64)
 
         ! Convert accumulated values to rates
         precip_mm = precipitation_amount
         self%precipitation_rate_mmh = precip_mm * (ONE_HOUR_SEC / dt_sec)
 
-        self%solar_irradiance_wm2 = (radiation_mj * 1.0d6) / dt_sec
+        self%solar_irradiance_wm2 = (radiation_mj * 1.0e6_real64) / dt_sec
 
-        snow_cm = optval(snowfall_amount, 0.0d0)
+        snow_cm = optval(snowfall_amount, 0.0_real64)
         self%snowfall_rate_cmh = snow_cm * (ONE_HOUR_SEC / dt_sec)
 
-        self%longwave_radiation_wm2 = optval(longwave_radiation, 0.0d0)
+        self%longwave_radiation_wm2 = optval(longwave_radiation, 0.0_real64)
 
     end subroutine initialize_meteorology_data
 
     subroutine reset_meteorology_data(self)
-        implicit none
+        implicit none (type, external)
         class(type_meteorology_data), intent(inout) :: self
 
-        self%duration_seconds = TIME_UNITS%HOURS%value
-        self%temperature = 0.0d0
-        self%humidity = 0.0d0
-        self%wind_speed = 0.0d0
-        self%wind_direction = 0.0d0
-        self%pressure_station = 1013.25d0
-        self%pressure_sea_level = 1013.25d0
-        self%sunshine_hours = 0.0d0
-        self%snow_depth = 0.0d0
-        self%precipitation_rate_mmh = 0.0d0
-        self%solar_irradiance_wm2 = 0.0d0
-        self%longwave_radiation_wm2 = 0.0d0
-        self%snowfall_rate_cmh = 0.0d0
+        self%duration_seconds = TIME_UNITS%value(TIME_UNITS_HOURS)
+        self%temperature = 0.0_real64
+        self%humidity = 0.0_real64
+        self%wind_speed = 0.0_real64
+        self%wind_direction = 0.0_real64
+        self%pressure_station = 1013.25_real64
+        self%pressure_sea_level = 1013.25_real64
+        self%sunshine_hours = 0.0_real64
+        self%snow_depth = 0.0_real64
+        self%precipitation_rate_mmh = 0.0_real64
+        self%solar_irradiance_wm2 = 0.0_real64
+        self%longwave_radiation_wm2 = 0.0_real64
+        self%snowfall_rate_cmh = 0.0_real64
     end subroutine reset_meteorology_data
 
     !---------------------------------------------------------------------------
     ! SoA Implementation
     !---------------------------------------------------------------------------
     subroutine initialize_type_meteorology(self, num_steps, data)
-        implicit none
+        implicit none (type, external)
         class(type_meteorology), intent(inout) :: self
         integer(int32), intent(in) :: num_steps
         type(type_meteorology_data), intent(in), optional :: data(:)
@@ -186,7 +190,7 @@ contains
     end subroutine initialize_type_meteorology
 
     subroutine destroy_type_meteorology(self)
-        implicit none
+        implicit none (type, external)
         class(type_meteorology), intent(inout) :: self
 
         if (allocated(self%datetime)) deallocate (self%datetime)
@@ -209,7 +213,7 @@ contains
 
     !> Import meteorology data from an AoS array (source) into this SoA (destination)
     subroutine import_meteorology_data(self, data)
-        implicit none
+        implicit none (type, external)
         class(type_meteorology), intent(inout) :: self
         type(type_meteorology_data), intent(in) :: data(:)
         integer(int32) :: i, n

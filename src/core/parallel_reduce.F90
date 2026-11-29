@@ -11,8 +11,8 @@
 !> local array, which is the correct answer for one rank.
 module core_parallel_reduce
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: core_parallel_mpi
-    implicit none
+    use :: core_parallel_mpi, only: MPI_Allreduce, MPI_COMM_WORLD, MPI_LAND, MPI_LOGICAL, MPI_LOR, MPI_MAX, MPI_REAL8, MPI_SUM
+    implicit none (type, external)
     private
 
     public :: set_node_ownership
@@ -34,7 +34,7 @@ contains
     !> Install the ownership mask. One entry per local node, in the same
     !> numbering every nodal array uses.
     subroutine set_node_ownership(is_owned)
-        implicit none
+        implicit none (type, external)
         logical, intent(in) :: is_owned(:)
 
         integer(int32) :: num_owned_local
@@ -44,17 +44,17 @@ contains
         node_owned = is_owned
 
         num_owned_local = count(node_owned)
-        num_owned_global = int(reduce_sum(real(num_owned_local, real64)) + 0.5d0, int32)
+        num_owned_global = int(reduce_sum(real(num_owned_local, real64)) + 0.5_real64, int32)
     end subroutine set_node_ownership
 
     logical function has_node_ownership()
-        implicit none
+        implicit none (type, external)
         has_node_ownership = allocated(node_owned)
     end function has_node_ownership
 
     !> Number of nodes across all ranks, counting a shared node once.
     integer(int32) function owned_node_count(num_local_nodes)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: num_local_nodes
 
         if (allocated(node_owned)) then
@@ -63,7 +63,7 @@ contains
                 return
             end if
         end if
-        owned_node_count = int(reduce_sum(real(num_local_nodes, real64)) + 0.5d0, int32)
+        owned_node_count = int(reduce_sum(real(num_local_nodes, real64)) + 0.5_real64, int32)
     end function owned_node_count
 
     !> Ownership of an array of n entries. A nodal array maps one to one; a
@@ -72,7 +72,7 @@ contains
     !> across its dofs. All true when the mask is unavailable or the length fits
     !> neither shape, which is the serial answer.
     function ownership_mask(n) result(mask)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: n
         logical, allocatable :: mask(:)
 
@@ -103,7 +103,7 @@ contains
     end function ownership_mask
 
     real(real64) function reduce_sum(value)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: value
 #ifdef _MPI
         integer(int32) :: ierr
@@ -119,7 +119,7 @@ contains
     end function reduce_sum
 
     real(real64) function reduce_max(value)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: value
 #ifdef _MPI
         integer(int32) :: ierr
@@ -136,7 +136,7 @@ contains
 
     !> True only where it is true on every rank.
     logical function reduce_all(flag)
-        implicit none
+        implicit none (type, external)
         logical, intent(in) :: flag
 #ifdef _MPI
         integer(int32) :: ierr
@@ -153,7 +153,7 @@ contains
 
     !> True where it is true on any rank.
     logical function reduce_any(flag)
-        implicit none
+        implicit none (type, external)
         logical, intent(in) :: flag
 #ifdef _MPI
         integer(int32) :: ierr
@@ -170,7 +170,7 @@ contains
 
     !> Sum of a nodal array over every rank, each shared node counted once.
     real(real64) function reduce_sum_nodal(x)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: x(:)
 
         logical, allocatable :: mask(:)
@@ -182,7 +182,7 @@ contains
     !> Sum of squares of a nodal array over every rank, each shared node counted
     !> once. The building block of every global nodal norm.
     real(real64) function reduce_sum_squares_nodal(x)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: x(:)
 
         logical, allocatable :: mask(:)

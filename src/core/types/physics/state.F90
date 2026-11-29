@@ -1,9 +1,7 @@
 module core_types_physics_state
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: core_allocate, only:allocate_array
-    use :: core_deallocate, only:deallocate_array
     use :: core_types_geometry_coordinate, only:type_coordinate_dp
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_state
@@ -13,7 +11,7 @@ module core_types_physics_state
     ! ------------------------------------------------------------------
     type :: type_field_dp
         private
-        real(real64) :: value = 0.0d0
+        real(real64) :: value = 0.0_real64
         logical :: is_set = .false.
     contains
         procedure, pass(self), public :: set => set_field_dp
@@ -39,7 +37,8 @@ module core_types_physics_state
     ! 3. Coordinate Wrapper Type
     ! ------------------------------------------------------------------
     type :: type_field_coord
-        type(type_coordinate_dp), private :: value = type_coordinate_dp(0.0d0, 0.0d0, 0.0d0)
+        private
+        type(type_coordinate_dp), private :: value
         logical, private :: is_set = .false.
     contains
         procedure, pass(self), public :: set => field_coord_set
@@ -48,9 +47,23 @@ module core_types_physics_state
     end type type_field_coord
 
     ! ------------------------------------------------------------------
+    ! 4. Property record: values evaluated at the state's temperature and pressure
+    ! ------------------------------------------------------------------
+    type :: type_property_record
+        private
+        logical :: is_set = .false.
+        real(real64), allocatable :: values(:)
+    contains
+        procedure, pass(self), public :: set => set_property_record
+        procedure, pass(self), public :: get => get_property_record
+        procedure, pass(self), private :: reset => reset_property_record
+    end type type_property_record
+
+    ! ------------------------------------------------------------------
     ! 3. Main State Type
     ! ------------------------------------------------------------------
     type :: type_state
+        private
         ! --- Thermodynamic & Physical Properties ---
         type(type_field_dp) :: temperature ! Temperature [C]
         type(type_field_dp) :: pressure ! Pore pressure [Pa]
@@ -105,6 +118,12 @@ module core_types_physics_state
         ! --- Vectors ---
         type(type_field_coord) :: water_flux ! Water flux vector [m/s]
         type(type_field_coord) :: vapor_flux ! Vapor flux vector [m/s]
+        ! --- Thermodynamic properties at this state ---
+        ! Filled once by the constitutive layer after the temperature and the
+        ! pressure are set; setting either clears them, so they always belong
+        ! to the state they are read from.
+        type(type_property_record) :: phase_properties
+        type(type_property_record) :: saturation_properties
 
     contains
         !> Bulk Setter
@@ -115,6 +134,20 @@ module core_types_physics_state
         procedure, public, pass(self) :: reset => reset_all_state
         !> Copy
         procedure, public, pass(self) :: copy => copy_state
+        ! ---- Mutator ----
+        procedure, public, pass(self) :: set_phase_properties => set_phase_properties_state
+        procedure, public, pass(self) :: set_saturation_properties => set_saturation_properties_state
+        ! ---- Getter ----
+        procedure, public, pass(self) :: get_phase_properties => get_phase_properties_state
+        procedure, public, pass(self) :: get_saturation_properties => get_saturation_properties_state
+        ! ---- Inquiry ----
+        procedure, public, pass(self) :: has_temperature => has_temperature_state
+        procedure, public, pass(self) :: has_pressure => has_pressure_state
+        procedure, public, pass(self) :: has_ice_content => has_ice_content_state
+        procedure, public, pass(self) :: has_effective_suction => has_effective_suction_state
+        procedure, public, pass(self) :: has_continuation_lambda => has_continuation_lambda_state
+        procedure, public, pass(self) :: has_temperature_history => has_temperature_history_state
+        procedure, public, pass(self) :: has_pressure_history => has_pressure_history_state
     end type type_state
 
 contains
@@ -124,7 +157,7 @@ contains
     ! ==================================================================
 
     subroutine set_field_dp(self, value)
-        implicit none
+        implicit none (type, external)
         class(type_field_dp), intent(inout) :: self
         real(real64), intent(in) :: value
 
@@ -133,13 +166,13 @@ contains
     end subroutine set_field_dp
 
     subroutine get_field_dp(self, value, is_set)
-        implicit none
+        implicit none (type, external)
         class(type_field_dp), intent(in) :: self
         real(real64), intent(inout) :: value
         logical, intent(inout), optional :: is_set
 
         if (.not. self%is_set) then
-            value = huge(0.0d0)
+            value = huge(0.0_real64)
             if (present(is_set)) is_set = .false.
             return
         end if
@@ -150,10 +183,10 @@ contains
     end subroutine get_field_dp
 
     subroutine reset_field_dp(self)
-        implicit none
+        implicit none (type, external)
         class(type_field_dp), intent(inout) :: self
 
-        self%value = 0.0d0
+        self%value = 0.0_real64
         self%is_set = .false.
     end subroutine reset_field_dp
 
@@ -162,7 +195,7 @@ contains
     ! ==================================================================
 
     subroutine set_field_array_dp(self, value)
-        implicit none
+        implicit none (type, external)
         class(type_field_array_dp), intent(inout) :: self
         real(real64), intent(in) :: value(:)
 
@@ -180,7 +213,7 @@ contains
     end subroutine set_field_array_dp
 
     subroutine set_index_field_array_dp(self, index, value)
-        implicit none
+        implicit none (type, external)
         class(type_field_array_dp), intent(inout) :: self
         integer(int32), intent(in) :: index
         real(real64), intent(in) :: value
@@ -190,7 +223,7 @@ contains
     end subroutine set_index_field_array_dp
 
     subroutine get_field_array_dp(self, value, is_set)
-        implicit none
+        implicit none (type, external)
         class(type_field_array_dp), intent(in), target :: self
         real(real64), intent(inout), pointer, contiguous, dimension(:) :: value
         logical, intent(inout), optional :: is_set
@@ -207,7 +240,7 @@ contains
     end subroutine get_field_array_dp
 
     subroutine reset_field_array_dp(self)
-        implicit none
+        implicit none (type, external)
         class(type_field_array_dp), intent(inout) :: self
 
         ! Keep the allocation: is_set is the sole validity flag, and the array
@@ -217,6 +250,7 @@ contains
     end subroutine reset_field_array_dp
 
     subroutine field_coord_set(self, value)
+        implicit none (type, external)
         class(type_field_coord), intent(inout) :: self
         type(type_coordinate_dp), intent(in) :: value
 
@@ -225,7 +259,7 @@ contains
     end subroutine field_coord_set
 
     subroutine get_field_coord(self, value, is_set)
-        implicit none
+        implicit none (type, external)
         class(type_field_coord), intent(in), target :: self
         type(type_coordinate_dp), intent(inout), pointer :: value
         logical, intent(inout), optional :: is_set
@@ -240,10 +274,10 @@ contains
     end subroutine get_field_coord
 
     subroutine reset_field_coord(self)
-        implicit none
+        implicit none (type, external)
         class(type_field_coord), intent(inout) :: self
 
-        self%value = type_coordinate_dp(0.0d0, 0.0d0, 0.0d0)
+        call self%value%reset()
         self%is_set = .false.
     end subroutine reset_field_coord
 
@@ -262,8 +296,9 @@ contains
                              !  dot_T, dot_P, &
                              grad_T, grad_P, &
                              relative_humidity, mass_fraction_clay, &
-                             water_flux, vapor_flux)
-        implicit none
+                             water_flux, vapor_flux, &
+                             effective_suction, dSeff_dP, dSeff_dT, continuation_lambda, ice_content_history)
+        implicit none (type, external)
         class(type_state), intent(inout) :: self
 
         real(real64), intent(in), optional :: temperature, pressure
@@ -280,7 +315,14 @@ contains
         type(type_coordinate_dp), intent(in), optional :: grad_T, grad_P
         real(real64), intent(in), optional :: relative_humidity, mass_fraction_clay
         type(type_coordinate_dp), intent(in), optional :: water_flux, vapor_flux
+        real(real64), intent(in), optional :: effective_suction, dSeff_dP, dSeff_dT, continuation_lambda
+        real(real64), intent(in), optional :: ice_content_history(:)
 
+        if (present(temperature) .or. present(pressure)) then
+            ! The properties belong to the previous temperature and pressure.
+            call self%phase_properties%reset()
+            call self%saturation_properties%reset()
+        end if
         if (present(temperature)) then
             call self%temperature%set(temperature)
         end if
@@ -373,6 +415,11 @@ contains
             call self%vapor_flux%set(vapor_flux)
         end if
 
+        if (present(effective_suction)) call self%effective_suction%set(effective_suction)
+        if (present(dSeff_dP)) call self%dSeff_dP%set(dSeff_dP)
+        if (present(dSeff_dT)) call self%dSeff_dT%set(dSeff_dT)
+        if (present(continuation_lambda)) call self%continuation_lambda%set(continuation_lambda)
+        if (present(ice_content_history)) call self%ice_content_history%set(ice_content_history)
     end subroutine set_all_state
 
     subroutine get_all_state(self, temperature, pressure, water_content, ice_content, &
@@ -384,8 +431,9 @@ contains
                              ! dot_T, dot_P, &
                              grad_T, grad_P, &
                              relative_humidity, mass_fraction_clay, &
-                             water_flux, vapor_flux)
-        implicit none
+                             water_flux, vapor_flux, &
+                             effective_suction, dSeff_dP, dSeff_dT, continuation_lambda, ice_content_history)
+        implicit none (type, external)
         class(type_state), intent(in) :: self
         real(real64), intent(inout), optional :: temperature, pressure
         real(real64), intent(inout), optional :: water_content, ice_content
@@ -401,6 +449,8 @@ contains
         type(type_coordinate_dp), intent(inout), pointer, optional :: grad_T, grad_P
         real(real64), intent(inout), optional :: relative_humidity, mass_fraction_clay
         type(type_coordinate_dp), intent(inout), pointer, optional :: water_flux, vapor_flux
+        real(real64), intent(inout), optional :: effective_suction, dSeff_dP, dSeff_dT, continuation_lambda
+        real(real64), pointer, contiguous, dimension(:), intent(inout), optional :: ice_content_history
 
         if (present(temperature)) then
             call self%temperature%get(temperature)
@@ -487,10 +537,15 @@ contains
         if (present(vapor_flux)) then
             call self%vapor_flux%get(vapor_flux)
         end if
+        if (present(effective_suction)) call self%effective_suction%get(effective_suction)
+        if (present(dSeff_dP)) call self%dSeff_dP%get(dSeff_dP)
+        if (present(dSeff_dT)) call self%dSeff_dT%get(dSeff_dT)
+        if (present(continuation_lambda)) call self%continuation_lambda%get(continuation_lambda)
+        if (present(ice_content_history)) call self%ice_content_history%get(ice_content_history)
     end subroutine get_all_state
 
     subroutine reset_all_state(self)
-        implicit none
+        implicit none (type, external)
         class(type_state), intent(inout) :: self
 
         call self%temperature%reset()
@@ -527,13 +582,18 @@ contains
         call self%mass_fraction_clay%reset()
         call self%water_flux%reset()
         call self%vapor_flux%reset()
+        call self%phase_properties%reset()
+        call self%saturation_properties%reset()
     end subroutine reset_all_state
 
     subroutine copy_state(self, source)
-        implicit none
+        implicit none (type, external)
         class(type_state), intent(inout) :: self
         class(type_state), intent(in) :: source
 
+        ! A copy evaluated at the same (T, P) reads the same properties.
+        self%phase_properties = source%phase_properties
+        self%saturation_properties = source%saturation_properties
         call copy_field(self%temperature, source%temperature)
         call copy_field(self%pressure, source%pressure)
         call copy_field(self%water_content, source%water_content)
@@ -571,7 +631,7 @@ contains
 
     contains
         subroutine copy_field(dst, src)
-            implicit none
+            implicit none (type, external)
             type(type_field_dp), intent(inout) :: dst
             type(type_field_dp), intent(in) :: src
 
@@ -583,7 +643,7 @@ contains
         end subroutine copy_field
 
         subroutine copy_array_field(dst, src)
-            implicit none
+            implicit none (type, external)
             type(type_field_array_dp), intent(inout) :: dst
             type(type_field_array_dp), intent(in) :: src
 
@@ -595,7 +655,7 @@ contains
         end subroutine copy_array_field
 
         subroutine copy_coord_field(dst, src)
-            implicit none
+            implicit none (type, external)
             type(type_field_coord), intent(inout) :: dst
             type(type_field_coord), intent(in) :: src
 
@@ -606,5 +666,145 @@ contains
             end if
         end subroutine copy_coord_field
     end subroutine copy_state
+
+    !> Whether a temperature has been set.
+    logical function has_temperature_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in) :: self
+
+        real(real64) :: value
+
+        call self%temperature%get(value, is_set=has_temperature_state)
+    end function has_temperature_state
+
+    !> Whether a pressure has been set.
+    logical function has_pressure_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in) :: self
+
+        real(real64) :: value
+
+        call self%pressure%get(value, is_set=has_pressure_state)
+    end function has_pressure_state
+
+    !> Whether an ice content has been set.
+    logical function has_ice_content_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in), target :: self
+
+        real(real64) :: value
+
+        call self%ice_content%get(value, is_set=has_ice_content_state)
+    end function has_ice_content_state
+
+    !> Whether an effective suction has been set.
+    logical function has_effective_suction_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in), target :: self
+
+        real(real64) :: value
+
+        call self%effective_suction%get(value, is_set=has_effective_suction_state)
+    end function has_effective_suction_state
+
+    !> Whether a continuation parameter has been set.
+    logical function has_continuation_lambda_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in), target :: self
+
+        real(real64) :: value
+
+        call self%continuation_lambda%get(value, is_set=has_continuation_lambda_state)
+    end function has_continuation_lambda_state
+
+    !> Whether a temperature history has been set.
+    logical function has_temperature_history_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in), target :: self
+
+        real(real64), pointer, contiguous :: value(:)
+
+        call self%temperature_history%get(value, is_set=has_temperature_history_state)
+    end function has_temperature_history_state
+
+    !> Whether a pressure history has been set.
+    logical function has_pressure_history_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in), target :: self
+
+        real(real64), pointer, contiguous :: value(:)
+
+        call self%pressure_history%get(value, is_set=has_pressure_history_state)
+    end function has_pressure_history_state
+
+    !> Record `values`, evaluated at the state's temperature and pressure.
+    pure subroutine set_property_record(self, values)
+        implicit none (type, external)
+        class(type_property_record), intent(inout) :: self
+        real(real64), intent(in) :: values(:)
+
+        self%values = values
+        self%is_set = .true.
+    end subroutine set_property_record
+
+    !> The recorded values; `found` is false and `values` untouched when none
+    !> are recorded or they have another size.
+    pure subroutine get_property_record(self, values, found)
+        implicit none (type, external)
+        class(type_property_record), intent(in) :: self
+        real(real64), intent(inout) :: values(:)
+        logical, intent(inout) :: found
+
+        found = self%is_set
+        if (.not. found) return
+        found = size(values) == size(self%values)
+        if (found) values = self%values
+    end subroutine get_property_record
+
+    pure subroutine reset_property_record(self)
+        implicit none (type, external)
+        class(type_property_record), intent(inout) :: self
+
+        self%is_set = .false.
+        if (allocated(self%values)) deallocate (self%values)
+    end subroutine reset_property_record
+
+    !> Record the properties of the liquid and solid phases at this state.
+    pure subroutine set_phase_properties_state(self, values)
+        implicit none (type, external)
+        class(type_state), intent(inout) :: self
+        real(real64), intent(in) :: values(:)
+
+        call self%phase_properties%set(values)
+    end subroutine set_phase_properties_state
+
+    !> Record the saturation properties at this state.
+    pure subroutine set_saturation_properties_state(self, values)
+        implicit none (type, external)
+        class(type_state), intent(inout) :: self
+        real(real64), intent(in) :: values(:)
+
+        call self%saturation_properties%set(values)
+    end subroutine set_saturation_properties_state
+
+    !> The phase properties recorded at this state, if any.
+    pure subroutine get_phase_properties_state(self, values, found)
+        implicit none (type, external)
+        class(type_state), intent(in) :: self
+        real(real64), intent(inout) :: values(:)
+        logical, intent(inout) :: found
+
+        call self%phase_properties%get(values, found)
+    end subroutine get_phase_properties_state
+
+    !> The saturation properties recorded at this state, if any.
+    pure subroutine get_saturation_properties_state(self, values, found)
+        implicit none (type, external)
+        class(type_state), intent(in) :: self
+        real(real64), intent(inout) :: values(:)
+        logical, intent(inout) :: found
+
+        call self%saturation_properties%get(values, found)
+    end subroutine get_saturation_properties_state
 
 end module core_types_physics_state

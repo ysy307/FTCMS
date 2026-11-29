@@ -1,15 +1,16 @@
 module core_interop_utils
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
     use, intrinsic :: iso_c_binding, only: c_ptr, c_f_pointer, c_char, c_null_char
 
-    implicit none
+    implicit none (type, external)
+    private
     public :: c_ptr_to_string
 
 contains
 
     function c_ptr_to_string(c_ptr_in) result(f_string)
-        use, intrinsic :: iso_c_binding
-        implicit none
+        use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_f_pointer, c_null_char, c_ptr
+        implicit none (type, external)
 
         type(c_ptr), value, intent(in) :: c_ptr_in
         character(:), allocatable :: f_string

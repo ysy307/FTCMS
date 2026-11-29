@@ -1,24 +1,27 @@
-submodule(io_input_basic) input_basic_base
-    implicit none
+submodule(io_input) input_basic_base
+    use :: core_parallel_mpi, only: type_communicator
+    implicit none (type, external)
 contains
 
-    module subroutine initialize_type_input_basic(self)
+    module subroutine initialize_type_input_basic(self, file_name)
         !< Load the input parameters from the JSON file
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file) :: json
+        character(len=*), intent(in) :: file_name
+        type(type_json_document) :: json
 
+        self%file_name = file_name
         call json%initialize()
 
         call json%load(filename=self%file_name)
         call json%print_error_message(output_unit)
 
-        call read_simulation_settings(self, json)
-        call read_analysis_controls(self, json)
-        call read_geometry_settings(self, json)
-        call read_materials(self, json)
-        call read_solver_settings(self, json)
-        call read_discretization_settings(self, json)
+        call self%read_simulation_settings(json)
+        call self%read_analysis_controls(json)
+        call self%read_geometry_settings(json)
+        call self%read_materials(json)
+        call self%read_solver_settings(json)
+        call self%read_discretization_settings(json)
 
         call json%destroy()
         call json%print_error_message(output_unit)
@@ -26,14 +29,13 @@ contains
     end subroutine initialize_type_input_basic
 
     module subroutine display_input_basic(self)
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(in) :: self
 
-        integer(int32) :: ierr, myrank
         integer(int32) :: i
+        type(type_communicator) :: world
 
-        call MPI_Comm_rank(MPI_COMM_WORLD, myrank, ierr)
-        if (myrank == 0) then
+        if (world%get_rank() == 0) then
             write (*, '(A)') "=== Simulation Settings ==="
             call self%simulation_settings%display()
             write (*, '(A)') "=== Analysis Controls ==="

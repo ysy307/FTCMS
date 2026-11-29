@@ -3,10 +3,11 @@
 !> Module providing generic deallocation routines with error handling.
 !> Uses fypp preprocessor to generate procedures for various types and ranks.
 module core_deallocate
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int16, int32, int64, int8, real128, real32, real64
     use :: core_constants, only:ERROR_CODES
-    use :: core_validation_error, only:raise_error
-    implicit none
+    use :: core_validation_error, only: ERROR
+    use :: core_constants_error, only: ERROR_CODES_DEALLOC_FAILED
+    implicit none (type, external)
     private
 
     public :: deallocate_array
@@ -17,7 +18,7 @@ module core_deallocate
             ! Rank-${rank}$
             #:for dtype in ['integer', 'real', 'logical']
                 #:for k in KINDS[dtype]
-                    #:set suffix = ('logical' + k) if dtype == 'logical' else k
+                    #:set suffix = k
                     module procedure :: deallocate_rank${rank}$_${suffix}$
                 #:endfor
             #:endfor
@@ -29,21 +30,21 @@ contains
     #:for rank in range(1, MAX_RANK + 1)
         #:for dtype in ['integer', 'real', 'logical']
             #:for k, t_decl in zip(KINDS[dtype], TYPES[dtype])
-                #:set suffix = ('logical' + k) if dtype == 'logical' else k
+                #:set suffix = k
                 ! ==========================================================
                 ! Rank-${rank}$, Type: ${t_decl}$
                 ! ==========================================================
 
                 !> Safely deallocate a Rank-${rank}$ array of type ${t_decl}$.
                 subroutine deallocate_rank${rank}$_${suffix}$ (array)
-                    implicit none
+                    implicit none (type, external)
                     !> The array to be deallocated
                     ${t_decl}$, allocatable, intent(inout) :: array${rank_suffix(rank)}$
                     integer(int32) :: stat
 
                     if (allocated(array)) then
                         deallocate (array, stat=stat)
-                        if (stat /= 0) call raise_error(ERROR_CODES%DEALLOC_FAILED, &
+                        if (stat /= 0) call ERROR%raise(ERROR_CODES_DEALLOC_FAILED, &
                                                         scope="core_deallocate:deallocate_rank${rank}$_${suffix}$", &
                                                         line=__LINE__)
                     end if

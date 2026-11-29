@@ -1,5 +1,6 @@
-submodule(io_input_basic) input_basic_discretization_settings
-    implicit none
+submodule(io_input) input_basic_discretization_settings
+    use :: core_constants_ids, only: PHYSICS_TYPES_COUNT
+    implicit none (type, external)
     !!------------------------------------------------------------------------------------------------------------------------------
     ! JSON key names for the discretisation of the governing equations
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -20,34 +21,36 @@ contains
     !> names and the range are checked here; whether the engine implements a
     !> combination is the engine's decision.
     module subroutine read_discretization_settings(self, json)
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
 
-        character(256) :: buffer(3) = [character(256) :: discretization_settings, "", ""]
+        character(256) :: buffer(3)
         character(:), allocatable :: name
         integer(int32) :: id
         logical :: found
 
+        buffer = [character(256) :: discretization_settings, "", ""]
+
         associate (settings => self%discretization_settings)
             settings%is_given = .false.
-            do id = 1, PHYSICS_TYPES%NUM_ID
+            do id = 1, PHYSICS_TYPES_COUNT
                 if (.not. self%analysis_controls%is_active(id)) cycle
                 buffer(2) = PHYSICS_TYPES%to_name(id)
 
                 buffer(3) = space
-                call get_json_value(json, join(buffer), name, found=found, is_required=.false., &
+                call json%get_value(json%join(buffer), name, found=found, is_required=.false., &
                                     default_value="lagrange", valid_list=space_strings)
                 settings%is_given = settings%is_given .or. found
                 settings%space(id) = FE_SPACES%to_id(name)
 
                 buffer(3) = degree
-                call get_json_value(json, join(buffer), settings%degree(id), found=found, is_required=.false., &
+                call json%get_value(json%join(buffer), settings%degree(id), found=found, is_required=.false., &
                                     default_value=1_int32, valid_range=[0_int32, 8_int32])
                 settings%is_given = settings%is_given .or. found
 
                 buffer(3) = coefficient_evaluation
-                call get_json_value(json, join(buffer), name, found=found, is_required=.false., &
+                call json%get_value(json%join(buffer), name, found=found, is_required=.false., &
                                     default_value="quadrature", valid_list=evaluation_strings)
                 settings%is_given = settings%is_given .or. found
                 settings%coefficient_evaluation(id) = COEFFICIENT_EVALUATIONS%to_id(name)
@@ -56,13 +59,13 @@ contains
     end subroutine read_discretization_settings
 
     module subroutine display_discretization_settings(self, is_active)
-        implicit none
+        implicit none (type, external)
         class(type_discretization_settings), intent(in) :: self
         logical, intent(in) :: is_active(:)
 
         integer(int32) :: id
 
-        do id = 1, PHYSICS_TYPES%NUM_ID
+        do id = 1, PHYSICS_TYPES_COUNT
             if (.not. is_active(id)) cycle
             write (*, '(a)') "Discretization "//PHYSICS_TYPES%to_name(id)//": " &
                 //FE_SPACES%to_name(self%space(id))//", degree "//to_string(self%degree(id)) &

@@ -1,9 +1,12 @@
 module io_input_translator
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: stdlib_strings, only:to_string, strip
-    use :: module_core
-    use :: io_input, only:type_input
-    implicit none
+    use :: module_core, only: bc_data_providers, constitutive_properties, file_formats, gcc_types, &
+            gravity_acceleration, hcf_modes, hcf_viscosity_types, hydraulic_bc_types, ic_methods, ic_targets, output_types, &
+            physics_types, physics_units, reference_water_density, swcc_models, thermal_bc_types, time_units, type_config_bc, &
+            type_config_constitutive, type_config_gcc, type_config_hcf, type_config_ic, type_config_output_manager, &
+            type_config_time, type_config_time_ats, type_config_wrf
+    implicit none (type, external)
     private
 
     type :: type_input_translator
@@ -31,24 +34,24 @@ module io_input_translator
 
     interface
         module subroutine execute_condition_boundary(self, input, target_physics, configs)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
-            type(type_constant_id), intent(in) :: target_physics
+            integer(int32), intent(in) :: target_physics
             type(type_config_bc), intent(inout), allocatable :: configs(:)
         end subroutine execute_condition_boundary
 
         module subroutine execute_condition_initial(self, input, ic_target, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
-            type(type_constant_id), intent(in) :: ic_target
+            integer(int32), intent(in) :: ic_target
             type(type_config_ic), intent(inout) :: config
 
         end subroutine execute_condition_initial
 
         module subroutine execute_condition_time(self, input, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             type(type_config_time), intent(inout) :: config
@@ -56,7 +59,7 @@ module io_input_translator
         end subroutine execute_condition_time
 
         module subroutine execute_condition_time_ats(self, input, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             type(type_config_time_ats), intent(inout) :: config
@@ -64,17 +67,17 @@ module io_input_translator
         end subroutine execute_condition_time_ats
 
         module subroutine execute_basic_properties(self, input, material_id, target_property, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: material_id
-            type(type_constant_id), intent(in) :: target_property
+            integer(int32), intent(in) :: target_property
             type(type_config_constitutive), intent(inout) :: config
 
         end subroutine execute_basic_properties
 
         module subroutine execute_basic_swcc(self, input, material_id, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: material_id
@@ -82,7 +85,7 @@ module io_input_translator
         end subroutine execute_basic_swcc
 
         module subroutine execute_basic_gcc(self, input, material_id, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: material_id
@@ -91,10 +94,10 @@ module io_input_translator
         end subroutine execute_basic_gcc
 
         module subroutine execute_output_manager(self, input, output_type, config)
-            implicit none
+            implicit none (type, external)
             class(type_input_translator), intent(in) :: self
             class(type_input), intent(in) :: input
-            type(type_constant_id), intent(in) :: output_type
+            integer(int32), intent(in) :: output_type
             type(type_config_output_manager), intent(inout) :: config
 
         end subroutine execute_output_manager

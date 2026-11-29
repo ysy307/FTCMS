@@ -4,7 +4,7 @@ module materials_specific_heat
     use :: module_core, only:type_state, type_config_constitutive
     use :: constitutive_constants, only:TtoK => celsius_to_kelvin
     use :: materials_base, only:abst_material
-    implicit none
+    implicit none (type, external)
     private
 
     public :: holder_sphs
@@ -16,14 +16,17 @@ module materials_specific_heat
 
     ! --- Polymorphic container ---
     type :: holder_sphs
+        private
         class(abst_sph), allocatable :: p
     contains
-        procedure, pass(self) :: initialize => initialize_holder_sphs
+        procedure, public, pass(self) :: initialize => initialize_holder_sphs
+        procedure, public, pass(self) :: calc => calc_holder_sphs
+        procedure, public, pass(self) :: get_solid => get_solid_holder_sphs
     end type holder_sphs
 
     interface
         module subroutine initialize_holder_sphs(self, material_id, constitutive_info, water, ice)
-            implicit none
+            implicit none (type, external)
             class(holder_sphs), intent(inout) :: self
             integer(int32), intent(in) :: material_id
             type(type_config_constitutive), intent(in) :: constitutive_info
@@ -35,13 +38,13 @@ module materials_specific_heat
 
     type, extends(abst_material), abstract :: abst_sph
     contains
-        procedure(abst_calc_sph_gp), pass(self), deferred :: calc
+        procedure(abst_calc_sph_gp), public, pass(self), deferred :: calc
     end type abst_sph
 
     abstract interface
         subroutine abst_calc_sph_gp(self, state, specific_heat)
             import :: abst_sph, type_state, real64
-            implicit none
+            implicit none (type, external)
             class(abst_sph), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: specific_heat
@@ -50,12 +53,12 @@ module materials_specific_heat
 
     type, extends(abst_sph) :: type_sph_1phase
     contains
-        procedure :: calc => calc_sph_gp_1phase
+        procedure, public :: calc => calc_sph_gp_1phase
     end type type_sph_1phase
 
     interface
         module subroutine calc_sph_gp_1phase(self, state, specific_heat)
-            implicit none
+            implicit none (type, external)
             class(type_sph_1phase), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: specific_heat
@@ -64,12 +67,12 @@ module materials_specific_heat
 
     type, extends(abst_sph) :: type_sph_2phase
     contains
-        procedure :: calc => calc_sph_gp_2phase
+        procedure, public :: calc => calc_sph_gp_2phase
     end type type_sph_2phase
 
     interface
         module subroutine calc_sph_gp_2phase(self, state, specific_heat)
-            implicit none
+            implicit none (type, external)
             class(type_sph_2phase), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: specific_heat
@@ -78,12 +81,12 @@ module materials_specific_heat
 
     type, extends(abst_sph) :: type_sph_3phase
     contains
-        procedure :: calc => calc_sph_gp_3phase
+        procedure, public :: calc => calc_sph_gp_3phase
     end type type_sph_3phase
 
     interface
         module subroutine calc_sph_gp_3phase(self, state, specific_heat)
-            implicit none
+            implicit none (type, external)
             class(type_sph_3phase), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: specific_heat
@@ -92,12 +95,12 @@ module materials_specific_heat
 
     type, extends(abst_sph) :: type_sph_4phase
     contains
-        procedure :: calc => calc_sph_gp_4phase
+        procedure, public :: calc => calc_sph_gp_4phase
     end type type_sph_4phase
 
     interface
         module subroutine calc_sph_gp_4phase(self, state, specific_heat)
-            implicit none
+            implicit none (type, external)
             class(type_sph_4phase), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: specific_heat
@@ -108,7 +111,7 @@ module materials_specific_heat
 
         module subroutine calc_sph_2(specific_heat_soil, phi_soil, &
                                      specific_heat_water, phi_water, specific_heat)
-            implicit none
+            implicit none (type, external)
             real(real64), intent(in) :: specific_heat_soil
             real(real64), intent(in) :: phi_soil
             real(real64), intent(in) :: specific_heat_water
@@ -119,7 +122,7 @@ module materials_specific_heat
         module subroutine calc_sph_3(specific_heat_soil, phi_soil, &
                                      specific_heat_water, phi_water, &
                                      specific_heat_ice, phi_ice, specific_heat)
-            implicit none
+            implicit none (type, external)
             real(real64), intent(in) :: specific_heat_soil
             real(real64), intent(in) :: phi_soil
             real(real64), intent(in) :: specific_heat_water
@@ -133,7 +136,7 @@ module materials_specific_heat
                                      specific_heat_water, phi_water, &
                                      specific_heat_ice, phi_ice, &
                                      specific_heat_vapor, phi_vapor, specific_heat)
-            implicit none
+            implicit none (type, external)
             real(real64), intent(in) :: specific_heat_soil
             real(real64), intent(in) :: phi_soil
             real(real64), intent(in) :: specific_heat_water
@@ -145,5 +148,26 @@ module materials_specific_heat
             real(real64), intent(inout) :: specific_heat
         end subroutine calc_sph_4
     end interface
+
+contains
+
+    !> `calc` of the model this holder holds.
+    subroutine calc_holder_sphs(self, state, specific_heat)
+        implicit none (type, external)
+        class(holder_sphs), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: specific_heat
+
+        call self%p%calc(state, specific_heat)
+    end subroutine calc_holder_sphs
+
+    !> `get_solid` of the model this holder holds.
+    subroutine get_solid_holder_sphs(self, solid)
+        implicit none (type, external)
+        class(holder_sphs), intent(in) :: self
+        real(real64), intent(inout) :: solid
+
+        call self%p%get_solid(solid)
+    end subroutine get_solid_holder_sphs
 
 end module materials_specific_heat

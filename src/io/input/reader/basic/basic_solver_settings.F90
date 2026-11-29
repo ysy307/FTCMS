@@ -1,5 +1,8 @@
-submodule(io_input_basic) input_basic_solver_settings
-    implicit none
+submodule(io_input) input_basic_solver_settings
+    use :: core_constants_ids, only: NONLINEAR_CRITERIA_ABSOLUTE, NONLINEAR_CRITERIA_BOTH, NONLINEAR_CRITERIA_RELATIVE, &
+            NONLINEAR_NORM_CRITERIA_BOTH, NONLINEAR_NORM_CRITERIA_CONSERVED, NONLINEAR_NORM_CRITERIA_RESIDUAL, &
+            NONLINEAR_NORM_CRITERIA_UPDATE, NONLINEAR_SOLVER_MODIFIED_NEWTON, NONLINEAR_SOLVER_NEWTON, NONLINEAR_SOLVER_PICARD
+    implicit none (type, external)
 
     !!------------------------------------------------------------------------------------------------------------------------------
     ! JSON key names for solver settings
@@ -64,14 +67,14 @@ contains
 
     module subroutine read_solver_settings(self, json)
         !> Reads all solver settings from the JSON object. This is the main entry point.
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
         character(256) :: buffer(2)
 
         buffer(1) = solver_settings
         buffer(2) = bdf_order
-        call get_json_value(json, join(buffer), self%solver_settings%bdf_order, &
+        call json%get_value(json%join(buffer), self%solver_settings%bdf_order, &
                             is_required=.true., default_value=1, valid_range=[1, 6])
 
         call read_solver_settings_nonlinear(self, json)
@@ -81,9 +84,9 @@ contains
 
     subroutine read_solver_settings_nonlinear(self, json)
         !> Reads nonlinear solver settings.
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
         character(256) :: buffer(6)
         character(:), allocatable :: temp_string
         real(real64) :: default_atol_enthalpy, default_atol_density
@@ -93,46 +96,46 @@ contains
         buffer(2) = t_nonlinear_solver
 
         buffer(3) = method
-        call get_json_value(json, join(buffer(1:3)), temp_string, &
+        call json%get_value(json%join(buffer(1:3)), temp_string, &
                             is_required=.false., default_value="picard", &
                             valid_list=valid_nonlinear_solver_methods_str)
         self%solver_settings%nonlinear_solver%method = NONLINEAR_SOLVER%to_id(temp_string)
 
         buffer(3) = update_frequency
-        call get_json_value(json, join(buffer(1:3)), &
+        call json%get_value(json%join(buffer(1:3)), &
                             self%solver_settings%nonlinear_solver%update_frequency, &
                             is_required=.false., default_value=1, valid_range=[1, huge(1)])
 
         buffer(3) = max_iterations
-        call get_json_value(json, join(buffer(1:3)), self%solver_settings%nonlinear_solver%max_iterations, &
+        call json%get_value(json%join(buffer(1:3)), self%solver_settings%nonlinear_solver%max_iterations, &
                             is_required=.true., default_value=1000, valid_range=[1, huge(1)])
 
         buffer(3) = convergence
         buffer(4) = use_criteria
-        call get_json_value(json, join(buffer(1:4)), temp_string, &
+        call json%get_value(json%join(buffer(1:4)), temp_string, &
                             is_required=.true., default_value="both", valid_list=valid_criteria_types_str)
         self%solver_settings%nonlinear_solver%convergence%use_criteria = NONLINEAR_NORM_CRITERIA%to_id(temp_string)
 
-        if (self%solver_settings%nonlinear_solver%convergence%use_criteria == NONLINEAR_NORM_CRITERIA%BOTH%ID) then
+        if (self%solver_settings%nonlinear_solver%convergence%use_criteria == NONLINEAR_NORM_CRITERIA_BOTH) then
             buffer(4) = logic_between_criteria
-            call get_json_value(json, join(buffer(1:4)), temp_string, &
+            call json%get_value(json%join(buffer(1:4)), temp_string, &
                                 is_required=.true., default_value="and", valid_list=valid_logic_types_str)
             self%solver_settings%nonlinear_solver%convergence%use_logic = NONLINEAR_LOGIC%to_id(temp_string)
         end if
 
         buffer(4) = norm_type
-        call get_json_value(json, join(buffer(1:4)), temp_string, &
+        call json%get_value(json%join(buffer(1:4)), temp_string, &
                             is_required=.true., default_value="l2", valid_list=valid_norm_types_str)
         self%solver_settings%nonlinear_solver%convergence%norm_type = NORM_TYPES%to_id(temp_string)
 
         if (any(self%solver_settings%nonlinear_solver%convergence%use_criteria == &
-                [NONLINEAR_NORM_CRITERIA%RESIDUAL%ID, NONLINEAR_NORM_CRITERIA%BOTH%ID])) then
+                [NONLINEAR_NORM_CRITERIA_RESIDUAL, NONLINEAR_NORM_CRITERIA_BOTH])) then
             buffer(4) = residual
             call read_solver_settings_nonlinear_convergence( &
                 self%solver_settings%nonlinear_solver%convergence%residual, json, buffer, 4)
         end if
         if (any(self%solver_settings%nonlinear_solver%convergence%use_criteria == &
-                [NONLINEAR_NORM_CRITERIA%UPDATE%ID, NONLINEAR_NORM_CRITERIA%BOTH%ID])) then
+                [NONLINEAR_NORM_CRITERIA_UPDATE, NONLINEAR_NORM_CRITERIA_BOTH])) then
             buffer(4) = update
             call read_solver_settings_nonlinear_convergence( &
                 self%solver_settings%nonlinear_solver%convergence%update, json, buffer, 4)
@@ -142,24 +145,24 @@ contains
         ! nodal enthalpy and effective-density increments plus a per-block
         ! residual ratio.
         if (self%solver_settings%nonlinear_solver%convergence%use_criteria == &
-            NONLINEAR_NORM_CRITERIA%CONSERVED%ID) then
+            NONLINEAR_NORM_CRITERIA_CONSERVED) then
             ! Legacy flat keys (backward compatible)
             buffer(4) = key_atol_enthalpy
-            call get_json_value(json, join(buffer(1:4)), &
+            call json%get_value(json%join(buffer(1:4)), &
                                 self%solver_settings%nonlinear_solver%convergence%atol_enthalpy, &
-                                is_required=.false., default_value=1.0d2, valid_range=[0.0d0, huge(0.0d0)])
+                                is_required=.false., default_value=1.0e2_real64, valid_range=[0.0_real64, huge(0.0_real64)])
             buffer(4) = key_atol_density
-            call get_json_value(json, join(buffer(1:4)), &
+            call json%get_value(json%join(buffer(1:4)), &
                                 self%solver_settings%nonlinear_solver%convergence%atol_density, &
-                                is_required=.false., default_value=1.0d-3, valid_range=[0.0d0, huge(0.0d0)])
+                                is_required=.false., default_value=1.0e-3_real64, valid_range=[0.0_real64, huge(0.0_real64)])
             buffer(4) = key_rtol
-            call get_json_value(json, join(buffer(1:4)), &
+            call json%get_value(json%join(buffer(1:4)), &
                                 self%solver_settings%nonlinear_solver%convergence%rtol_conserved, &
-                                is_required=.false., default_value=1.0d-3, valid_range=[0.0d0, huge(0.0d0)])
+                                is_required=.false., default_value=1.0e-3_real64, valid_range=[0.0_real64, huge(0.0_real64)])
             buffer(4) = key_residual_eps
-            call get_json_value(json, join(buffer(1:4)), &
+            call json%get_value(json%join(buffer(1:4)), &
                                 self%solver_settings%nonlinear_solver%convergence%residual_eps, &
-                                is_required=.false., default_value=1.0d-1, valid_range=[0.0d0, huge(0.0d0)])
+                                is_required=.false., default_value=1.0e-1_real64, valid_range=[0.0_real64, huge(0.0_real64)])
 
             ! Hierarchical keys (preferred)
             ! Keep defaults in distinct variables. Passing the destination as
@@ -172,35 +175,35 @@ contains
             buffer(4) = "conserved"
             buffer(5) = "thermal"
             buffer(6) = absolute_tolerance
-            call get_json_value(json, join(buffer(1:6)), &
+            call json%get_value(json%join(buffer(1:6)), &
                                 self%solver_settings%nonlinear_solver%convergence%atol_enthalpy, &
                                 is_required=.false., &
                                 default_value=default_atol_enthalpy, &
-                                valid_range=[0.0d0, huge(0.0d0)])
+                                valid_range=[0.0_real64, huge(0.0_real64)])
 
             buffer(5) = "hydraulic"
             buffer(6) = absolute_tolerance
-            call get_json_value(json, join(buffer(1:6)), &
+            call json%get_value(json%join(buffer(1:6)), &
                                 self%solver_settings%nonlinear_solver%convergence%atol_density, &
                                 is_required=.false., &
                                 default_value=default_atol_density, &
-                                valid_range=[0.0d0, huge(0.0d0)])
+                                valid_range=[0.0_real64, huge(0.0_real64)])
 
             buffer(5) = ""
             buffer(6) = ""
             buffer(5) = "relative_tolerance"
-            call get_json_value(json, join(buffer(1:5)), &
+            call json%get_value(json%join(buffer(1:5)), &
                                 self%solver_settings%nonlinear_solver%convergence%rtol_conserved, &
                                 is_required=.false., &
                                 default_value=default_rtol_conserved, &
-                                valid_range=[0.0d0, huge(0.0d0)])
+                                valid_range=[0.0_real64, huge(0.0_real64)])
 
             buffer(5) = "residual_ratio_tolerance"
-            call get_json_value(json, join(buffer(1:5)), &
+            call json%get_value(json%join(buffer(1:5)), &
                                 self%solver_settings%nonlinear_solver%convergence%residual_eps, &
                                 is_required=.false., &
                                 default_value=default_residual_eps, &
-                                valid_range=[0.0d0, huge(0.0d0)])
+                                valid_range=[0.0_real64, huge(0.0_real64)])
         end if
 
         if (allocated(temp_string)) deallocate (temp_string)
@@ -208,9 +211,9 @@ contains
 
     !> Reads a specific convergence criteria block (residual or update).
     subroutine read_solver_settings_nonlinear_convergence(convergence_obj, json, buffer, end_index)
-        implicit none
+        implicit none (type, external)
         type(type_convergence_criteria), intent(inout) :: convergence_obj
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
         character(*), intent(in) :: buffer(:)
         integer(int32), intent(in) :: end_index
         character(:), allocatable :: temp_string
@@ -220,26 +223,26 @@ contains
         local_buffer(1:end_index) = buffer(1:end_index)
 
         local_buffer(end_index + 1) = criteria
-        call get_json_value(json, join(local_buffer), temp_string, &
+        call json%get_value(json%join(local_buffer), temp_string, &
                             is_required=.true., default_value="both", valid_list=valid_local_criteria_types_str)
         convergence_obj%criteria = NONLINEAR_CRITERIA%to_id(temp_string)
 
-        if (convergence_obj%criteria == NONLINEAR_CRITERIA%BOTH%ID) then
+        if (convergence_obj%criteria == NONLINEAR_CRITERIA_BOTH) then
             local_buffer(end_index + 1) = logic
-            call get_json_value(json, join(local_buffer), temp_string, &
+            call json%get_value(json%join(local_buffer), temp_string, &
                                 is_required=.true., default_value="and", valid_list=valid_logic_types_str)
             convergence_obj%logic = NONLINEAR_LOGIC%to_id(temp_string)
         end if
 
-        if (any(convergence_obj%criteria == [NONLINEAR_CRITERIA%ABSOLUTE%ID, NONLINEAR_CRITERIA%BOTH%ID])) then
+        if (any(convergence_obj%criteria == [NONLINEAR_CRITERIA_ABSOLUTE, NONLINEAR_CRITERIA_BOTH])) then
             local_buffer(end_index + 1) = absolute_tolerance
-            call get_json_value(json, join(local_buffer), convergence_obj%absolute_tolerance, &
-                                is_required=.true., default_value=1.0d-6, valid_range=[0.0d0, huge(0.0d0)])
+            call json%get_value(json%join(local_buffer), convergence_obj%absolute_tolerance, &
+                                is_required=.true., default_value=1.0e-6_real64, valid_range=[0.0_real64, huge(0.0_real64)])
         end if
-        if (any(convergence_obj%criteria == [NONLINEAR_CRITERIA%RELATIVE%ID, NONLINEAR_CRITERIA%BOTH%ID])) then
+        if (any(convergence_obj%criteria == [NONLINEAR_CRITERIA_RELATIVE, NONLINEAR_CRITERIA_BOTH])) then
             local_buffer(end_index + 1) = relative_tolerance
-            call get_json_value(json, join(local_buffer), convergence_obj%relative_tolerance, &
-                                is_required=.true., default_value=1.0d-6, valid_range=[0.0d0, huge(0.0d0)])
+            call json%get_value(json%join(local_buffer), convergence_obj%relative_tolerance, &
+                                is_required=.true., default_value=1.0e-6_real64, valid_range=[0.0_real64, huge(0.0_real64)])
         end if
 
         if (allocated(temp_string)) deallocate (temp_string)
@@ -248,9 +251,9 @@ contains
 
     subroutine read_solver_settings_linear(self, json)
         !> Reads linear solver settings for all active physics.
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
         character(256) :: buffer(3)
         character(256) :: legacy_buffer(2)
         character(:), allocatable :: temp_string
@@ -262,14 +265,14 @@ contains
         buffer(2) = linear_solver
 
         buffer(3) = max_iterations
-        call get_json_value(json, join(buffer(1:3)), self%solver_settings%linear_solver%max_iterations, &
+        call json%get_value(json%join(buffer(1:3)), self%solver_settings%linear_solver%max_iterations, &
                     is_required=.false., default_value=10000, valid_range=[1, huge(1)])
         buffer(3) = tolerance
-        call get_json_value(json, join(buffer(1:3)), self%solver_settings%linear_solver%tolerance, &
-                    is_required=.false., default_value=1.0d-6, valid_range=[0.0d0, huge(0.0d0)])
+        call json%get_value(json%join(buffer(1:3)), self%solver_settings%linear_solver%tolerance, &
+                    is_required=.false., default_value=1.0e-6_real64, valid_range=[0.0_real64, huge(0.0_real64)])
 
         buffer(3) = "petsc_options"
-        call get_json_value(json, join(buffer(1:3)), temp_string, &
+        call json%get_value(json%join(buffer(1:3)), temp_string, &
                     is_required=.false., default_value="")
         self%solver_settings%linear_solver%petsc_options = temp_string
 
@@ -277,12 +280,12 @@ contains
         ! the option string, which KSPSetFromOptions applies after the numeric
         ! id has set its default, so a name always wins over an id.
         buffer(3) = "ksp_type"
-        call get_json_value(json, join(buffer(1:3)), temp_string, &
+        call json%get_value(json%join(buffer(1:3)), temp_string, &
                     is_required=.false., default_value="")
         call append_petsc_option(self%solver_settings%linear_solver%petsc_options, "-ksp_type", temp_string)
 
         buffer(3) = "pc_type"
-        call get_json_value(json, join(buffer(1:3)), temp_string, &
+        call json%get_value(json%join(buffer(1:3)), temp_string, &
                     is_required=.false., default_value="")
         call append_petsc_option(self%solver_settings%linear_solver%petsc_options, "-pc_type", temp_string)
 
@@ -290,26 +293,26 @@ contains
         legacy_buffer(1) = linear_solver
 
         legacy_buffer(2) = max_iterations
-        call get_json_value(json, join(legacy_buffer), legacy_int, found=legacy_found, &
+        call json%get_value(json%join(legacy_buffer), legacy_int, found=legacy_found, &
                     is_required=.false., valid_range=[1, huge(1)])
         if (legacy_found) self%solver_settings%linear_solver%max_iterations = legacy_int
 
         legacy_buffer(2) = tolerance
-        call get_json_value(json, join(legacy_buffer), legacy_real, found=legacy_found, &
-                    is_required=.false., valid_range=[0.0d0, huge(0.0d0)])
+        call json%get_value(json%join(legacy_buffer), legacy_real, found=legacy_found, &
+                    is_required=.false., valid_range=[0.0_real64, huge(0.0_real64)])
         if (legacy_found) self%solver_settings%linear_solver%tolerance = legacy_real
 
         legacy_buffer(2) = "petsc_options"
-        call get_json_value(json, join(legacy_buffer), temp_string, is_required=.false., &
+        call json%get_value(json%join(legacy_buffer), temp_string, is_required=.false., &
                     default_value=trim(self%solver_settings%linear_solver%petsc_options))
         self%solver_settings%linear_solver%petsc_options = temp_string
 
         legacy_buffer(2) = "ksp_type"
-        call get_json_value(json, join(legacy_buffer), temp_string, is_required=.false., default_value="")
+        call json%get_value(json%join(legacy_buffer), temp_string, is_required=.false., default_value="")
         call append_petsc_option(self%solver_settings%linear_solver%petsc_options, "-ksp_type", temp_string)
 
         legacy_buffer(2) = "pc_type"
-        call get_json_value(json, join(legacy_buffer), temp_string, is_required=.false., default_value="")
+        call json%get_value(json%join(legacy_buffer), temp_string, is_required=.false., default_value="")
         call append_petsc_option(self%solver_settings%linear_solver%petsc_options, "-pc_type", temp_string)
 
         if (allocated(temp_string)) deallocate (temp_string)
@@ -318,7 +321,7 @@ contains
 
     !> Append `name value` to a PETSc option string, ignoring an empty value.
     subroutine append_petsc_option(options, name, value)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(inout) :: options
         character(len=*), intent(in) :: name
         character(len=*), intent(in) :: value
@@ -332,6 +335,7 @@ contains
     !======================================================================
 
     pure function nonlinear_solver_to_string(id) result(str)
+        implicit none (type, external)
         integer(int32), intent(in) :: id
         character(len=16) :: str
         str = trim(NONLINEAR_SOLVER%to_name(id))
@@ -339,6 +343,7 @@ contains
     end function nonlinear_solver_to_string
 
     pure function norm_criteria_to_string(id) result(str)
+        implicit none (type, external)
         integer(int32), intent(in) :: id
         character(len=16) :: str
         str = trim(NONLINEAR_NORM_CRITERIA%to_name(id))
@@ -346,6 +351,7 @@ contains
     end function norm_criteria_to_string
 
     pure function local_criteria_to_string(id) result(str)
+        implicit none (type, external)
         integer(int32), intent(in) :: id
         character(len=16) :: str
         str = trim(NONLINEAR_CRITERIA%to_name(id))
@@ -353,6 +359,7 @@ contains
     end function local_criteria_to_string
 
     pure function logic_to_string(id) result(str)
+        implicit none (type, external)
         integer(int32), intent(in) :: id
         character(len=16) :: str
         str = trim(NONLINEAR_LOGIC%to_name(id))
@@ -365,7 +372,7 @@ contains
 
     module subroutine display_parameters_solver_settings(self)
         !> Display all solver settings. This is the main entry point.
-        implicit none
+        implicit none (type, external)
         class(type_solver_settings), intent(in) :: self
 
         write (*, '(/a)') "======================================================================"
@@ -382,32 +389,32 @@ contains
 
     subroutine display_solver_settings_nonlinear(nonlinear)
         !> Displays nonlinear solver settings.
-        implicit none
+        implicit none (type, external)
         type(type_nonlinear_solver), intent(in) :: nonlinear
 
         write (*, '(/a)') "  --- Nonlinear Solver ---"
         write (*, '(a, a)') "    Method                : ", trim(nonlinear_solver_to_string(nonlinear%method))
 
-        if (nonlinear%method == NONLINEAR_SOLVER%MODIFIED_NEWTON%ID) then
+        if (nonlinear%method == NONLINEAR_SOLVER_MODIFIED_NEWTON) then
             write (*, '(a, i0)') "    Update Frequency      : ", nonlinear%update_frequency
         end if
 
-        if (any(nonlinear%method == [NONLINEAR_SOLVER%NEWTON%ID, &
-                                     NONLINEAR_SOLVER%MODIFIED_NEWTON%ID, &
-                                     NONLINEAR_SOLVER%PICARD%ID])) then
+        if (any(nonlinear%method == [NONLINEAR_SOLVER_NEWTON, &
+                                     NONLINEAR_SOLVER_MODIFIED_NEWTON, &
+                                     NONLINEAR_SOLVER_PICARD])) then
             write (*, '(a, i0)') "    Max Iterations        : ", nonlinear%max_iterations
             write (*, '(a)') "    --- Convergence ---"
             write (*, '(a, a)') "      Use Criteria          : ", trim(norm_criteria_to_string(nonlinear%convergence%use_criteria))
-            if (nonlinear%convergence%use_criteria == NONLINEAR_NORM_CRITERIA%BOTH%ID) then
+            if (nonlinear%convergence%use_criteria == NONLINEAR_NORM_CRITERIA_BOTH) then
                 write (*, '(a, a)') "      Logic Between         : ", trim(logic_to_string(nonlinear%convergence%use_logic))
             end if
 
-            if (any(nonlinear%convergence%use_criteria == [NONLINEAR_NORM_CRITERIA%RESIDUAL%ID, &
-                                                           NONLINEAR_NORM_CRITERIA%BOTH%ID])) then
+            if (any(nonlinear%convergence%use_criteria == [NONLINEAR_NORM_CRITERIA_RESIDUAL, &
+                                                           NONLINEAR_NORM_CRITERIA_BOTH])) then
                 call display_solver_convergence_criteria(nonlinear%convergence%residual, "      Residual Criteria")
             end if
-            if (any(nonlinear%convergence%use_criteria == [NONLINEAR_NORM_CRITERIA%UPDATE%ID, &
-                                                           NONLINEAR_NORM_CRITERIA%BOTH%ID])) then
+            if (any(nonlinear%convergence%use_criteria == [NONLINEAR_NORM_CRITERIA_UPDATE, &
+                                                           NONLINEAR_NORM_CRITERIA_BOTH])) then
                 call display_solver_convergence_criteria(nonlinear%convergence%update, "      Update Criteria")
             end if
         end if
@@ -415,25 +422,25 @@ contains
 
     subroutine display_solver_convergence_criteria(criteria_obj, title)
         !> Reusable helper to display convergence criteria details.
-        implicit none
+        implicit none (type, external)
         type(type_convergence_criteria), intent(in) :: criteria_obj
         character(*), intent(in) :: title
 
         write (*, '(a, a)') trim(title)//'        : ', trim(local_criteria_to_string(criteria_obj%criteria))
-        if (criteria_obj%criteria == NONLINEAR_CRITERIA%BOTH%ID) then
+        if (criteria_obj%criteria == NONLINEAR_CRITERIA_BOTH) then
             write (*, '(a, a)') "        Logic             : ", trim(logic_to_string(criteria_obj%logic))
         end if
-        if (any(criteria_obj%criteria == [NONLINEAR_CRITERIA%ABSOLUTE%ID, NONLINEAR_CRITERIA%BOTH%ID])) then
+        if (any(criteria_obj%criteria == [NONLINEAR_CRITERIA_ABSOLUTE, NONLINEAR_CRITERIA_BOTH])) then
             write (*, '(a, es12.4e2)') "        Absolute Tol.     : ", criteria_obj%absolute_tolerance
         end if
-        if (any(criteria_obj%criteria == [NONLINEAR_CRITERIA%RELATIVE%ID, NONLINEAR_CRITERIA%BOTH%ID])) then
+        if (any(criteria_obj%criteria == [NONLINEAR_CRITERIA_RELATIVE, NONLINEAR_CRITERIA_BOTH])) then
             write (*, '(a, es12.4e2)') "        Relative Tol.     : ", criteria_obj%relative_tolerance
         end if
     end subroutine display_solver_convergence_criteria
 
     subroutine display_solver_settings_linear(linear)
         !> Displays linear solver settings by checking if each method is defined.
-        implicit none
+        implicit none (type, external)
         type(type_linear_solver), intent(in) :: linear
 
         write (*, '(/a)') "  --- Linear Solver ---"

@@ -1,10 +1,10 @@
 submodule(models_hcf) hcf_impedance
-    use :: constitutive_laws, only:evaluate_ice_impedance, evaluate_ice_impedance_tangent
-    implicit none
+    use :: constitutive_laws, only:ICE_IMPEDANCE
+    implicit none (type, external)
 contains
 
     module subroutine calc_impedance_exp(self, Qice, kr, dkr_dQ)
-        implicit none
+        implicit none (type, external)
         class(type_hcf_impedance_exp), intent(in) :: self
         real(real64), intent(in) :: Qice
         real(real64), intent(inout) :: kr
@@ -12,12 +12,12 @@ contains
 
         real(real64) :: dkr(1)
 
-        associate (params => self%parent%config)
+        associate (params => self%parameters)
             if (present(dkr_dQ)) then
-                call evaluate_ice_impedance_tangent(params%omega, Qice, [1.0d0], kr, dkr)
+                call ICE_IMPEDANCE%evaluate_tangent(params%omega, Qice, [1.0_real64], kr, dkr)
                 dkr_dQ = dkr(1)
             else
-                call evaluate_ice_impedance(params%omega, Qice, kr)
+                call ICE_IMPEDANCE%evaluate(params%omega, Qice, kr)
             end if
         end associate
 

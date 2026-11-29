@@ -3,36 +3,25 @@
 
 !> Building the engine from the input, and taking it down again.
 submodule(app_ftcms) ftcms_setup
-    use, intrinsic :: iso_c_binding, only: c_int, c_ptr, c_funloc, c_null_funptr, c_null_ptr
+    use, intrinsic :: iso_c_binding, only: c_int, c_ptr, c_funloc, c_null_ptr, c_bool, c_double, c_int32_t, c_loc, &
+            c_f_pointer, c_associated
     use :: stdlib_logger, only:global_logger, information_level, warning_level
     use :: module_core, only:FE_SPACES, COEFFICIENT_EVALUATIONS, COMP_TYPES, IC_TARGETS, IC_METHODS, &
                               type_config_ic, type_config_bc, type_config_time, type_config_time_ats, &
                               THERMAL_BC_TYPES, HYDRAULIC_BC_TYPES
     use :: core_physical_constants, only:gravity_acceleration, reference_water_density
     use :: module_input, only:input_translator
-    use :: core_interop_petscds, only:petscds_set_residual, petscds_set_jacobian, &
-                                      petscds_add_boundary_essential, petscds_add_boundary_natural
-
-    use :: app_ftcms_darcy, only:PLANE_DIMENSION, invert_mobility
-    use :: app_ftcms_closure, only:install_closure, clear_closure, closure_saturated_conductivity, &
-                                   configure_closure_cache
-    use :: app_ftcms_kernels
-    use :: app_ftcms_kernels_lagrange, only:f0_lagrange_conservation, f1_lagrange_conservation, &
-                                            g2_lagrange_pressure_pressure, g3_lagrange_pressure_pressure, &
-                                            g2_lagrange_pressure_temperature, g3_lagrange_pressure_temperature
-    use :: app_ftcms_nodal_flux, only:install_nodal_flux, clear_nodal_flux
-    use :: app_ftcms_kernels_advection, only:f0_temperature_advected, g1_temperature_temperature, &
-                                             g0_temperature_flux, g1_temperature_pressure
-    use :: app_ftcms_boundary_registry, only:install_boundary_conditions, clear_boundary_registry, &
-                                             add_boundary_slot, boundary_slot_context, set_boundary_time, &
-                                             boundary_condition_count, boundary_condition_id, &
-                                             bd_f0_natural, bd_g0_natural, bd_f0_flux_potential, &
-                                             bc_essential_potential, bc_essential_normal_flux, bc_essential_zero, &
-                                             bd_f0_seepage, set_slot_facets
-    implicit none
-
-    !> The project input, held here so the engine can point at it.
-    type(type_input), save, target :: project_input
+    use :: core_interop_petscds, only: type_petscdm_hooks
+    use :: app_ftcms_darcy, only:PLANE_DIMENSION
+    use :: app_ftcms_closure, only: AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, AUX_SOURCE, &
+            AUX_TEMPERATURE_OLD, AUX_TEMPERATURE_OLDER, SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL, SLOT_INFLOW, &
+            SLOT_POTENTIAL, SLOT_SEEPAGE
+    use :: core_constants_ids, only: COEFFICIENT_EVALUATIONS_NODAL, COEFFICIENT_EVALUATIONS_QUADRATURE, COMP_TYPES_XZ_2D, &
+            FE_SPACES_LAGRANGE, FE_SPACES_MIXED, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
+            HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_UNIFORM, IC_TARGETS_HYDRAULIC, IC_TARGETS_POROSITY, IC_TARGETS_THERMAL, &
+            PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_DIRICHLET, &
+            THERMAL_BC_TYPES_FLUX
+    implicit none (type, external)
 
     !> The quadrature every field and auxiliary field shares: the RT mass
     !> integral needs order two on an affine cell.
@@ -57,11 +46,13 @@ submodule(app_ftcms) ftcms_setup
     interface
         subroutine petscfptrappush_(trap, trap_ierr) bind(c, name="petscfptrappush_")
             import :: c_int
+            implicit none (type, external)
             integer(c_int), intent(in) :: trap
             integer(c_int), intent(inout) :: trap_ierr
         end subroutine petscfptrappush_
         subroutine petscfptrappop_(trap_ierr) bind(c, name="petscfptrappop_")
             import :: c_int
+            implicit none (type, external)
             integer(c_int), intent(inout) :: trap_ierr
         end subroutine petscfptrappop_
     end interface
@@ -69,18 +60,20 @@ submodule(app_ftcms) ftcms_setup
 contains
 
     module subroutine initialize_ftcms(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout), target :: self
 
         PetscErrorCode :: ierr
-        integer(int32) :: rank, mpi_ierr
+        logical :: print_progress
+        real(real64) :: progress_interval
+        character(len=:), allocatable :: progress_unit
 
-        call project_input%initialize()
-        self%input => project_input
-        call project_input%display()
+        call self%input%initialize()
+        call self%input%display()
         ! Information is global and comes from rank 0; a warning is about one rank's own cells.
-        call MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpi_ierr)
-        if (project_input%output_settings%standard_output%print_progress .and. rank == 0) then
+        call self%comm%initialize(PETSC_COMM_WORLD)
+        call self%input%get_progress(print_progress, progress_interval, progress_unit)
+        if (print_progress .and. self%comm%get_rank() == 0) then
             call global_logger%configure(level=information_level, time_stamp=.true., max_width=0)
         else
             call global_logger%configure(level=warning_level, time_stamp=.true., max_width=0)
@@ -92,10 +85,9 @@ contains
         call install_materials(self)
         call choose_scales(self)
         call build_fields(self)
-        call register_kernels(self)
+        call set_physics_layout(self)
         ierr = 0
         call store_constants(self, ierr)
-        if (ierr /= 0) error stop "PETSc rejected the run constants"
         call build_auxiliary(self)
         call add_boundaries(self)
         call read_time_controls(self)
@@ -113,36 +105,33 @@ contains
     !> Fails by `error stop` on vapour transport, which is designed later and
     !> must not be ignored silently, and on a combination without kernels.
     subroutine choose_discretization(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         integer(int32) :: id
+        logical :: is_given
 
-        associate (basic => self%input%basic)
-            self%computation_type = basic%simulation_settings%calculate_type
-            do id = 1, PHYSICS_TYPES%NUM_ID
-                self%is_active(id) = basic%analysis_controls%is_active(id)
-            end do
-            self%space = basic%discretization_settings%space
-            self%degree = basic%discretization_settings%degree
-            self%evaluation = basic%discretization_settings%coefficient_evaluation
-            if (.not. basic%discretization_settings%is_given) then
-                call global_logger%log_information("discretization_settings absent: every equation is lagrange, "// &
-                                                   "degree 1, quadrature")
+        self%computation_type = self%input%get_computation_type()
+        do id = 1, PHYSICS_TYPES_COUNT
+            self%is_active(id) = self%input%is_active(id)
+        end do
+        call self%input%get_discretization(self%space, self%degree, self%evaluation, is_given)
+        if (.not. is_given) then
+            call global_logger%log_information("discretization_settings absent: every equation is lagrange, "// &
+                                               "degree 1, quadrature")
+        end if
+        if (self%input%is_vapor_transport_enabled()) then
+            error stop "Vapour transport is not implemented in this engine; set enable_vapor_transport false"
+        end if
+        ! The segregation sink and its latent heat (ice-lens growth) have
+        ! no kernels; a material asking for them must not run without them.
+        do id = 1, self%input%get_num_materials()
+            if (self%input%is_segregating(id)) then
+                error stop "Segregation (ice-lens growth) is not implemented in this engine; set segregation false"
             end if
-            if (basic%analysis_controls%enable_vapor_transport) then
-                error stop "Vapour transport is not implemented in this engine; set enable_vapor_transport false"
-            end if
-            ! The segregation sink and its latent heat (ice-lens growth) have
-            ! no kernels; a material asking for them must not run without them.
-            do id = 1, basic%num_materials
-                if (basic%materials(id)%phase_change%equilibrium_model%segregation) then
-                    error stop "Segregation (ice-lens growth) is not implemented in this engine; set segregation false"
-                end if
-            end do
-        end associate
+        end do
 
-        do id = 1, PHYSICS_TYPES%NUM_ID
+        do id = 1, PHYSICS_TYPES_COUNT
             if (.not. self%is_active(id)) cycle
             if (.not. is_implemented(self, id)) then
                 write (*, '(a)') "Not implemented: "//PHYSICS_TYPES%to_name(id)//" in "// &
@@ -151,52 +140,52 @@ contains
                 error stop "The discretisation_settings name a combination without kernels"
             end if
         end do
-        if (.not. (self%is_active(PHYSICS_TYPES%THERMAL%ID) .or. self%is_active(PHYSICS_TYPES%HYDRAULIC%ID))) then
+        if (.not. (self%is_active(PHYSICS_TYPES_THERMAL) .or. self%is_active(PHYSICS_TYPES_HYDRAULIC))) then
             error stop "Kernels exist for the heat and water equations only"
         end if
     end subroutine choose_discretization
 
     !> Whether kernels exist for equation `id` in its chosen discretisation.
     logical function is_implemented(self, id)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: id
 
         logical :: lagrange_one, quadrature
 
-        lagrange_one = self%space(id) == FE_SPACES%LAGRANGE%ID .and. self%degree(id) == 1
-        quadrature = self%evaluation(id) == COEFFICIENT_EVALUATIONS%QUADRATURE%ID
+        lagrange_one = self%space(id) == FE_SPACES_LAGRANGE .and. self%degree(id) == 1
+        quadrature = self%evaluation(id) == COEFFICIENT_EVALUATIONS_QUADRATURE
         is_implemented = .false.
-        if (id == PHYSICS_TYPES%THERMAL%ID) then
+        if (id == PHYSICS_TYPES_THERMAL) then
             is_implemented = lagrange_one .and. quadrature
-        else if (id == PHYSICS_TYPES%HYDRAULIC%ID) then
-            is_implemented = (self%space(id) == FE_SPACES%MIXED%ID .and. self%degree(id) == 0 .and. quadrature) &
+        else if (id == PHYSICS_TYPES_HYDRAULIC) then
+            is_implemented = (self%space(id) == FE_SPACES_MIXED .and. self%degree(id) == 0 .and. quadrature) &
                              .or. (lagrange_one .and. quadrature) &
                              ! The nodal flux takes the nodal temperature with the pressure.
-                             .or. (lagrange_one .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS%NODAL%ID &
-                                   .and. self%is_active(PHYSICS_TYPES%THERMAL%ID))
+                             .or. (lagrange_one .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
+                                   .and. self%is_active(PHYSICS_TYPES_THERMAL))
         end if
     end function is_implemented
 
     !> One table entry per field, equations in `PHYSICS_TYPES` order.
     subroutine build_field_table(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         integer(int32) :: id
 
         self%num_fields = 0
-        do id = 1, PHYSICS_TYPES%NUM_ID
+        do id = 1, PHYSICS_TYPES_COUNT
             if (.not. self%is_active(id)) cycle
-            if (self%space(id) == FE_SPACES%MIXED%ID) call add_field(self, id, ROLE_FLUX)
+            if (self%space(id) == FE_SPACES_MIXED) call add_field(self, id, ROLE_FLUX)
             call add_field(self, id, ROLE_POTENTIAL)
         end do
-        self%nodal_flux = self%is_active(PHYSICS_TYPES%HYDRAULIC%ID) .and. &
-                          self%evaluation(PHYSICS_TYPES%HYDRAULIC%ID) == COEFFICIENT_EVALUATIONS%NODAL%ID
+        self%nodal_flux = self%is_active(PHYSICS_TYPES_HYDRAULIC) .and. &
+                          self%evaluation(PHYSICS_TYPES_HYDRAULIC) == COEFFICIENT_EVALUATIONS_NODAL
     end subroutine build_field_table
 
     subroutine add_field(self, id, role)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         integer(int32), intent(in) :: id
         integer(int32), intent(in) :: role
@@ -206,21 +195,21 @@ contains
         name = field_name(id, role)
         self%num_fields = self%num_fields + 1
         self%fields(self%num_fields) = type_field_entry(id, role, name, self%num_fields - 1)
-        if (id == PHYSICS_TYPES%THERMAL%ID .and. role == ROLE_POTENTIAL) self%temperature_field = self%num_fields - 1
-        if (id == PHYSICS_TYPES%HYDRAULIC%ID .and. role == ROLE_POTENTIAL) self%pressure_field = self%num_fields - 1
-        if (id == PHYSICS_TYPES%HYDRAULIC%ID .and. role == ROLE_FLUX) self%flux_field = self%num_fields - 1
+        if (id == PHYSICS_TYPES_THERMAL .and. role == ROLE_POTENTIAL) self%temperature_field = self%num_fields - 1
+        if (id == PHYSICS_TYPES_HYDRAULIC .and. role == ROLE_POTENTIAL) self%pressure_field = self%num_fields - 1
+        if (id == PHYSICS_TYPES_HYDRAULIC .and. role == ROLE_FLUX) self%flux_field = self%num_fields - 1
     end subroutine add_field
 
     !> The name of a field, which is also its options prefix and output name.
     pure function field_name(id, role) result(name)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: id
         integer(int32), intent(in) :: role
         character(len=32) :: name
 
-        if (id == PHYSICS_TYPES%THERMAL%ID) then
+        if (id == PHYSICS_TYPES_THERMAL) then
             name = merge("temperature ", "heat_flux   ", role == ROLE_POTENTIAL)
-        else if (id == PHYSICS_TYPES%HYDRAULIC%ID) then
+        else if (id == PHYSICS_TYPES_HYDRAULIC) then
             name = merge("pressure    ", "water_flux  ", role == ROLE_POTENTIAL)
         else
             name = PHYSICS_TYPES%to_name(id)
@@ -229,20 +218,22 @@ contains
 
     !> The solve DM: a clone of the input's mesh, which must be intrinsic 2D.
     subroutine build_dm(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscInt :: dimension, coordinate_dimension
         PetscErrorCode :: ierr
 
-        call DMGetDimension(self%input%geometry%mesh%dm, dimension, ierr)
-        if (ierr == 0) call DMGetCoordinateDim(self%input%geometry%mesh%dm, coordinate_dimension, ierr)
+        associate (mesh => self%input%get_mesh())
+        call DMGetDimension(mesh%get_dm(), dimension, ierr)
+        if (ierr == 0) call DMGetCoordinateDim(mesh%get_dm(), coordinate_dimension, ierr)
         if (ierr /= 0) error stop "PETSc could not report the mesh dimensions"
         if (dimension /= PLANE_DIMENSION .or. dimension /= coordinate_dimension) then
             error stop "Kernels exist for two-dimensional analyses only"
         end if
-        call DMClone(self%input%geometry%mesh%dm, self%dm, ierr)
+        call DMClone(mesh%get_dm(), self%dm, ierr)
         if (ierr /= 0) error stop "PETSc could not clone the mesh"
+        end associate
     end subroutine build_dm
 
     !> Build the closure from the materials of `Basic.json`.
@@ -250,7 +241,7 @@ contains
     !> One slot per material, in input order; the porosity is the porosity
     !> initial condition, which must be uniform.
     subroutine install_materials(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_config_ic) :: porosity
@@ -258,24 +249,20 @@ contains
         integer(int32) :: m, count
         PetscInt :: c_start, c_end
         PetscErrorCode :: ierr
+        integer(int32) :: ic_kind
+        real(real64) :: uniform
 
-        call input_translator%execute(self%input, IC_TARGETS%POROSITY, porosity)
-        if (.not. (porosity%ic_kind == IC_METHODS%UNIFORM)) error stop "The porosity initial condition must be uniform"
+        call input_translator%execute(self%input, IC_TARGETS_POROSITY, porosity)
+        call porosity%get_values(ic_kind=ic_kind, value=uniform)
+        if (.not. (ic_kind == IC_METHODS_UNIFORM)) error stop "The porosity initial condition must be uniform"
 
-        count = self%input%basic%num_materials
+        count = self%input%get_num_materials()
         allocate (self%material_ids(count), porosities(count))
         do m = 1, count
-            self%material_ids(m) = self%input%basic%materials(m)%id
+            self%material_ids(m) = self%input%get_material_id(m)
         end do
-        porosities = porosity%value
-        call install_closure(self%input, self%material_ids, porosities)
-
-        ! Every residual and Jacobian block asks for the closure at the same
-        ! quadrature states; the memo answers a repeated (slot, T, p_w) once.
-        ! Sized for a few states at each of a few points per local cell.
-        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
-        if (ierr /= 0) error stop "PETSc could not count the cells"
-        call configure_closure_cache(.true., 32*(c_end - c_start))
+        porosities = uniform
+        call self%physics%initialize(self%input, self%material_ids, porosities)
     end subroutine install_materials
 
     !> The units the unknowns and rows are measured in, from the problem itself.
@@ -285,54 +272,55 @@ contains
     !> head over the length when that is larger. The heat row is divided by
     !> \(R_T=1/L^2\) so its conduction term is of the order of the conductivity.
     subroutine choose_scales(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_config_ic) :: initial
         PetscReal :: low(3), high(3)
         PetscErrorCode :: ierr
         integer(int32) :: m
+        integer(int32) :: ic_kind
 
         call DMGetBoundingBox(self%dm, low, high, ierr)
         if (ierr /= 0) error stop "PETSc could not measure the mesh"
         self%length_scale = maxval(high(1:PLANE_DIMENSION) - low(1:PLANE_DIMENSION))
-        if (.not. (self%length_scale > 0.0d0)) error stop "The mesh has no extent"
+        if (.not. (self%length_scale > 0.0_real64)) error stop "The mesh has no extent"
 
-        self%flux_scale = 0.0d0
+        self%flux_scale = 0.0_real64
         do m = 1, size(self%material_ids)
             self%flux_scale = max(self%flux_scale, closure_saturated_conductivity(m))
         end do
 
         self%density = reference_water_density
-        self%gravity = 0.0d0
-        if (self%computation_type == COMP_TYPES%XZ_2D%ID) self%gravity(2) = -gravity_acceleration
+        self%gravity = 0.0_real64
+        if (self%computation_type == COMP_TYPES_XZ_2D) self%gravity(2) = -gravity_acceleration
 
-        self%initial_temperature = 0.0d0
-        self%initial_pressure = 0.0d0
-        if (self%is_active(PHYSICS_TYPES%THERMAL%ID)) then
-            call input_translator%execute(self%input, IC_TARGETS%THERMAL, initial)
-            if (.not. (initial%ic_kind == IC_METHODS%UNIFORM)) error stop "The thermal initial condition must be uniform"
-            self%initial_temperature = initial%value
+        self%initial_temperature = 0.0_real64
+        self%initial_pressure = 0.0_real64
+        if (self%is_active(PHYSICS_TYPES_THERMAL)) then
+            call input_translator%execute(self%input, IC_TARGETS_THERMAL, initial)
+            call initial%get_values(ic_kind=ic_kind, value=self%initial_temperature)
+            if (.not. (ic_kind == IC_METHODS_UNIFORM)) error stop "The thermal initial condition must be uniform"
         end if
-        if (self%is_active(PHYSICS_TYPES%HYDRAULIC%ID)) then
-            call input_translator%execute(self%input, IC_TARGETS%HYDRAULIC, initial)
-            if (.not. (initial%ic_kind == IC_METHODS%UNIFORM)) error stop "The hydraulic initial condition must be uniform"
-            self%initial_pressure = initial%value
+        if (self%is_active(PHYSICS_TYPES_HYDRAULIC)) then
+            call input_translator%execute(self%input, IC_TARGETS_HYDRAULIC, initial)
+            call initial%get_values(ic_kind=ic_kind, value=self%initial_pressure)
+            if (.not. (ic_kind == IC_METHODS_UNIFORM)) error stop "The hydraulic initial condition must be uniform"
         end if
         ! The potential of an equation that is not solved is held at the
         ! initial value Conditions.json states for it.
         self%fixed_temperature = self%initial_temperature
         self%fixed_pressure = self%initial_pressure
-        if (.not. self%is_active(PHYSICS_TYPES%THERMAL%ID)) then
-            self%fixed_temperature = stated_initial_value(self, IC_TARGETS%THERMAL%ID, "thermal")
+        if (.not. self%is_active(PHYSICS_TYPES_THERMAL)) then
+            self%fixed_temperature = stated_initial_value(self, IC_TARGETS_THERMAL, "thermal")
         end if
-        if (.not. self%is_active(PHYSICS_TYPES%HYDRAULIC%ID)) then
-            self%fixed_pressure = stated_initial_value(self, IC_TARGETS%HYDRAULIC%ID, "hydraulic")
+        if (.not. self%is_active(PHYSICS_TYPES_HYDRAULIC)) then
+            self%fixed_pressure = stated_initial_value(self, IC_TARGETS_HYDRAULIC, "hydraulic")
         end if
 
         self%pressure_scale = max(abs(self%initial_pressure), self%density*gravity_acceleration*self%length_scale)
-        self%temperature_scale = 1.0d0
-        self%thermal_scale = 1.0d0/self%length_scale**2
+        self%temperature_scale = 1.0_real64
+        self%thermal_scale = 1.0_real64/self%length_scale**2
     end subroutine choose_scales
 
     !> The uniform initial value `Conditions.json` states for an equation not solved.
@@ -340,26 +328,28 @@ contains
     !> Fails by `error stop` when there is none: the closure needs a value for
     !> every potential, and none is assumed.
     function stated_initial_value(self, target, name) result(value)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: target
         character(len=*), intent(in) :: name
         real(real64) :: value
 
-        associate (stated => self%input%conditions%initial_conditions%physics(target))
-            if (.not. allocated(stated%type)) then
-                write (*, '(a)') "The "//name//" equation is not solved, so initial_conditions."//name// &
-                    " must give the value it is held at"
-                error stop "An equation that is not solved needs a uniform initial value"
-            end if
-            if (stated%type /= IC_METHODS%UNIFORM%NAME) error stop "A held potential must be uniform"
-            value = stated%value
-        end associate
+        character(len=:), allocatable :: method
+        logical :: stated
+
+        value = 0.0_real64
+        call self%input%get_initial_condition(target, method, value, stated)
+        if (.not. stated) then
+            write (*, '(a)') "The "//name//" equation is not solved, so initial_conditions."//name// &
+                " must give the value it is held at"
+            error stop "An equation that is not solved needs a uniform initial value"
+        end if
+        if (method /= IC_METHODS%to_name(IC_METHODS_UNIFORM)) error stop "A held potential must be uniform"
     end function stated_initial_value
 
     !> Create one PetscFE per table entry and attach it to the DM.
     subroutine build_fields(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscFE :: fe, first
@@ -414,7 +404,7 @@ contains
     !> Each is set only when the run has not named it, so a command line can
     !> still change it.
     subroutine set_flux_space_options(prefix, is_simplex)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: prefix
         PetscBool, intent(in) :: is_simplex
 
@@ -456,7 +446,7 @@ contains
     !> The facet-flux reconstruction and the RT pushforward assume one affine
     !> map per cell with a diagonal Jacobian; a warped quadrilateral has none.
     subroutine verify_rectangular_cells(dm)
-        implicit none
+        implicit none (type, external)
         DM, intent(in) :: dm
 
         PetscScalar, pointer :: cell_coordinates(:)
@@ -491,9 +481,9 @@ contains
             edge_a = corners(:, 2) - corners(:, 1)
             edge_b = corners(:, 4) - corners(:, 1)
             ! A geometric tolerance: mesh files carry coordinates rounded near 1e-14.
-            tolerance = 1.0d-9*max(norm2(edge_a), norm2(edge_b))
+            tolerance = 1.0e-9_real64*max(norm2(edge_a), norm2(edge_b))
             if (maxval(abs(corners(:, 3) - (corners(:, 1) + edge_a + edge_b))) > tolerance &
-                .or. edge_a(1)*edge_b(2) - edge_a(2)*edge_b(1) <= 0.0d0 &
+                .or. edge_a(1)*edge_b(2) - edge_a(2)*edge_b(1) <= 0.0_real64 &
                 .or. .not. ((abs(edge_a(2)) <= tolerance .and. abs(edge_b(1)) <= tolerance) .or. &
                             (abs(edge_a(1)) <= tolerance .and. abs(edge_b(2)) <= tolerance))) then
                 error stop "A mixed field on quadrilaterals needs axis-aligned rectangles"
@@ -501,141 +491,35 @@ contains
         end do
     end subroutine verify_rectangular_cells
 
-    !> Register the volume kernels the field table calls for.
-    subroutine register_kernels(self)
-        implicit none
+    !> Tell the physics which components of a point are which field.
+    !>
+    !> Heat is conducted, and carried by the liquid wherever water moves unless
+    !> the input turns that advection off. A `nodal` water field assembles its
+    !> Darcy term outside the cell loop.
+    subroutine set_physics_layout(self)
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        type(c_ptr) :: ds
-        integer(c_int) :: t, q, p, cerr
-
-        ds = transfer(self%ds%v, ds)
-        t = int(self%temperature_field, c_int)
-        q = int(self%flux_field, c_int)
-        p = int(self%pressure_field, c_int)
-        cerr = 0
-
-        ! Heat is conducted, and carried by the liquid wherever water moves
-        ! unless the input turns that advection off.
-        if (t >= 0 .and. (p < 0 .or. .not. self%input%basic%analysis_controls%enable_heat_advection)) then
-            call petscds_set_residual(ds, t, c_funloc(f0_temperature), c_funloc(f1_temperature), cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, t, t, c_funloc(g0_temperature_temperature), c_null_funptr, &
-                                      c_funloc(g2_temperature_temperature), c_funloc(g3_temperature_temperature), cerr)
-            call check(cerr)
-            ! Storage and conductivity still depend on the water pressure.
-            if (p >= 0) then
-                call petscds_set_jacobian(ds, t, p, c_funloc(g0_temperature_pressure), c_null_funptr, &
-                                          c_funloc(g2_temperature_pressure), c_null_funptr, cerr)
-                call check(cerr)
-            end if
-        else if (t >= 0) then
-            call petscds_set_residual(ds, t, c_funloc(f0_temperature_advected), c_funloc(f1_temperature), cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, t, t, c_funloc(g0_temperature_temperature), &
-                                      c_funloc(g1_temperature_temperature), &
-                                      c_funloc(g2_temperature_temperature), c_funloc(g3_temperature_temperature), cerr)
-            call check(cerr)
-            if (q >= 0) then
-                call petscds_set_jacobian(ds, t, p, c_funloc(g0_temperature_pressure), c_null_funptr, &
-                                          c_funloc(g2_temperature_pressure), c_null_funptr, cerr)
-                call check(cerr)
-                call petscds_set_jacobian(ds, t, q, c_funloc(g0_temperature_flux), c_null_funptr, &
-                                          c_null_funptr, c_null_funptr, cerr)
-            else
-                call petscds_set_jacobian(ds, t, p, c_funloc(g0_temperature_pressure), &
-                                          c_funloc(g1_temperature_pressure), &
-                                          c_funloc(g2_temperature_pressure), c_null_funptr, cerr)
-            end if
-            call check(cerr)
-        end if
-
-        if (q >= 0) then
-            call petscds_set_residual(ds, q, c_funloc(f0_flux), c_funloc(f1_flux), cerr)
-            call check(cerr)
-            call petscds_set_residual(ds, p, c_funloc(f0_conservation), c_null_funptr, cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, q, q, c_funloc(g0_flux_flux), c_null_funptr, c_null_funptr, &
-                                      c_null_funptr, cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, q, p, c_funloc(g0_flux_pressure), c_null_funptr, &
-                                      c_funloc(g2_flux_pressure), c_null_funptr, cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, p, q, c_null_funptr, c_funloc(g1_pressure_flux), c_null_funptr, &
-                                      c_null_funptr, cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, p, p, c_funloc(g0_pressure_pressure), c_null_funptr, c_null_funptr, &
-                                      c_null_funptr, cerr)
-            call check(cerr)
-            if (t >= 0) then
-                call petscds_set_jacobian(ds, q, t, c_funloc(g0_flux_temperature), c_null_funptr, &
-                                          c_funloc(g2_flux_temperature), c_null_funptr, cerr)
-                call check(cerr)
-                call petscds_set_jacobian(ds, p, t, c_funloc(g0_pressure_temperature), c_null_funptr, &
-                                          c_null_funptr, c_null_funptr, cerr)
-                call check(cerr)
-            end if
-        else if (p >= 0 .and. self%nodal_flux) then
-            ! The Darcy term is assembled by the nodal flux, outside PETSc's element loop.
-            call petscds_set_residual(ds, p, c_funloc(f0_lagrange_conservation), c_null_funptr, cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, p, p, c_funloc(g0_pressure_pressure), c_null_funptr, c_null_funptr, &
-                                      c_null_funptr, cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, p, t, c_funloc(g0_pressure_temperature), c_null_funptr, &
-                                      c_null_funptr, c_null_funptr, cerr)
-            call check(cerr)
-        else if (p >= 0) then
-            call petscds_set_residual(ds, p, c_funloc(f0_lagrange_conservation), &
-                                      c_funloc(f1_lagrange_conservation), cerr)
-            call check(cerr)
-            call petscds_set_jacobian(ds, p, p, c_funloc(g0_pressure_pressure), c_null_funptr, &
-                                      c_funloc(g2_lagrange_pressure_pressure), &
-                                      c_funloc(g3_lagrange_pressure_pressure), cerr)
-            call check(cerr)
-            if (t >= 0) then
-                call petscds_set_jacobian(ds, p, t, c_funloc(g0_pressure_temperature), c_null_funptr, &
-                                          c_funloc(g2_lagrange_pressure_temperature), &
-                                          c_funloc(g3_lagrange_pressure_temperature), cerr)
-                call check(cerr)
-            end if
-        end if
-    contains
-        subroutine check(code)
-            integer(c_int), intent(in) :: code
-            if (code /= 0) error stop "PETSc rejected a pointwise kernel"
-        end subroutine check
-    end subroutine register_kernels
+        call self%physics%set_layout(int(self%temperature_field, int32), int(self%flux_field, int32), &
+                                     int(self%pressure_field, int32), self%input%is_heat_advection_enabled(), &
+                                     self%nodal_flux)
+    end subroutine set_physics_layout
 
     module subroutine store_constants(self, ierr)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscErrorCode, intent(inout) :: ierr
 
-        self%constants(CONST_DT) = self%dt
-        self%constants(CONST_FLUX_SCALE) = self%flux_scale
-        self%constants(CONST_PRESSURE_SCALE) = self%pressure_scale
-        self%constants(CONST_LENGTH_SCALE) = self%length_scale
-        self%constants(CONST_DENSITY) = self%density
-        self%constants(CONST_GRAVITY_X) = self%gravity(1)
-        self%constants(CONST_GRAVITY_Z) = self%gravity(2)
-        self%constants(CONST_TEMPERATURE_SCALE) = self%temperature_scale
-        self%constants(CONST_THERMAL_SCALE) = self%thermal_scale
-        self%constants(CONST_PRESSURE_FIELD) = real(self%pressure_field, real64)
-        self%constants(CONST_TEMPERATURE_FIELD) = real(self%temperature_field, real64)
-        self%constants(CONST_FLUX_FIELD) = real(self%flux_field, real64)
-        self%constants(CONST_FIXED_TEMPERATURE) = self%fixed_temperature
-        self%constants(CONST_FIXED_PRESSURE) = self%fixed_pressure
-        self%constants(CONST_BDF_CURRENT) = self%bdf_weights(1)
-        self%constants(CONST_BDF_ACCEPTED) = self%bdf_weights(2)
-        self%constants(CONST_BDF_OLDER) = self%bdf_weights(3)
-
-        call PetscDSSetConstants(self%ds, NUM_CONSTANTS, self%constants, ierr)
+        call self%physics%set_scales(self%flux_scale, self%pressure_scale, self%length_scale, self%temperature_scale, &
+                                     self%thermal_scale, self%density, self%gravity, self%fixed_temperature, &
+                                     self%fixed_pressure)
+        call self%physics%set_step(self%dt, self%bdf_weights)
+        ierr = 0
     end subroutine store_constants
 
     !> The cell-wise coefficients and the accepted state, as auxiliary fields.
     subroutine build_auxiliary(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscFE :: first
@@ -648,10 +532,10 @@ contains
         first%v = discretisation%v
 
         temperature_order = 0
-        if (self%temperature_field >= 0) temperature_order = self%degree(PHYSICS_TYPES%THERMAL%ID)
+        if (self%temperature_field >= 0) temperature_order = self%degree(PHYSICS_TYPES_THERMAL)
         pressure_order = 0
         if (self%pressure_field >= 0 .and. self%flux_field < 0) then
-            pressure_order = self%degree(PHYSICS_TYPES%HYDRAULIC%ID)
+            pressure_order = self%degree(PHYSICS_TYPES_HYDRAULIC)
         end if
 
         call DMClone(self%dm, self%aux_dm, ierr)
@@ -662,13 +546,12 @@ contains
         call add_aux_field(self%aux_dm, AUX_SOURCE, "source", 1, 0, first)
         call add_aux_field(self%aux_dm, AUX_TEMPERATURE_OLD, "temperature_old", 1, temperature_order, first)
         call add_aux_field(self%aux_dm, AUX_PRESSURE_OLD, "pressure_old", 1, pressure_order, first)
-        call add_aux_field(self%aux_dm, AUX_BOUNDARY_SLOT, "boundary_slot", 1, 0, first)
         call add_aux_field(self%aux_dm, AUX_TEMPERATURE_OLDER, "temperature_older", 1, temperature_order, first)
         call add_aux_field(self%aux_dm, AUX_PRESSURE_OLDER, "pressure_older", 1, pressure_order, first)
 
         call DMCreateDS(self%aux_dm, ierr)
         if (ierr == 0) call DMCreateLocalVector(self%aux_dm, self%auxiliary, ierr)
-        if (ierr == 0) call VecSet(self%auxiliary, 0.0d0, ierr)
+        if (ierr == 0) call VecSet(self%auxiliary, 0.0_real64, ierr)
         if (ierr == 0) call DMSetAuxiliaryVec(self%dm, PETSC_NULL_DMLABEL, 0, 0, &
                                               self%auxiliary, ierr)
         if (ierr /= 0) error stop "PETSc could not build the auxiliary vector"
@@ -690,7 +573,7 @@ contains
     end subroutine build_auxiliary
 
     subroutine add_aux_field(dm, field, name, num_components, order, first)
-        implicit none
+        implicit none (type, external)
         DM, intent(inout) :: dm
         integer(int32), intent(in) :: field
         character(len=*), intent(in) :: name
@@ -717,7 +600,7 @@ contains
 
     !> Write each cell's closure slot and saturated inverse mobility.
     subroutine store_materials(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscSection :: section
@@ -739,9 +622,9 @@ contains
             if (slot == 0 .and. size(self%material_ids) == 1) slot = 1
             if (slot == 0) error stop "A mesh cell carries a region no material of Basic.json defines"
 
-            conductivity = 0.0d0
+            conductivity = 0.0_real64
             do k = 1, PLANE_DIMENSION
-                conductivity(k, k) = closure_saturated_conductivity(slot)
+                conductivity(k, k) = self%physics%get_saturated_conductivity(slot)
             end do
             ! A run without gravity still needs the mobility's units.
             call invert_mobility(conductivity, self%density, gravity_acceleration, inverse_mobility, ok)
@@ -752,14 +635,14 @@ contains
             call PetscSectionGetFieldOffset(section, cell, AUX_MATERIAL - 1, offset, ierr)
             raw(offset + 1) = real(slot, real64)
             call PetscSectionGetFieldOffset(section, cell, AUX_SOURCE - 1, offset, ierr)
-            raw(offset + 1) = 0.0d0
+            raw(offset + 1) = 0.0_real64
         end do
         call VecRestoreArray(self%auxiliary, raw, ierr)
     end subroutine store_materials
 
     !> Set every degree of freedom of auxiliary field `field` to `value`.
     subroutine fill_aux_field(dm, vec, field, value)
-        implicit none
+        implicit none (type, external)
         DM, intent(in) :: dm
         Vec, intent(inout) :: vec
         integer(int32), intent(in) :: field
@@ -789,49 +672,52 @@ contains
     !> implementation in that space: a state-dependent flux on a mixed field,
     !> and seepage.
     subroutine add_boundaries(self)
-        implicit none
-        class(type_ftcms), intent(inout) :: self
+        implicit none (type, external)
+        class(type_ftcms), intent(inout), target :: self
 
         type(type_config_bc), allocatable :: configs(:)
         integer(int32) :: id, condition, slot, boundary_id
         logical :: mixed
+        integer(int32) :: bc_kind
 
-        call clear_boundary_registry()
-        do id = 1, PHYSICS_TYPES%NUM_ID
+        do id = 1, PHYSICS_TYPES_COUNT
             if (.not. self%is_active(id)) cycle
-            call input_translator%execute(self%input, PHYSICS_TYPES%to_object(id), configs)
+            call input_translator%execute(self%input, id, configs)
             if (.not. allocated(configs)) allocate (configs(0))
-            call install_boundary_conditions(id, configs)
+            call self%physics%install_boundary_conditions(id, configs)
             call copy_boundary_label(self, id, configs)
-            mixed = self%space(id) == FE_SPACES%MIXED%ID
+            mixed = self%space(id) == FE_SPACES_MIXED
             if (mixed) call close_unlisted_boundary(self, configs)
 
             do condition = 1, size(configs)
-                boundary_id = configs(condition)%boundary_id
+                call configs(condition)%get_values(boundary_id=boundary_id, bc_kind=bc_kind)
                 call report_boundary(self, id, boundary_id)
-                select case (role_of(configs(condition)%bc_kind%ID))
+                select case (role_of(bc_kind))
                 case (CONDITION_POTENTIAL)
                     if (mixed) then
-                        slot = add_slot(self, id, condition, ROLE_POTENTIAL)
-                        call add_natural(self, id, boundary_id, field_of(self, id, ROLE_FLUX), slot, .false.)
+                        ! The natural condition of the flux row, integrated by the face assembly.
+                        slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_POTENTIAL, boundary_id)
                     else
-                        slot = add_slot(self, id, condition, ROLE_POTENTIAL)
-                        call add_essential_potential(self, id, boundary_id, field_of(self, id, ROLE_POTENTIAL), slot)
+                        slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_ESSENTIAL_POTENTIAL, boundary_id)
+                        call add_essential(self, slot)
                     end if
                 case (CONDITION_FLUX)
-                    slot = add_slot(self, id, condition, merge(ROLE_FLUX, ROLE_POTENTIAL, mixed))
                     if (mixed) then
-                        if (.not. is_constant_flux(configs(condition)%bc_kind%ID)) call refuse(id, boundary_id)
-                        call add_essential_flux(self, id, boundary_id, field_of(self, id, ROLE_FLUX), slot)
+                        if (.not. is_constant_flux(bc_kind)) call refuse(id, boundary_id)
+                        slot = add_slot(self, id, condition, ROLE_FLUX, SLOT_ESSENTIAL_FLUX, boundary_id)
+                        call record_facet_normals(self, boundary_id, slot)
+                        call add_essential(self, slot)
                     else
-                        call add_natural(self, id, boundary_id, field_of(self, id, ROLE_POTENTIAL), slot, .true.)
+                        slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_INFLOW, boundary_id)
                     end if
                 case (CONDITION_SWITCHING)
                     ! A seepage face of a Lagrange pressure: its flux enters naturally
                     ! and the variable bounds of the solve switch it to a pressure.
-                    if (mixed .or. id /= PHYSICS_TYPES%HYDRAULIC%ID) call refuse(id, boundary_id)
-                    slot = add_slot(self, id, condition, ROLE_POTENTIAL)
-                    call add_seepage(self, id, boundary_id, field_of(self, id, ROLE_POTENTIAL), slot)
+                    if (mixed .or. id /= PHYSICS_TYPES_HYDRAULIC) call refuse(id, boundary_id)
+                    slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_SEEPAGE, boundary_id)
+                    self%num_seepage = self%num_seepage + 1
+                    self%seepage_slots(self%num_seepage) = slot
+                    self%seepage_ids(self%num_seepage) = boundary_id
                 case default
                     call refuse(id, boundary_id)
                 end select
@@ -840,6 +726,7 @@ contains
         end do
     contains
         subroutine refuse(physics_id, boundary)
+            implicit none (type, external)
             integer(int32), intent(in) :: physics_id, boundary
             write (*, '(a,i0)') "Not implemented: this "//PHYSICS_TYPES%to_name(physics_id)// &
                 " condition in its space, on boundary ", boundary
@@ -852,7 +739,7 @@ contains
     !> A condition on an id the mesh does not carry would otherwise do nothing
     !> without saying so.
     subroutine report_boundary(self, id, boundary_id)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: id, boundary_id
 
@@ -861,7 +748,9 @@ contains
 
         call DMGetStratumSize(self%dm, "Face Sets", boundary_id, local, ierr)
         if (ierr /= 0) error stop "PETSc could not count a boundary"
-        call MPI_Allreduce(local, total, 1, MPIU_INTEGER, MPI_SUM, PETSC_COMM_WORLD, ierr)
+        total = local
+        call self%comm%compute_global_sum(total, ierr)
+        if (ierr /= 0) error stop "MPI could not count a boundary"
         call global_logger%log_information(trim(PHYSICS_TYPES%to_name(id))//" condition on boundary "//to_text(boundary_id)// &
                                            ": "//to_text(total)//" facets")
         if (total == 0) error stop "A condition of Conditions.json names a boundary the mesh does not carry"
@@ -869,12 +758,12 @@ contains
 
     !> Whether a condition prescribes the potential, an inflow, or switches between them.
     pure integer(int32) function role_of(kind)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: kind
 
-        if (kind == THERMAL_BC_TYPES%DIRICHLET%ID .or. kind == HYDRAULIC_BC_TYPES%DIRICHLET%ID) then
+        if (kind == THERMAL_BC_TYPES_DIRICHLET .or. kind == HYDRAULIC_BC_TYPES_DIRICHLET) then
             role_of = CONDITION_POTENTIAL
-        else if (kind == HYDRAULIC_BC_TYPES%SEEPAGE%ID) then
+        else if (kind == HYDRAULIC_BC_TYPES_SEEPAGE) then
             role_of = CONDITION_SWITCHING
         else
             role_of = CONDITION_FLUX
@@ -883,15 +772,15 @@ contains
 
     !> Whether an inflow condition does not depend on the state.
     pure logical function is_constant_flux(kind)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: kind
 
-        is_constant_flux = (kind == THERMAL_BC_TYPES%FLUX%ID .or. kind == HYDRAULIC_BC_TYPES%FLUX%ID)
+        is_constant_flux = (kind == THERMAL_BC_TYPES_FLUX .or. kind == HYDRAULIC_BC_TYPES_FLUX)
     end function is_constant_flux
 
     !> The zero-based number of the table field of equation `id` and `role`.
     function field_of(self, id, role) result(number)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: id, role
         integer(int32) :: number
@@ -908,61 +797,50 @@ contains
     end function field_of
 
     !> Register a condition's slot with the scales of the field it reads and the row it enters.
-    function add_slot(self, id, condition, role) result(slot)
-        implicit none
-        class(type_ftcms), intent(in) :: self
+    function add_slot(self, id, condition, role, kind, boundary_id) result(slot)
+        implicit none (type, external)
+        class(type_ftcms), intent(inout), target :: self
         integer(int32), intent(in) :: id, condition, role
+        !> `SLOT_*`: what the condition does to the weak form.
+        integer(int32), intent(in) :: kind
+        !> The "Face Sets" value of the condition.
+        integer(int32), intent(in) :: boundary_id
         integer(int32) :: slot
 
         real(real64) :: unknown_scale, row_scale
 
-        if (id == PHYSICS_TYPES%THERMAL%ID) then
+        if (id == PHYSICS_TYPES_THERMAL) then
             unknown_scale = self%temperature_scale
-            row_scale = 1.0d0/self%thermal_scale
+            row_scale = 1.0_real64/self%thermal_scale
         else if (role == ROLE_FLUX) then
             unknown_scale = self%flux_scale
-            row_scale = 1.0d0
+            row_scale = 1.0_real64
         else
             unknown_scale = self%pressure_scale
             row_scale = self%length_scale/self%flux_scale
         end if
-        slot = add_boundary_slot(id, condition, field_of(self, id, role), unknown_scale, row_scale)
+        slot = self%physics%add_boundary_slot(kind, id, condition, field_of(self, id, role), unknown_scale, row_scale, &
+                                              boundary_label(id), boundary_id)
     end function add_slot
 
-    subroutine add_essential_potential(self, id, boundary_id, field, slot)
-        implicit none
-        class(type_ftcms), intent(inout) :: self
-        integer(int32), intent(in) :: id, boundary_id, field, slot
+    !> Hand an essential slot to PETSc, which constrains its degrees of freedom.
+    subroutine add_essential(self, slot)
+        implicit none (type, external)
+        class(type_ftcms), intent(inout), target :: self
+        integer(int32), intent(in) :: slot
 
-        integer(c_int) :: index, cerr
+        integer(c_int) :: cerr
 
-        call petscds_add_boundary_essential(transfer(self%dm%v, c_null_ptr), boundary_name(slot), boundary_label(id), &
-                                            int(boundary_id, c_int), int(field, c_int), &
-                                            c_funloc(bc_essential_potential), boundary_slot_context(slot), &
-                                            index, cerr)
+        cerr = 0
+        call self%physics%register_essential(transfer(self%dm%v, c_null_ptr), slot, boundary_name(slot), cerr)
         if (cerr /= 0) error stop "PETSc rejected an essential boundary condition"
-    end subroutine add_essential_potential
-
-    subroutine add_essential_flux(self, id, boundary_id, field, slot)
-        implicit none
-        class(type_ftcms), intent(inout) :: self
-        integer(int32), intent(in) :: id, boundary_id, field, slot
-
-        integer(c_int) :: index, cerr
-
-        call record_facet_normals(self, boundary_id, slot)
-        call petscds_add_boundary_essential(transfer(self%dm%v, c_null_ptr), boundary_name(slot), boundary_label(id), &
-                                            int(boundary_id, c_int), int(field, c_int), &
-                                            c_funloc(bc_essential_normal_flux), boundary_slot_context(slot), &
-                                            index, cerr)
-        if (cerr /= 0) error stop "PETSc rejected an essential flux condition"
-    end subroutine add_essential_flux
+    end subroutine add_essential
 
     !> Hand the registry the end points and outward unit normals of a boundary's local facets.
     !>
     !> The outward side is the one away from the facet's single cell.
     subroutine record_facet_normals(self, boundary_id, slot)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         integer(int32), intent(in) :: boundary_id, slot
 
@@ -1004,7 +882,7 @@ contains
                 call DMPlexRestoreSupport(self%dm, points(k), support, ierr)
                 tangent = ends(:, count) - starts(:, count)
                 outward = [tangent(2), -tangent(1)]/norm2(tangent)
-                if (dot_product(outward, starts(:, count) - centroid(1:PLANE_DIMENSION)) < 0.0d0) then
+                if (dot_product(outward, starts(:, count) - centroid(1:PLANE_DIMENSION)) < 0.0_real64) then
                     outward = -outward
                 end if
                 normals(:, count) = outward
@@ -1016,71 +894,8 @@ contains
             ends = ends(:, :count)
             normals = normals(:, :count)
         end if
-        call set_slot_facets(slot, starts, ends, normals)
+        call self%physics%set_facets(slot, starts, ends, normals)
     end subroutine record_facet_normals
-
-    !> A seepage face: its constant potential flux, and a place in the bounds.
-    subroutine add_seepage(self, id, boundary_id, field, slot)
-        implicit none
-        class(type_ftcms), intent(inout) :: self
-        integer(int32), intent(in) :: id, boundary_id, field, slot
-
-        integer(c_int) :: index, cerr
-
-        call petscds_add_boundary_natural(transfer(self%dm%v, c_null_ptr), boundary_name(slot), boundary_label(id), &
-                                          int(boundary_id, c_int), int(field, c_int), c_funloc(bd_f0_seepage), &
-                                          c_null_funptr, index, cerr)
-        if (cerr /= 0) error stop "PETSc rejected a seepage face"
-        call attach_boundary_auxiliary(self, id, boundary_id, slot)
-        self%num_seepage = self%num_seepage + 1
-        self%seepage_slots(self%num_seepage) = slot
-        self%seepage_ids(self%num_seepage) = boundary_id
-    end subroutine add_seepage
-
-    !> A natural condition and the auxiliary vector that tells its kernels the slot.
-    subroutine add_natural(self, id, boundary_id, field, slot, potential_row)
-        implicit none
-        class(type_ftcms), intent(inout) :: self
-        integer(int32), intent(in) :: id, boundary_id, field, slot
-        !> Whether it enters a potential row (an inflow) or a flux row (a potential).
-        logical, intent(in) :: potential_row
-
-        integer(c_int) :: index, cerr
-
-        if (potential_row) then
-            call petscds_add_boundary_natural(transfer(self%dm%v, c_null_ptr), boundary_name(slot), boundary_label(id), &
-                                              int(boundary_id, c_int), int(field, c_int), &
-                                              c_funloc(bd_f0_natural), c_funloc(bd_g0_natural), index, cerr)
-        else
-            call petscds_add_boundary_natural(transfer(self%dm%v, c_null_ptr), boundary_name(slot), boundary_label(id), &
-                                              int(boundary_id, c_int), int(field, c_int), &
-                                              c_funloc(bd_f0_flux_potential), c_null_funptr, index, cerr)
-        end if
-        if (cerr /= 0) error stop "PETSc rejected a natural boundary condition"
-        call attach_boundary_auxiliary(self, id, boundary_id, slot)
-    end subroutine add_natural
-
-    !> Clone the auxiliary vector for one boundary value and mark its slot.
-    subroutine attach_boundary_auxiliary(self, id, boundary_id, slot)
-        implicit none
-        class(type_ftcms), intent(inout) :: self
-        integer(int32), intent(in) :: id, boundary_id, slot
-
-        DMLabel :: label
-        PetscErrorCode :: ierr
-
-        self%num_boundary_auxiliary = self%num_boundary_auxiliary + 1
-        associate (vec => self%boundary_auxiliary(self%num_boundary_auxiliary))
-            call DMCreateLocalVector(self%aux_dm, vec, ierr)
-            if (ierr == 0) call VecCopy(self%auxiliary, vec, ierr)
-            if (ierr /= 0) error stop "PETSc could not build a boundary auxiliary vector"
-            call fill_aux_field(self%aux_dm, vec, AUX_BOUNDARY_SLOT, real(slot, real64))
-            call DMGetLabel(self%dm, boundary_label(id), label, ierr)
-            if (ierr == 0) call DMSetAuxiliaryVec(self%dm, label, boundary_id, &
-                                                  0, vec, ierr)
-            if (ierr /= 0) error stop "PETSc could not attach a boundary auxiliary vector"
-        end associate
-    end subroutine attach_boundary_auxiliary
 
     !> Close to flow every boundary facet no condition of a mixed equation names.
     !>
@@ -1088,7 +903,7 @@ contains
     !> flux, so the boundary a project leaves unstated would otherwise drain.
     !> This keeps an unstated boundary closed, as it is for a `lagrange` field.
     subroutine close_unlisted_boundary(self, configs)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         type(type_config_bc), intent(in) :: configs(:)
 
@@ -1098,15 +913,17 @@ contains
         PetscInt :: k
         PetscErrorCode :: ierr
         integer(int32) :: condition
-        integer(c_int) :: index, cerr
+        integer(c_int) :: cerr
+        integer(int32) :: boundary_id
 
         call DMCreateLabel(self%dm, CLOSED_LABEL, ierr)
         if (ierr == 0) call DMGetLabel(self%dm, CLOSED_LABEL, closed, ierr)
         if (ierr == 0) call DMPlexMarkBoundaryFaces(self%dm, 1, closed, ierr)
         if (ierr /= 0) error stop "PETSc could not mark the boundary"
         do condition = 1, size(configs)
-            if (stratum_is_empty(self%dm, configs(condition)%boundary_id)) cycle
-            call DMGetStratumIS(self%dm, "Face Sets", configs(condition)%boundary_id, listed, ierr)
+            call configs(condition)%get_values(boundary_id=boundary_id)
+            if (stratum_is_empty(self%dm, boundary_id)) cycle
+            call DMGetStratumIS(self%dm, "Face Sets", boundary_id, listed, ierr)
             if (ierr /= 0) error stop "PETSc could not read a boundary"
             call ISGetIndices(listed, points, ierr)
             do k = 1, size(points)
@@ -1115,9 +932,9 @@ contains
             call ISRestoreIndices(listed, points, ierr)
             call ISDestroy(listed, ierr)
         end do
-        call petscds_add_boundary_essential(transfer(self%dm%v, c_null_ptr), "closed", CLOSED_LABEL, 1_c_int, &
-                                            int(self%flux_field, c_int), c_funloc(bc_essential_zero), c_null_ptr, &
-                                            index, cerr)
+        cerr = 0
+        call self%physics%register_closed_boundary(transfer(self%dm%v, c_null_ptr), CLOSED_LABEL, 1_int32, &
+                                                   int(self%flux_field, int32), cerr)
         if (cerr /= 0) error stop "PETSc rejected the closed boundary"
     end subroutine close_unlisted_boundary
 
@@ -1127,7 +944,7 @@ contains
     !> equations with conditions on the same boundary id need two labels for
     !> their kernels to find their own slots.
     pure function boundary_label(id) result(name)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: id
         character(len=:), allocatable :: name
 
@@ -1136,7 +953,7 @@ contains
 
     !> Copy the "Face Sets" points of every listed boundary id into the equation's label.
     subroutine copy_boundary_label(self, id, configs)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         integer(int32), intent(in) :: id
         type(type_config_bc), intent(in) :: configs(:)
@@ -1150,8 +967,8 @@ contains
         call DMCreateLabel(self%dm, boundary_label(id), ierr)
         if (ierr /= 0) error stop "PETSc could not create a boundary label"
         do condition = 1, size(configs)
-            value = configs(condition)%boundary_id
-            if (stratum_is_empty(self%dm, configs(condition)%boundary_id)) cycle
+            call configs(condition)%get_values(boundary_id=value)
+            if (stratum_is_empty(self%dm, value)) cycle
             call DMGetStratumIS(self%dm, "Face Sets", value, points, ierr)
             if (ierr /= 0) error stop "PETSc could not read a boundary"
             call ISGetIndices(points, indices, ierr)
@@ -1164,7 +981,7 @@ contains
     end subroutine copy_boundary_label
 
     pure function boundary_name(slot) result(name)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: slot
         character(len=24) :: name
 
@@ -1173,7 +990,7 @@ contains
 
     !> The uniform initial state, published as the accepted one.
     subroutine set_initial_state(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscSection :: section
@@ -1236,7 +1053,7 @@ contains
     !> Flux dofs carry a zero mask: the error control measures the potentials,
     !> as `Conditions.json` states its tolerances for temperature and pressure.
     subroutine build_error_weights(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscSection :: section
@@ -1249,8 +1066,8 @@ contains
         if (ierr == 0) call VecDuplicate(self%solution, self%error_mask, ierr)
         if (ierr == 0) call DMGetLocalVector(self%dm, tolerance_local, ierr)
         if (ierr == 0) call DMGetLocalVector(self%dm, mask_local, ierr)
-        if (ierr == 0) call VecSet(tolerance_local, 1.0d0, ierr)
-        if (ierr == 0) call VecSet(mask_local, 0.0d0, ierr)
+        if (ierr == 0) call VecSet(tolerance_local, 1.0_real64, ierr)
+        if (ierr == 0) call VecSet(mask_local, 0.0_real64, ierr)
         if (ierr == 0) call DMGetLocalSection(self%dm, section, ierr)
         if (ierr == 0) call PetscSectionGetChart(section, p_start, p_end, ierr)
         if (ierr == 0) call VecGetArray(tolerance_local, tolerance_raw, ierr)
@@ -1263,7 +1080,7 @@ contains
                     call PetscSectionGetFieldOffset(section, point, self%temperature_field, offset, ierr)
                     tolerance_raw(offset + 1:offset + num_dofs) = self%error_control%temperature_tolerance &
                                                                   /self%temperature_scale
-                    mask_raw(offset + 1:offset + num_dofs) = 1.0d0
+                    mask_raw(offset + 1:offset + num_dofs) = 1.0_real64
                 end if
             end if
             if (self%pressure_field >= 0) then
@@ -1272,7 +1089,7 @@ contains
                     call PetscSectionGetFieldOffset(section, point, self%pressure_field, offset, ierr)
                     tolerance_raw(offset + 1:offset + num_dofs) = self%error_control%pressure_tolerance &
                                                                   /self%pressure_scale
-                    mask_raw(offset + 1:offset + num_dofs) = 1.0d0
+                    mask_raw(offset + 1:offset + num_dofs) = 1.0_real64
                 end if
             end if
         end do
@@ -1296,18 +1113,19 @@ contains
     !> across a freezing front the latent rows dwarf their neighbours, and a
     !> residual-norm search shrinks steps that reduce the error.
     subroutine build_solver(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscErrorCode :: ierr
         character(len=16) :: count
+        type(type_petscdm_hooks) :: hooks
+        character(len=:), allocatable :: petsc_options
+        integer(int32) :: max_iterations
 
-        associate (solver => self%input%basic%solver_settings)
-            call insert_prefixed_options(trim(solver%linear_solver%petsc_options))
-            write (count, '(i0)') solver%nonlinear_solver%max_iterations
-            if (solver%nonlinear_solver%max_iterations > 0) call set_default_option("-"//SOLVER_PREFIX//"snes_max_it", &
-                                                                                    trim(count))
-        end associate
+        call self%input%get_solver_options(petsc_options, max_iterations)
+        call insert_prefixed_options(petsc_options)
+        write (count, '(i0)') max_iterations
+        if (max_iterations > 0) call set_default_option("-"//SOLVER_PREFIX//"snes_max_it", trim(count))
         if (self%num_seepage > 0) then
             ! Seepage faces are bounds on the pressure: a variational inequality.
             call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonrsls")
@@ -1323,7 +1141,8 @@ contains
         call SNESCreate(PETSC_COMM_WORLD, self%snes, ierr)
         if (ierr == 0) call SNESSetOptionsPrefix(self%snes, SOLVER_PREFIX, ierr)
         if (ierr == 0) call SNESSetDM(self%snes, self%dm, ierr)
-        if (ierr == 0) call DMPlexSetSNESLocalFEM(self%dm, PETSC_FALSE, PETSC_NULL_INTEGER, ierr)
+        call hooks%initialize(transfer(self%dm%v, c_null_ptr))
+        if (ierr == 0) call hooks%set_snes_local_fem(.false., ierr)
         if (ierr == 0) call SNESSetFromOptions(self%snes, ierr)
         if (ierr /= 0) error stop "PETSc could not set up the nonlinear solver"
         if (self%num_seepage > 0) then
@@ -1342,7 +1161,7 @@ contains
 
     !> Insert `-key value` pairs under the solver prefix, where not already set.
     subroutine insert_prefixed_options(options)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: options
 
         integer(int32) :: start, finish, next
@@ -1370,7 +1189,7 @@ contains
 
     !> The next blank-separated token of `text` from `start`: text(start:finish).
     pure subroutine next_token(text, start, finish)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: text
         integer(int32), intent(inout) :: start
         integer(int32), intent(inout) :: finish
@@ -1387,7 +1206,7 @@ contains
     end subroutine next_token
 
     logical function option_is_set(key)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: key
 
         PetscBool :: found
@@ -1399,7 +1218,7 @@ contains
 
     !> Set one option unless the run already carries it.
     subroutine set_default_option(key, value)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: key
         !> The value; empty for a flag, which PETSc then reads as given without one.
         character(len=*), intent(in) :: value
@@ -1418,51 +1237,46 @@ contains
 
     !> The time window and the step controller of `Conditions.json`.
     subroutine read_time_controls(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_config_time) :: time
         type(type_config_time_ats) :: adaptive
+        integer(int32) :: order
+        logical :: adaptive_active, use_error_control
 
         call input_translator%execute(self%input, time)
         call input_translator%execute(self%input, adaptive)
-        self%start_time = time%start_time
-        self%end_time = time%end_time
-        self%target_order = min(max(time%target_bdf_order, 1), 2)
+        call time%get_values(start_time=self%start_time, end_time=self%end_time, target_bdf_order=order)
+        self%target_order = min(max(order, 1), 2)
+        call adaptive%get_values(active=adaptive_active, use_error_control=use_error_control)
 
         associate (error => self%error_control)
-            error%active = adaptive%active .and. adaptive%use_error_control
-            error%relative_tolerance = adaptive%error_rtol
-            error%temperature_tolerance = adaptive%error_atol_temperature
-            error%pressure_tolerance = adaptive%error_atol_pressure
-            error%proportional_gain = adaptive%pi_k_p
-            error%integral_gain = adaptive%pi_k_i
-            error%safety = adaptive%safety_factor
-            error%max_growth = adaptive%max_growth_rate
+            error%active = adaptive_active .and. use_error_control
+            call adaptive%get_values(error_rtol=error%relative_tolerance, error_atol_temperature=error%temperature_tolerance, &
+                                     error_atol_pressure=error%pressure_tolerance, pi_k_p=error%proportional_gain, &
+                                     pi_k_i=error%integral_gain, safety_factor=error%safety, &
+                                     max_growth_rate=error%max_growth)
         end associate
 
         associate (control => self%step_control)
-            control%initial = time%initial_step
-            if (adaptive%active) then
-                control%minimum = adaptive%dt_min
-                control%maximum = adaptive%dt_max
-                control%iterations_low = adaptive%iter_min
-                control%iterations_high = adaptive%iter_max
-                control%grow = adaptive%scale_up
-                control%shrink = adaptive%scale_down
-                control%retry = adaptive%scale_retry
+            call time%get_values(initial_step=control%initial)
+            if (adaptive_active) then
+                call adaptive%get_values(dt_min=control%minimum, dt_max=control%maximum, iter_min=control%iterations_low, &
+                                         iter_max=control%iterations_high, scale_up=control%grow, &
+                                         scale_down=control%shrink, scale_retry=control%retry)
             else
-                control%minimum = time%initial_step
-                control%maximum = time%initial_step
-                control%grow = 1.0d0
-                control%shrink = 1.0d0
+                control%minimum = control%initial
+                control%maximum = control%initial
+                control%grow = 1.0_real64
+                control%shrink = 1.0_real64
             end if
-            if (.not. (control%initial > 0.0d0) .or. .not. (control%minimum > 0.0d0) &
+            if (.not. (control%initial > 0.0_real64) .or. .not. (control%minimum > 0.0_real64) &
                 .or. control%maximum < control%minimum) then
                 error stop "The time steps of Conditions.json need positive, ordered bounds"
             end if
-            if (control%grow < 1.0d0 .or. control%shrink > 1.0d0 .or. .not. (control%shrink > 0.0d0) &
-                .or. .not. (control%retry > 0.0d0 .and. control%retry < 1.0d0)) then
+            if (control%grow < 1.0_real64 .or. control%shrink > 1.0_real64 .or. .not. (control%shrink > 0.0_real64) &
+                .or. .not. (control%retry > 0.0_real64 .and. control%retry < 1.0_real64)) then
                 error stop "The step factors of Conditions.json need growth at least one and reductions below it"
             end if
             if (control%iterations_low > control%iterations_high) then
@@ -1474,7 +1288,7 @@ contains
     end subroutine read_time_controls
 
     pure function to_text(value) result(text)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: value
         character(len=:), allocatable :: text
 
@@ -1485,7 +1299,7 @@ contains
     end function to_text
 
     module subroutine destroy_ftcms(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscErrorCode :: ierr
@@ -1516,7 +1330,7 @@ contains
         call DMDestroy(self%dm, ierr)
         call clear_boundary_registry()
         call clear_closure()
-        call self%input%geometry%mesh%destroy()
+        call self%input%destroy_mesh()
         self%ready = .false.
     end subroutine destroy_ftcms
 

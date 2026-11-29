@@ -1,110 +1,255 @@
-!> Provides the MPI API used by FTCMS or a single-process implementation.
+!> The one place FTCMS talks to MPI.
+!>
+!> `type_communicator` holds a communicator and offers the collective operations
+!> FTCMS uses. With `_MPI` it calls the `mpi_f08` binding, whose explicit
+!> interfaces cover the buffer arguments; without it every operation is the
+!> single-process result. A handle from the `mpi` binding, such as
+!> `PETSC_COMM_WORLD`, is adopted with `initialize`.
 module core_parallel_mpi
-    use, intrinsic :: iso_fortran_env, only: error_unit, int32
+    use, intrinsic :: iso_fortran_env, only: error_unit, int32, real64
 #ifdef _MPI
-    use :: mpi_f08
+    use :: mpi_f08, only: MPI_Abort, MPI_Allreduce, MPI_Barrier, MPI_Bcast, MPI_CHARACTER, MPI_Comm, MPI_Comm_rank, &
+            MPI_Comm_size, MPI_COMM_WORLD, MPI_DOUBLE_PRECISION, MPI_IN_PLACE, MPI_INTEGER, MPI_MAX, MPI_Reduce, MPI_SUM
 #endif
-
-    implicit none
-
-#ifdef _MPI
-    public
-#else
+    implicit none (type, external)
     private
 
-    integer(int32), parameter, public :: MPI_SUCCESS = 0
-    integer(int32), parameter, public :: MPI_CHARACTER = 1
-    integer(int32), parameter, public :: MPI_INTEGER = 2
-    integer(int32), parameter, public :: MPI_INTEGER4 = 3
+    public :: type_communicator
 
-    integer(int32), parameter, public :: MPI_MAX = 1
-    integer(int32), parameter, public :: MPI_SUM = 2
-
-    type, public :: MPI_Comm
-        integer(int32) :: value = 0
-    end type MPI_Comm
-
-    type(MPI_Comm), parameter, public :: MPI_COMM_WORLD = MPI_Comm(1)
-
-    public :: MPI_Abort
-    public :: MPI_Allreduce
-    public :: MPI_Bcast
-    public :: MPI_Comm_rank
-    public :: MPI_Comm_size
-
-    interface MPI_Allreduce
-        module procedure mpi_allreduce_int32
-    end interface MPI_Allreduce
-
-    interface MPI_Bcast
-        module procedure mpi_bcast_character
-        module procedure mpi_bcast_int32
-    end interface MPI_Bcast
+    !> A communicator; the default is the world communicator.
+    type :: type_communicator
+        private
+#ifdef _MPI
+        type(MPI_Comm) :: handle = MPI_COMM_WORLD
+#else
+        integer(int32) :: handle = 0
+#endif
+    contains
+        ! ---- Lifecycle ----
+        procedure, public, pass(self) :: initialize => initialize_type_communicator
+        ! ---- Algorithm / Operation ----
+        procedure, public, pass(self) :: abort => abort_communicator
+        procedure, public, pass(self) :: barrier => barrier_communicator
+        procedure, public, pass(self) :: broadcast_environment_variable => broadcast_environment_variable_communicator
+        generic, public :: broadcast => broadcast_int32, broadcast_character
+        generic, public :: compute_global_max => compute_global_max_int32
+        generic, public :: compute_global_sum => compute_global_sum_int32, compute_global_sum_real64
+        generic, public :: compute_root_sum => compute_root_sum_real64, compute_root_sum_real64_matrix
+        ! ---- Getter ----
+        procedure, public, pass(self) :: get_rank => get_rank_communicator
+        procedure, public, pass(self) :: get_size => get_size_communicator
+        procedure, private, pass(self) :: broadcast_int32
+        procedure, private, pass(self) :: broadcast_character
+        procedure, private, pass(self) :: compute_global_max_int32
+        procedure, private, pass(self) :: compute_global_sum_int32
+        procedure, private, pass(self) :: compute_global_sum_real64
+        procedure, private, pass(self) :: compute_root_sum_real64
+        procedure, private, pass(self) :: compute_root_sum_real64_matrix
+    end type type_communicator
 
 contains
 
-    subroutine MPI_Comm_rank(comm, rank, ierror)
-        type(MPI_Comm), intent(in) :: comm
-        integer(int32), intent(inout) :: rank
-        integer(int32), intent(inout) :: ierror
+    !> Adopt a handle of the `mpi` binding, for example `PETSC_COMM_WORLD`.
+    subroutine initialize_type_communicator(self, handle)
+        implicit none (type, external)
+        class(type_communicator), intent(inout) :: self
+        integer(int32), intent(in) :: handle
 
-        rank = 0
-        ierror = MPI_SUCCESS
-    end subroutine MPI_Comm_rank
+#ifdef _MPI
+        self%handle = MPI_Comm(handle)
+#else
+        self%handle = handle
+#endif
+    end subroutine initialize_type_communicator
 
-    subroutine MPI_Comm_size(comm, size, ierror)
-        type(MPI_Comm), intent(in) :: comm
-        integer(int32), intent(inout) :: size
-        integer(int32), intent(inout) :: ierror
-
-        size = 1
-        ierror = MPI_SUCCESS
-    end subroutine MPI_Comm_size
-
-    subroutine mpi_bcast_int32(buffer, count, datatype, root, comm, ierror)
-        integer(int32), intent(inout) :: buffer
-        integer(int32), intent(in) :: count
-        integer(int32), intent(in) :: datatype
-        integer(int32), intent(in) :: root
-        type(MPI_Comm), intent(in) :: comm
-        integer(int32), intent(inout) :: ierror
-
-        ierror = MPI_SUCCESS
-    end subroutine mpi_bcast_int32
-
-    subroutine mpi_bcast_character(buffer, count, datatype, root, comm, ierror)
-        character(*), intent(inout) :: buffer
-        integer(int32), intent(in) :: count
-        integer(int32), intent(in) :: datatype
-        integer(int32), intent(in) :: root
-        type(MPI_Comm), intent(in) :: comm
-        integer(int32), intent(inout) :: ierror
-
-        ierror = MPI_SUCCESS
-    end subroutine mpi_bcast_character
-
-    subroutine mpi_allreduce_int32(send_buffer, receive_buffer, count, datatype, operation, comm, ierror)
-        integer(int32), intent(in) :: send_buffer
-        integer(int32), intent(inout) :: receive_buffer
-        integer(int32), intent(in) :: count
-        integer(int32), intent(in) :: datatype
-        integer(int32), intent(in) :: operation
-        type(MPI_Comm), intent(in) :: comm
-        integer(int32), intent(inout) :: ierror
-
-        receive_buffer = send_buffer
-        ierror = MPI_SUCCESS
-    end subroutine mpi_allreduce_int32
-
-    subroutine MPI_Abort(comm, error_code, ierror)
-        type(MPI_Comm), intent(in) :: comm
+    !> Stop every rank of the communicator with `error_code`.
+    subroutine abort_communicator(self, error_code)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
         integer(int32), intent(in) :: error_code
-        integer(int32), intent(inout), optional :: ierror
 
-        if (present(ierror)) ierror = error_code
+#ifdef _MPI
+        integer(int32) :: ierr
+
+        call MPI_Abort(self%handle, error_code, ierr)
+#endif
         write (error_unit, '(A,I0)') "FTCMS aborted with error code ", error_code
         error stop
-    end subroutine MPI_Abort
+    end subroutine abort_communicator
+
+    subroutine barrier_communicator(self, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Barrier(self%handle, ierr)
 #endif
+    end subroutine barrier_communicator
+
+    !> Read an environment variable on rank 0 and give every rank its value.
+    !>
+    !> `value` is empty and `status` nonzero when rank 0 does not have it set.
+    subroutine broadcast_environment_variable_communicator(self, name, value, status)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        character(len=*), intent(in) :: name
+        character(len=:), allocatable, intent(inout) :: value
+        integer(int32), intent(inout) :: status
+
+        character(len=2048) :: buffer
+        integer(int32) :: ierr, nul
+
+        buffer = ''
+        status = 0
+        if (self%get_rank() == 0) then
+            call get_environment_variable(name, buffer, status=status)
+            if (status /= 0) buffer = ''
+        end if
+        call self%broadcast(status, 0, ierr)
+        if (ierr == 0) call self%broadcast(buffer, 0, ierr)
+        if (ierr /= 0) error stop "MPI could not broadcast an environment variable"
+
+        nul = scan(buffer, achar(0))
+        if (nul > 0) buffer(nul:) = ''
+        value = trim(buffer)
+    end subroutine broadcast_environment_variable_communicator
+
+    !> Copy `value` from rank `root` to every rank.
+    subroutine broadcast_int32(self, value, root, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        integer(int32), intent(inout) :: value
+        integer(int32), intent(in) :: root
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Bcast(value, 1, MPI_INTEGER, root, self%handle, ierr)
+#endif
+    end subroutine broadcast_int32
+
+    !> Copy the whole of `value` from rank `root`; every rank passes the same length.
+    subroutine broadcast_character(self, value, root, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        character(*), intent(inout) :: value
+        integer(int32), intent(in) :: root
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Bcast(value, len(value), MPI_CHARACTER, root, self%handle, ierr)
+#endif
+    end subroutine broadcast_character
+
+    !> Replace `value` by its maximum over the ranks.
+    subroutine compute_global_max_int32(self, value, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        integer(int32), intent(inout) :: value
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Allreduce(MPI_IN_PLACE, value, 1, MPI_INTEGER, MPI_MAX, self%handle, ierr)
+#endif
+    end subroutine compute_global_max_int32
+
+    !> Replace `value` by its sum over the ranks.
+    subroutine compute_global_sum_int32(self, value, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        integer(int32), intent(inout) :: value
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Allreduce(MPI_IN_PLACE, value, 1, MPI_INTEGER, MPI_SUM, self%handle, ierr)
+#endif
+    end subroutine compute_global_sum_int32
+
+    !> Replace each entry of `values` by its sum over the ranks.
+    subroutine compute_global_sum_real64(self, values, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        real(real64), intent(inout) :: values(:)
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Allreduce(MPI_IN_PLACE, values, size(values), MPI_DOUBLE_PRECISION, MPI_SUM, self%handle, ierr)
+#endif
+    end subroutine compute_global_sum_real64
+
+    !> Sum `values` over the ranks into `total` on rank `root`; `total` is
+    !> untouched elsewhere.
+    subroutine compute_root_sum_real64(self, values, total, root, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        real(real64), intent(in) :: values(:)
+        real(real64), intent(inout) :: total(:)
+        integer(int32), intent(in) :: root
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Reduce(values, total, size(values), MPI_DOUBLE_PRECISION, MPI_SUM, root, self%handle, ierr)
+#else
+        total = values
+#endif
+    end subroutine compute_root_sum_real64
+
+    !> `compute_root_sum` for a matrix of the same shape on every rank.
+    subroutine compute_root_sum_real64_matrix(self, values, total, root, ierr)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        real(real64), intent(in) :: values(:, :)
+        real(real64), intent(inout) :: total(:, :)
+        integer(int32), intent(in) :: root
+        integer(int32), intent(inout) :: ierr
+
+        ierr = 0
+#ifdef _MPI
+        call MPI_Reduce(values, total, size(values), MPI_DOUBLE_PRECISION, MPI_SUM, root, self%handle, ierr)
+#else
+        total = values
+#endif
+    end subroutine compute_root_sum_real64_matrix
+
+    !> Rank of this process; stops if MPI cannot report it.
+    function get_rank_communicator(self) result(rank)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        integer(int32) :: rank
+
+        rank = 0
+#ifdef _MPI
+        block
+            integer(int32) :: ierr
+
+            call MPI_Comm_rank(self%handle, rank, ierr)
+            if (ierr /= 0) error stop "MPI could not report the rank"
+        end block
+#endif
+    end function get_rank_communicator
+
+    !> Number of ranks; stops if MPI cannot report it.
+    function get_size_communicator(self) result(num_ranks)
+        implicit none (type, external)
+        class(type_communicator), intent(in) :: self
+        integer(int32) :: num_ranks
+
+        num_ranks = 1
+#ifdef _MPI
+        block
+            integer(int32) :: ierr
+
+            call MPI_Comm_size(self%handle, num_ranks, ierr)
+            if (ierr /= 0) error stop "MPI could not report the number of ranks"
+        end block
+#endif
+    end function get_size_communicator
 
 end module core_parallel_mpi

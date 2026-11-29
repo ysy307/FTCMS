@@ -1,5 +1,5 @@
-submodule(io_input_basic) input_basic_simulation_setting
-    implicit none
+submodule(io_input) input_basic_simulation_setting
+    implicit none (type, external)
     !!------------------------------------------------------------------------------------------------------------------------------
     ! JSON key names for simulation settings
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -9,17 +9,19 @@ submodule(io_input_basic) input_basic_simulation_setting
     integer(int32), parameter :: valid_calculation_types(2) = [1, 3]
 contains
     module subroutine read_simulation_settings(self, json)
-        implicit none
+        implicit none (type, external)
         class(type_input_basic), intent(inout) :: self
-        type(json_file), intent(inout) :: json
+        type(type_json_document), intent(inout) :: json
 
-        character(256) :: buffer(2) = [character(256) :: simulation_settings, ""]
+        character(256) :: buffer(2)
+
+        buffer = [character(256) :: simulation_settings, ""]
 
         buffer(2) = title
-        call get_json_value(json, join(buffer), self%simulation_settings%title, default_value="FTCMS Simulation")
+        call json%get_value(json%join(buffer), self%simulation_settings%title, default_value="FTCMS Simulation")
 
         buffer(2) = calculate_type
-        call get_json_value(json, join(buffer), self%simulation_settings%calculate_type, &
+        call json%get_value(json%join(buffer), self%simulation_settings%calculate_type, &
                             is_required=.true., valid_range=valid_calculation_types)
 
         select case (self%simulation_settings%calculate_type)
@@ -32,7 +34,7 @@ contains
     end subroutine read_simulation_settings
 
     module subroutine display_simulation_settings(self)
-        implicit none
+        implicit none (type, external)
         class(type_simulation_settings) :: self
 
         write (*, '(a)') "Title: "//strip(self%title)

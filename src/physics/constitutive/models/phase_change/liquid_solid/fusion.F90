@@ -1,5 +1,5 @@
 module models_phase_change_fusion
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: iapws, only:type_iapws97, type_iapws06
     use :: module_core, only:type_state
     use :: constitutive_constants, only: &
@@ -8,9 +8,9 @@ module models_phase_change_fusion
         Lf0 => latent_heat_fusion_water_0C, &
         TtoK => celsius_to_kelvin, tangent_pressure, tangent_temperature
     use :: physics_constitutive_base, only:abst_constitutive
-    use :: models_wrf, only:abst_wrf
-    use :: models_phase_change_gcc, only:abst_gcc
-    implicit none
+    use :: models_wrf, only:holder_wrfs
+    use :: models_phase_change_gcc, only:holder_gccs
+    implicit none (type, external)
     private
 
     public :: type_fusion
@@ -20,8 +20,9 @@ module models_phase_change_fusion
     !>
     type, extends(abst_constitutive) :: type_fusion
         private
-        class(abst_wrf), pointer :: wrf
-        class(abst_gcc), pointer :: gcc
+        !> Copies of the retention curve and the freezing model it splits with.
+        type(holder_wrfs) :: wrf
+        type(holder_gccs) :: gcc
     contains
         procedure, pass(self), public :: initialize => initialize_type_fusion
         procedure, pass(self), public :: calc_ice_content
@@ -38,13 +39,17 @@ module models_phase_change_fusion
         procedure, pass(self), public :: calc_saturation_pressure
         procedure, pass(self), public :: deriv_pressure_ice_water
 
+        procedure, pass(self), private :: calc_freezing_suction
+        procedure, pass(self), private :: phase_split_painter_karra
+        procedure, pass(self), private :: calc_limited_cryo_suction
+        procedure, pass(self), private :: compute_pore_limited_effective_suction
     end type type_fusion
 
     !> Half-width of the compact C1 transition in suction space.
     !>
     !> The width is the Clapeyron-equivalent suction of 0.01 K. Outside this
     !> band the regularized maximum is exactly the ordinary maximum.
-    real(real64), private, parameter :: SUCTION_SMOOTHING = 1.0d-2 * rho_std * Lf0 / (Tf0 + TtoK)
+    real(real64), private, parameter :: SUCTION_SMOOTHING = 1.0e-2_real64 * rho_std * Lf0 / (Tf0 + TtoK)
 
     !> Let a full pore keep freezing and return the displaced water to the mass
     !> balance, instead of pinning the cryogenic suction at the pore-volume root.
@@ -89,7 +94,7 @@ module models_phase_change_fusion
     !> chi = 2*sigma_iw/r against ice, so one retention curve serves both once
     !> the ice-water pressure difference is rescaled by this factor.
     !> sigma_aw = 0.0728 N/m, sigma_iw = 0.033 N/m at 0 C.
-    real(real64), private, parameter :: SURFACE_TENSION_RATIO = 0.0728d0 / 0.033d0
+    real(real64), private, parameter :: SURFACE_TENSION_RATIO = 0.0728_real64 / 0.033_real64
 
 contains
 
@@ -112,7 +117,7 @@ contains
     !> \( \lambda < 1 \), none otherwise.
     !> Failure behavior: none; a missing reference degrades to \( \lambda = 1 \).
     subroutine calc_freezing_suction(self, state, suction_freezing, dfreezing_dP, dfreezing_dT)
-        implicit none
+        implicit none (type, external)
         !> Fusion model
         class(type_fusion), intent(in) :: self
         !> Thermodynamic state, carrying the continuation parameter and history
@@ -149,11 +154,11 @@ contains
 
                 call self%calc_rho_water(state, rho_w_pk)
                 call self%calc_rho_ice(state, rho_i_pk)
-                alpha_pk = 1.0d0
+                alpha_pk = 1.0_real64
 
-                dalpha_dP = 0.0d0
-                dalpha_dT = 0.0d0
-                if (rho_w_pk > tiny(1.0d0)) then
+                dalpha_dP = 0.0_real64
+                dalpha_dT = 0.0_real64
+                if (rho_w_pk > tiny(1.0_real64)) then
                     alpha_pk = rho_i_pk / rho_w_pk
                     call self%calc_drho_water_dP(state, drw_dP)
                     call self%calc_drho_water_dT(state, drw_dT)
@@ -162,10 +167,10 @@ contains
                     dalpha_dP = dri_dP / rho_w_pk - rho_i_pk * drw_dP / rho_w_pk**2
                     dalpha_dT = dri_dT / rho_w_pk - rho_i_pk * drw_dT / rho_w_pk**2
                 end if
-                call state%pressure%get(pressure_pk)
+                call state%get(pressure=pressure_pk)
 
-                ds_dP_pk = 0.0d0
-                ds_dT_pk = 0.0d0
+                ds_dP_pk = 0.0_real64
+                ds_dT_pk = 0.0_real64
                 if (present(dfreezing_dP)) ds_dP_pk = dfreezing_dP
                 if (present(dfreezing_dT)) ds_dT_pk = dfreezing_dT
                 s_raw_pk = suction_freezing
@@ -174,35 +179,37 @@ contains
                 ! its own derivative multiplies (p_w + s_f) in both unknowns;
                 ! the freezing model's d(s_f)/dp carries its rho_w(p) dependence.
                 suction_freezing = SURFACE_TENSION_RATIO * &
-                                   ((alpha_pk - 1.0d0) * pressure_pk + alpha_pk * s_raw_pk)
+                                   ((alpha_pk - 1.0_real64) * pressure_pk + alpha_pk * s_raw_pk)
                 if (present(dfreezing_dP)) dfreezing_dP = SURFACE_TENSION_RATIO * &
-                    ((alpha_pk - 1.0d0) + alpha_pk * ds_dP_pk + dalpha_dP * (pressure_pk + s_raw_pk))
+                    ((alpha_pk - 1.0_real64) + alpha_pk * ds_dP_pk + dalpha_dP * (pressure_pk + s_raw_pk))
                 if (present(dfreezing_dT)) dfreezing_dT = SURFACE_TENSION_RATIO * &
                     (alpha_pk * ds_dT_pk + dalpha_dT * (pressure_pk + s_raw_pk))
             end block
         end if
 
-        lambda = 1.0d0
+        lambda = 1.0_real64
         lambda_set = .false.
-        call state%continuation_lambda%get(lambda, is_set=lambda_set)
+        lambda_set = state%has_continuation_lambda()
         if (.not. lambda_set) return
-        if (lambda >= 1.0d0) return
+        call state%get(continuation_lambda=lambda)
+        if (lambda >= 1.0_real64) return
 
         nullify (temperature_history)
         nullify (pressure_history)
         history_set = .false.
-        call state%temperature_history%get(temperature_history, is_set=history_set)
+        history_set = state%has_temperature_history()
         if (.not. history_set) return
+        call state%get(temperature_history=temperature_history)
         if (.not. associated(temperature_history)) return
         if (size(temperature_history) < 2) return
-        history_set = .false.
-        call state%pressure_history%get(pressure_history, is_set=history_set)
+        history_set = state%has_pressure_history()
+        if (history_set) call state%get(pressure_history=pressure_history)
 
         call reference_state%copy(state)
-        call reference_state%temperature%set(temperature_history(2))
+        call reference_state%set(temperature=temperature_history(2))
         if (history_set) then
             if (associated(pressure_history)) then
-                if (size(pressure_history) >= 2) call reference_state%pressure%set(pressure_history(2))
+                if (size(pressure_history) >= 2) call reference_state%set(pressure=pressure_history(2))
             end if
         end if
         call self%gcc%calc(reference_state, suction_reference)
@@ -237,7 +244,7 @@ contains
                                          dliquid_dP, dliquid_dT, dice_dP, dice_dT, &
                                          dtotal_dP, dtotal_dT, &
                                          suction_effective_out, dsuction_eff_dP_out, dsuction_eff_dT_out)
-        implicit none
+        implicit none (type, external)
         !> Fusion model
         class(type_fusion), intent(in) :: self
         !> Thermodynamic state
@@ -271,7 +278,7 @@ contains
         real(real64) :: drho_w_dP, drho_w_dT, drho_i_dP, drho_i_dT
         real(real64) :: dratio_dP, dratio_dT, dalpha_dP, dalpha_dT
 
-        alpha = 1.0d0 / density_ratio
+        alpha = 1.0_real64 / density_ratio
 
         ! suction_freezing already carries beta*chi: calc_freezing_suction does
         ! the mapping so every consumer shares it.
@@ -286,17 +293,17 @@ contains
         dliquid_dtemperature = dtheta_dhead_effective * (-dsuction_eff_dT) / (rho_std * g)
 
         ! Volume complement: the ice occupies the space the liquid gave up.
-        theta_ice = max(0.0d0, theta_condensed - theta_liquid)
+        theta_ice = max(0.0_real64, theta_condensed - theta_liquid)
         dice_dpressure = dcondensed_dpressure - dliquid_dpressure
         dice_dtemperature = -dliquid_dtemperature
         if (theta_condensed <= theta_liquid) then
-            dice_dpressure = 0.0d0
-            dice_dtemperature = 0.0d0
+            dice_dpressure = 0.0_real64
+            dice_dtemperature = 0.0_real64
         end if
 
-        dratio_dP = 0.0d0
-        dratio_dT = 0.0d0
-        if (rho_i > tiny(1.0d0)) then
+        dratio_dP = 0.0_real64
+        dratio_dT = 0.0_real64
+        if (rho_i > tiny(1.0_real64)) then
             call self%calc_drho_water_dP(state, drho_w_dP)
             call self%calc_drho_water_dT(state, drho_w_dT)
             call self%calc_drho_ice_dP(state, drho_i_dP)
@@ -331,31 +338,31 @@ contains
     !> support prevents a smoothing tail from creating ice far from the
     !> freezing transition.
     pure elemental function smooth_ramp(d) result(h)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: d
         real(real64) :: h
 
         if (d <= -SUCTION_SMOOTHING) then
-            h = 0.0d0
+            h = 0.0_real64
         else if (d >= SUCTION_SMOOTHING) then
             h = d
         else
-            h = (d + SUCTION_SMOOTHING)**2 / (4.0d0 * SUCTION_SMOOTHING)
+            h = (d + SUCTION_SMOOTHING)**2 / (4.0_real64 * SUCTION_SMOOTHING)
         end if
     end function smooth_ramp
 
     !> Derivative of the compact C1 ramp.
     pure elemental function smooth_ramp_deriv(d) result(hp)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: d
         real(real64) :: hp
 
         if (d <= -SUCTION_SMOOTHING) then
-            hp = 0.0d0
+            hp = 0.0_real64
         else if (d >= SUCTION_SMOOTHING) then
-            hp = 1.0d0
+            hp = 1.0_real64
         else
-            hp = (d + SUCTION_SMOOTHING) / (2.0d0 * SUCTION_SMOOTHING)
+            hp = (d + SUCTION_SMOOTHING) / (2.0_real64 * SUCTION_SMOOTHING)
         end if
     end function smooth_ramp_deriv
 
@@ -377,7 +384,7 @@ contains
     !> between both constraints. Outside it, the value and tangent equal the
     !> exact maximum, so warm states cannot acquire ice from an infinite tail.
     pure subroutine compute_effective_suction(psi_cap, psi_cryo, psi_eff, dpsi_eff_dpsi_cap, dpsi_eff_dpsi_cryo)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: psi_cap, psi_cryo
         real(real64), intent(inout) :: psi_eff
         real(real64), intent(inout), optional :: dpsi_eff_dpsi_cap, dpsi_eff_dpsi_cryo
@@ -398,7 +405,7 @@ contains
         if (present(dpsi_eff_dpsi_cap) .or. present(dpsi_eff_dpsi_cryo)) then
             hp = smooth_ramp_deriv(difference)
             if (present(dpsi_eff_dpsi_cap)) dpsi_eff_dpsi_cap = hp
-            if (present(dpsi_eff_dpsi_cryo)) dpsi_eff_dpsi_cryo = 1.0d0 - hp
+            if (present(dpsi_eff_dpsi_cryo)) dpsi_eff_dpsi_cryo = 1.0_real64 - hp
         end if
     end subroutine compute_effective_suction
 
@@ -424,7 +431,7 @@ contains
     !> psi = 0, so a root exists whenever the unlimited value would overfill.
     !>
     subroutine calc_limited_cryo_suction(self, state, psi_cap, psi_cryo, psi_cryo_limited, is_limited)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(in) :: psi_cap, psi_cryo
@@ -438,25 +445,25 @@ contains
 
         psi_cryo_limited = psi_cryo
         is_limited = .false.
-        if (psi_cryo <= 0.0d0) return
+        if (psi_cryo <= 0.0_real64) return
 
-        call state%porosity%get(porosity)
-        if (porosity <= 0.0d0) return
+        call state%get(porosity=porosity)
+        if (porosity <= 0.0_real64) return
         call self%calc_rho_water(state, rho_w)
         call self%calc_rho_ice(state, rho_i)
-        if (rho_w <= tiny(1.0d0) .or. rho_i <= tiny(1.0d0)) return
+        if (rho_w <= tiny(1.0_real64) .or. rho_i <= tiny(1.0_real64)) return
         density_ratio = rho_w / rho_i
 
         call self%wrf%calc(-psi_cap / (rho_std * g), theta_total)
 
-        if (pore_excess(psi_cryo) <= 0.0d0) return
+        if (pore_excess(psi_cryo) <= 0.0_real64) return
         is_limited = .true.
-        low = 0.0d0
+        low = 0.0_real64
         high = psi_cryo
 
         do k = 1, MAX_BISECTION
-            mid = 0.5d0 * (low + high)
-            if (pore_excess(mid) > 0.0d0) then
+            mid = 0.5_real64 * (low + high)
+            if (pore_excess(mid) > 0.0_real64) then
                 high = mid
             else
                 low = mid
@@ -476,14 +483,14 @@ contains
         !> which is monotone increasing in psi because theta_l is decreasing
         !> in the effective suction and (1-r) < 0.
         function pore_excess(psi_trial) result(excess)
-            implicit none
+            implicit none (type, external)
             real(real64), intent(in) :: psi_trial
             real(real64) :: excess
             real(real64) :: psi_eff_trial, theta_liquid
 
             call compute_effective_suction(psi_cap, psi_trial, psi_eff_trial)
             call self%wrf%calc(-psi_eff_trial / (rho_std * g), theta_liquid)
-            excess = theta_liquid + max(0.0d0, theta_total - theta_liquid) * density_ratio - porosity
+            excess = theta_liquid + max(0.0_real64, theta_total - theta_liquid) * density_ratio - porosity
         end function pore_excess
     end subroutine calc_limited_cryo_suction
 
@@ -518,7 +525,7 @@ contains
     subroutine compute_pore_limited_effective_suction(self, state, suction_matric, suction_freezing, &
                                                        dfreezing_dP, dfreezing_dT, &
                                                        suction_effective, dsuction_eff_dP, dsuction_eff_dT)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(in) :: suction_matric, suction_freezing, dfreezing_dP, dfreezing_dT
@@ -547,7 +554,7 @@ contains
             return
         end if
 
-        call calc_limited_cryo_suction(self, state, suction_matric, suction_freezing, &
+        call self%calc_limited_cryo_suction(state, suction_matric, suction_freezing, &
                                        psi_cryo_limited, is_limited)
 
         if (.not. is_limited) then
@@ -563,8 +570,8 @@ contains
             ! root E(s_m,p,psi*)=0 (see docstring above), evaluated at fixed T.
             call self%calc_rho_water(state, rho_w)
             call self%calc_rho_ice(state, rho_i)
-            density_ratio = 1.0d0
-            if (rho_i > tiny(1.0d0)) density_ratio = rho_w / rho_i
+            density_ratio = 1.0_real64
+            if (rho_i > tiny(1.0_real64)) density_ratio = rho_w / rho_i
 
             call self%wrf%deriv(-suction_matric / (rho_std * g), dtheta_dhead_matric)
             theta_prime_matric = -dtheta_dhead_matric / (rho_std * g)
@@ -573,21 +580,21 @@ contains
             call self%wrf%deriv(-suction_eff_star / (rho_std * g), dtheta_dhead_star)
             theta_prime_star = -dtheta_dhead_star / (rho_std * g)
 
-            dE_dpsi = (1.0d0 - density_ratio) * theta_prime_star * sig_b_star
+            dE_dpsi = (1.0_real64 - density_ratio) * theta_prime_star * sig_b_star
             dE_dp = -(density_ratio * theta_prime_matric + &
-                      (1.0d0 - density_ratio) * theta_prime_star * sig_a_star)
+                      (1.0_real64 - density_ratio) * theta_prime_star * sig_a_star)
 
-            if (abs(dE_dpsi) > tiny(1.0d0)) then
+            if (abs(dE_dpsi) > tiny(1.0_real64)) then
                 dpsi_star_dp = -dE_dp / dE_dpsi
             else
                 ! Degenerate only where theta' itself vanishes (a flat WRF
                 ! branch); the active constraint then carries no pressure
                 ! sensitivity through this path.
-                dpsi_star_dp = 0.0d0
+                dpsi_star_dp = 0.0_real64
             end if
 
             dpsi_c_dp = dpsi_star_dp
-            dpsi_c_dT = 0.0d0
+            dpsi_c_dT = 0.0_real64
         end if
 
         call compute_effective_suction(suction_matric, psi_c, suction_effective, sig_a, sig_b)
@@ -599,17 +606,16 @@ contains
     !> @brief Initialize fusion model.
     !>
     subroutine initialize_type_fusion(self, wrf, gcc, water, ice)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(inout) :: self
-        class(abst_wrf), intent(in), target :: wrf
-        class(abst_gcc), intent(in), target :: gcc
+        type(holder_wrfs), intent(in) :: wrf
+        type(holder_gccs), intent(in) :: gcc
         type(type_iapws97), intent(in), target :: water
         type(type_iapws06), intent(in), target :: ice
 
-        self%wrf => wrf
-        self%gcc => gcc
-        self%water => water
-        self%ice => ice
+        self%wrf = wrf
+        self%gcc = gcc
+        call self%set_iapws(water, ice)
     end subroutine initialize_type_fusion
 
 
@@ -652,7 +658,7 @@ contains
     subroutine calc_phase_split(self, state, total_water, theta_liquid, theta_ice, &
                                 dliquid_dP, dliquid_dT, dice_dP, dice_dT, dtotal_dP, dtotal_dT, &
                                 suction_effective_out, dsuction_eff_dP_out, dsuction_eff_dT_out)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: total_water, theta_liquid, theta_ice
@@ -673,18 +679,18 @@ contains
         real(real64) :: total_water_retention
         logical :: pore_expels
 
-        call state%pressure%get(pressure)
+        call state%get(pressure=pressure)
         call self%calc_rho_water(state, rho_w)
         call self%calc_rho_ice(state, rho_i)
-        density_ratio = 1.0d0
-        if (rho_i > tiny(1.0d0)) density_ratio = rho_w / rho_i
+        density_ratio = 1.0_real64
+        if (rho_i > tiny(1.0_real64)) density_ratio = rho_w / rho_i
 
         ! Air pressure is the gauge datum, so the matric suction is -p_w. No
         ! clamp at zero: the retention curve is already flat above saturation
         ! and clamping would put a kink where the physics has none.
         suction_matric = -pressure
 
-        call calc_freezing_suction(self, state, suction_freezing, &
+        call self%calc_freezing_suction(state, suction_freezing, &
                                    dfreezing_dP=dfreezing_dP, dfreezing_dT=dfreezing_dT)
 
         call self%wrf%calc(-suction_matric / (rho_std * g), total_water)
@@ -694,7 +700,7 @@ contains
         dtotal_dpressure = dtheta_dhead_matric / (rho_std * g)
 
         if (PHASE_CLOSURE_PAINTER_KARRA) then
-            call phase_split_painter_karra(self, state, suction_matric, suction_freezing, &
+            call self%phase_split_painter_karra(state, suction_matric, suction_freezing, &
                                            dfreezing_dP, dfreezing_dT, &
                                            total_water, dtotal_dpressure, &
                                            rho_w, rho_i, density_ratio, &
@@ -712,7 +718,7 @@ contains
         ! One composition for every consumer (see
         ! compute_pore_limited_effective_suction); with PORE_LIMIT_EXPELS_WATER
         ! it returns the unpinned form.
-        call compute_pore_limited_effective_suction(self, state, suction_matric, suction_freezing, &
+        call self%compute_pore_limited_effective_suction(state, suction_matric, suction_freezing, &
                                                dfreezing_dP, dfreezing_dT, &
                                                suction_effective, dsuction_eff_dP, dsuction_eff_dT)
 
@@ -720,14 +726,14 @@ contains
         call self%wrf%deriv(-suction_effective / (rho_std * g), dtheta_dhead_effective)
 
         total_water_retention = total_water
-        theta_ice_unconstrained = density_ratio * max(0.0d0, total_water - theta_liquid)
+        theta_ice_unconstrained = density_ratio * max(0.0_real64, total_water - theta_liquid)
         pore_expels = .false.
-        pore_excess_value = 0.0d0
-        pore_excess_slope = 0.0d0
+        pore_excess_value = 0.0_real64
+        pore_excess_slope = 0.0_real64
 
         if (PORE_LIMIT_EXPELS_WATER) then
-            call state%porosity%get(porosity_limit)
-            if (porosity_limit > 0.0d0) pore_expels = .true.
+            call state%get(porosity=porosity_limit)
+            if (porosity_limit > 0.0_real64) pore_expels = .true.
         end if
 
         if (.not. pore_expels) then
@@ -742,9 +748,9 @@ contains
             ! theta_i is exactly phi - theta_l, with the tangent switching at
             ! the crossing rather than ramping across a band.
             pore_excess_value = theta_liquid + theta_ice_unconstrained - porosity_limit
-            theta_ice = theta_ice_unconstrained - max(0.0d0, pore_excess_value)
-            pore_excess_slope = 0.0d0
-            if (pore_excess_value > 0.0d0) pore_excess_slope = 1.0d0
+            theta_ice = theta_ice_unconstrained - max(0.0_real64, pore_excess_value)
+            pore_excess_slope = 0.0_real64
+            if (pore_excess_value > 0.0_real64) pore_excess_slope = 1.0_real64
             ! Theta_store = theta_l + alpha*theta_i reproduces the retention
             ! total exactly where the cap is inactive, so one expression covers
             ! both regimes.
@@ -771,11 +777,11 @@ contains
                 real(real64) :: dice_unc_dP, dice_unc_dT, de_dP, de_dT
                 real(real64) :: dice_blend_dP, dice_blend_dT
 
-                alpha = 1.0d0 / density_ratio
-                dratio_dP = 0.0d0
-                dratio_dT = 0.0d0
-                phase_gap = max(0.0d0, total_water_retention - theta_liquid)
-                if (rho_i > tiny(1.0d0)) then
+                alpha = 1.0_real64 / density_ratio
+                dratio_dP = 0.0_real64
+                dratio_dT = 0.0_real64
+                phase_gap = max(0.0_real64, total_water_retention - theta_liquid)
+                if (rho_i > tiny(1.0_real64)) then
                     call self%calc_drho_water_dP(state, drho_w_dP)
                     call self%calc_drho_water_dT(state, drho_w_dT)
                     call self%calc_drho_ice_dP(state, drho_i_dP)
@@ -789,8 +795,8 @@ contains
                 dice_unc_dP = density_ratio * (dtotal_dpressure - dliquid_dpressure) + phase_gap * dratio_dP
                 dice_unc_dT = -density_ratio * dliquid_dtemperature + phase_gap * dratio_dT
                 if (total_water_retention <= theta_liquid) then
-                    dice_unc_dP = 0.0d0
-                    dice_unc_dT = 0.0d0
+                    dice_unc_dP = 0.0_real64
+                    dice_unc_dT = 0.0_real64
                 end if
 
                 de_dP = dliquid_dpressure + dice_unc_dP
@@ -816,7 +822,7 @@ contains
         ! in this formulation (s_m = -p_w only); the slot exists so a future
         ! T-dependent total-water relation flows to callers without another
         ! interface change.
-        if (present(dtotal_dT)) dtotal_dT = 0.0d0
+        if (present(dtotal_dT)) dtotal_dT = 0.0_real64
         if (present(dliquid_dP)) dliquid_dP = dliquid_dpressure
         if (present(dliquid_dT)) dliquid_dT = dliquid_dtemperature
         ! Ice takes the complement, so that dQw + (rho_i/rho_w) dQi reproduces
@@ -842,15 +848,15 @@ contains
                 real(real64) :: drho_w_dP, drho_w_dT, drho_i_dP, drho_i_dT
                 real(real64) :: dratio_dP, dratio_dT, phase_difference
 
-                drho_w_dP = 0.0d0
-                drho_w_dT = 0.0d0
-                drho_i_dP = 0.0d0
-                drho_i_dT = 0.0d0
-                dratio_dP = 0.0d0
-                dratio_dT = 0.0d0
-                phase_difference = max(0.0d0, total_water - theta_liquid)
+                drho_w_dP = 0.0_real64
+                drho_w_dT = 0.0_real64
+                drho_i_dP = 0.0_real64
+                drho_i_dT = 0.0_real64
+                dratio_dP = 0.0_real64
+                dratio_dT = 0.0_real64
+                phase_difference = max(0.0_real64, total_water - theta_liquid)
 
-                if (rho_i > tiny(1.0d0)) then
+                if (rho_i > tiny(1.0_real64)) then
                     call self%calc_drho_water_dP(state, drho_w_dP)
                     call self%calc_drho_water_dT(state, drho_w_dT)
                     call self%calc_drho_ice_dP(state, drho_i_dP)
@@ -870,8 +876,8 @@ contains
             end block
         end if
         if (total_water <= theta_liquid) then
-            if (present(dice_dP)) dice_dP = 0.0d0
-            if (present(dice_dT)) dice_dT = 0.0d0
+            if (present(dice_dP)) dice_dP = 0.0_real64
+            if (present(dice_dT)) dice_dT = 0.0_real64
         end if
         if (present(suction_effective_out)) suction_effective_out = suction_effective
         if (present(dsuction_eff_dP_out)) dsuction_eff_dP_out = dsuction_eff_dP
@@ -896,7 +902,7 @@ contains
     !> Computational complexity: \(O(1)\) arithmetic and memory.
     !> Failure behavior: returns zero ice content when \(T \ge 0\) or \(\theta_{l,new} \ge \theta_{tot}\).
     subroutine calc_ice_content(self, state, ice_content)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: ice_content
@@ -907,22 +913,22 @@ contains
         real(real64) :: rho_w, rho_i
         real(real64) :: theta_tot, phi
 
-        call state%temperature%get(temperature)
-        call state%pressure%get(pressure)
+        call state%get(temperature=temperature)
+        call state%get(pressure=pressure)
 
-        if (temperature < 0.0d0) then
+        if (temperature < 0.0_real64) then
             call self%calc_rho_water(state, rho_w)
             call self%calc_rho_ice(state, rho_i)
 
-            if (rho_w <= tiny(1.0d0) .or. rho_i <= tiny(1.0d0)) then
-                ice_content = 0.0d0
+            if (rho_w <= tiny(1.0_real64) .or. rho_i <= tiny(1.0_real64)) then
+                ice_content = 0.0_real64
                 return
             end if
 
-            psi_cap = max(0.0d0, -pressure)
+            psi_cap = max(0.0_real64, -pressure)
             call self%wrf%calc(-psi_cap / (rho_std * g), theta_l_cap)
 
-            call calc_freezing_suction(self, state, psi_cryo)
+            call self%calc_freezing_suction(state, psi_cryo)
             call compute_effective_suction(psi_cap, psi_cryo, psi_eff)
             call self%wrf%calc(-psi_eff / (rho_std * g), theta_l_new)
 
@@ -941,18 +947,18 @@ contains
             ! capacity dTheta/dP to zero, so any inflow into a capped node turned
             ! into unbounded pressure growth instead of storage (the +MPa pockets).
             theta_tot = theta_l_cap
-            call state%porosity%get(phi)
-            if (phi > 0.0d0) then
-                theta_tot = min(theta_tot, phi * (rho_i / rho_w) + theta_l_new * (1.0d0 - rho_i / rho_w))
+            call state%get(porosity=phi)
+            if (phi > 0.0_real64) then
+                theta_tot = min(theta_tot, phi * (rho_i / rho_w) + theta_l_new * (1.0_real64 - rho_i / rho_w))
             end if
 
             if (theta_l_new < theta_tot) then
                 ice_content = (theta_tot - theta_l_new) * (rho_w / rho_i)
             else
-                ice_content = 0.0d0
+                ice_content = 0.0_real64
             end if
         else
-            ice_content = 0.0d0
+            ice_content = 0.0_real64
         end if
 
     end subroutine calc_ice_content
@@ -970,7 +976,7 @@ contains
     !> Computational complexity: \(O(1)\) arithmetic and memory.
     !> Failure behavior: returns zero derivatives when \(T \ge 0\) or \(\theta_{l,new} \ge \theta_{tot}\).
     subroutine calc_ice_content_derivatives(self, state, dice_dP, dice_dT)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dice_dP
@@ -990,32 +996,32 @@ contains
         real(real64) :: density_ratio, dratio_dP, dratio_dT, phase_difference
         logical :: on_volume_bound
 
-        call state%temperature%get(temperature)
-        call state%pressure%get(pressure)
+        call state%get(temperature=temperature)
+        call state%get(pressure=pressure)
 
-        if (temperature < 0.0d0) then
+        if (temperature < 0.0_real64) then
             call self%calc_rho_water(state, rho_w)
             call self%calc_rho_ice(state, rho_i)
 
-            if (rho_w <= tiny(1.0d0) .or. rho_i <= tiny(1.0d0)) then
-                dice_dP = 0.0d0
-                dice_dT = 0.0d0
+            if (rho_w <= tiny(1.0_real64) .or. rho_i <= tiny(1.0_real64)) then
+                dice_dP = 0.0_real64
+                dice_dT = 0.0_real64
                 return
             end if
 
-            if (pressure < 0.0d0) then
+            if (pressure < 0.0_real64) then
                 psi_cap = -pressure
-                d_psi_cap_dP = -1.0d0
+                d_psi_cap_dP = -1.0_real64
             else
-                psi_cap = 0.0d0
-                d_psi_cap_dP = 0.0d0
+                psi_cap = 0.0_real64
+                d_psi_cap_dP = 0.0_real64
             end if
 
             call self%wrf%calc(-psi_cap / (rho_std * g), theta_l_cap)
             call self%wrf%deriv(-psi_cap / (rho_std * g), dtheta_dPin_cap)
             d_theta_cap_dP = dtheta_dPin_cap * (-d_psi_cap_dP) / (rho_std * g)
 
-            call calc_freezing_suction(self, state, psi_cryo, &
+            call self%calc_freezing_suction(state, psi_cryo, &
                                        dfreezing_dP=d_psi_cryo_dP, dfreezing_dT=d_psi_cryo_dT)
 
             call compute_effective_suction(psi_cap, psi_cryo, psi_eff, d_psi_eff_dpsi_cap, d_psi_eff_dpsi_cryo)
@@ -1036,17 +1042,17 @@ contains
             ! can only replace liquid one-for-one in volume. Off the bound the
             ! total is theta(psi_cap), which has no direct T dependence.
             theta_tot = theta_l_cap
-            call state%porosity%get(phi)
+            call state%get(porosity=phi)
             d_theta_tot_dP = d_theta_cap_dP
-            d_theta_tot_dT = 0.0d0
+            d_theta_tot_dT = 0.0_real64
             on_volume_bound = .false.
-            if (phi > 0.0d0) then
-                theta_bound = phi * (rho_i / rho_w) + theta_l_new * (1.0d0 - rho_i / rho_w)
+            if (phi > 0.0_real64) then
+                theta_bound = phi * (rho_i / rho_w) + theta_l_new * (1.0_real64 - rho_i / rho_w)
                 if (theta_l_cap >= theta_bound) then
                     on_volume_bound = .true.
                     theta_tot = theta_bound
-                    d_theta_tot_dP = (1.0d0 - rho_i / rho_w) * d_theta_eff_dP
-                    d_theta_tot_dT = (1.0d0 - rho_i / rho_w) * d_theta_eff_dT
+                    d_theta_tot_dP = (1.0_real64 - rho_i / rho_w) * d_theta_eff_dP
+                    d_theta_tot_dT = (1.0_real64 - rho_i / rho_w) * d_theta_eff_dT
                 end if
             end if
 
@@ -1066,12 +1072,12 @@ contains
                     dice_dT = dice_dT + phase_difference * dratio_dT
                 end if
             else
-                dice_dP = 0.0d0
-                dice_dT = 0.0d0
+                dice_dP = 0.0_real64
+                dice_dT = 0.0_real64
             end if
         else
-            dice_dP = 0.0d0
-            dice_dT = 0.0d0
+            dice_dP = 0.0_real64
+            dice_dT = 0.0_real64
         end if
 
     end subroutine calc_ice_content_derivatives
@@ -1084,7 +1090,7 @@ contains
     !> @brief Calculate liquid water content based on thermodynamic state.
     !>
     subroutine calc_water_content(self, state, water_content)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: water_content
@@ -1093,12 +1099,12 @@ contains
         real(real64) :: psi_cap, psi_cryo, psi_eff
         real(real64) :: dpsi_cryo_dP, dpsi_cryo_dT
 
-        call state%pressure%get(pressure)
+        call state%get(pressure=pressure)
 
-        if (pressure < 0.0d0) then
+        if (pressure < 0.0_real64) then
             psi_cap = -pressure
         else
-            psi_cap = 0.0d0
+            psi_cap = 0.0_real64
         end if
 
         ! Generalized-suction (freezing = drying analogy): the unfrozen liquid
@@ -1112,9 +1118,9 @@ contains
         ! the suction, so calling the limiter here left the saturation test
         ! (calc_saturation_pressure -> here) on the old closure while the split
         ! had moved to the new one.
-        call calc_freezing_suction(self, state, psi_cryo, &
+        call self%calc_freezing_suction(state, psi_cryo, &
                                    dfreezing_dP=dpsi_cryo_dP, dfreezing_dT=dpsi_cryo_dT)
-        call compute_pore_limited_effective_suction(self, state, psi_cap, psi_cryo, &
+        call self%compute_pore_limited_effective_suction(state, psi_cap, psi_cryo, &
                                                dpsi_cryo_dP, dpsi_cryo_dT, psi_eff)
         call self%wrf%calc(-psi_eff / (rho_std * g), water_content)
 
@@ -1124,7 +1130,7 @@ contains
     !> @brief Calculate derivatives of liquid water content w.r.t pressure and temperature.
     !>
     subroutine calc_water_content_derivatives(self, state, dwater_dP, dwater_dT)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dwater_dP !> d(theta_l)/dP
@@ -1137,29 +1143,29 @@ contains
         real(real64) :: d_psi_eff_dP, d_psi_eff_dT
         real(real64) :: d_theta_liquid_dPress
 
-        call state%pressure%get(pressure)
+        call state%get(pressure=pressure)
 
         ! Capillary suction
-        if (pressure < 0.0d0) then
+        if (pressure < 0.0_real64) then
             psi_cap = -pressure
-            d_psi_cap_dP = -1.0d0
+            d_psi_cap_dP = -1.0_real64
         else
-            psi_cap = 0.0d0
-            d_psi_cap_dP = 0.0d0
+            psi_cap = 0.0_real64
+            d_psi_cap_dP = 0.0_real64
         end if
 
         ! Generalized suction psi_eff = max(psi_cap, psi_cryo(T)). The T
         ! dependence flows through psi_cryo, giving a nonzero dwater_dT: this
         ! is the freezing-curve slope that becomes the apparent heat capacity
         ! in the energy equation's C_TT (thermal_coefficients.F90).
-        call calc_freezing_suction(self, state, psi_cryo, &
+        call self%calc_freezing_suction(state, psi_cryo, &
                                    dfreezing_dP=d_psi_cryo_dP, dfreezing_dT=d_psi_cryo_dT)
 
-        if (pressure < 0.0d0) then
+        if (pressure < 0.0_real64) then
             ! The pore-volume-limited suction calc_water_content composes, with
             ! its own tangents: their convention d(psi_cap)/dp = -1 is the
             ! unclamped branch, so they are exact here, including the limit root.
-            call compute_pore_limited_effective_suction(self, state, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT, &
+            call self%compute_pore_limited_effective_suction(state, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT, &
                                                         psi_eff, d_psi_eff_dP, d_psi_eff_dT)
         else
             call compute_effective_suction(psi_cap, psi_cryo, psi_eff, d_psi_eff_dpsi_cap, d_psi_eff_dpsi_cryo)
@@ -1189,7 +1195,7 @@ contains
     !> the pore is full. This tangent feeds K_TT/K_HT
     !> (ftcms_assemble.F90's transform_to_total_potential).
     subroutine calc_cryo_head_dT(self, state, dh_dT)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dh_dT
@@ -1198,13 +1204,13 @@ contains
         real(real64) :: d_psi_cryo_dP, d_psi_cryo_dT
         real(real64) :: suction_effective, dsuction_eff_dP, dsuction_eff_dT
 
-        call state%pressure%get(pressure)
-        psi_cap = max(0.0d0, -pressure)
+        call state%get(pressure=pressure)
+        psi_cap = max(0.0_real64, -pressure)
 
-        call calc_freezing_suction(self, state, psi_cryo, &
+        call self%calc_freezing_suction(state, psi_cryo, &
                                    dfreezing_dP=d_psi_cryo_dP, dfreezing_dT=d_psi_cryo_dT)
 
-        call compute_pore_limited_effective_suction(self, state, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT, &
+        call self%compute_pore_limited_effective_suction(state, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT, &
                                                suction_effective, dsuction_eff_dP, dsuction_eff_dT)
 
         dh_dT = -dsuction_eff_dT / (rho_std * g)
@@ -1221,18 +1227,18 @@ contains
     !> calc_phase_split and calc_cryo_head_dT, so the reported suction cannot
     !> diverge from what those routines actually used.
     subroutine calc_effective_suction(self, state, psi_eff)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: psi_eff
 
         real(real64) :: pressure, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT
 
-        call state%pressure%get(pressure)
-        psi_cap = max(0.0d0, -pressure)
-        call calc_freezing_suction(self, state, psi_cryo, &
+        call state%get(pressure=pressure)
+        psi_cap = max(0.0_real64, -pressure)
+        call self%calc_freezing_suction(state, psi_cryo, &
                                    dfreezing_dP=d_psi_cryo_dP, dfreezing_dT=d_psi_cryo_dT)
-        call compute_pore_limited_effective_suction(self, state, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT, psi_eff)
+        call self%compute_pore_limited_effective_suction(state, psi_cap, psi_cryo, d_psi_cryo_dP, d_psi_cryo_dT, psi_eff)
     end subroutine calc_effective_suction
 
     !> Freezing-interface level set consistent with calc_phase_split's own
@@ -1264,16 +1270,16 @@ contains
     !> Computational complexity: O(1) arithmetic and memory.
     !> Failure behavior: none; returns a finite phi for any finite T, p_w.
     subroutine calc_freezing_level_set(self, state, phi)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: phi
 
         real(real64) :: pressure, suction_matric, suction_freezing
 
-        call state%pressure%get(pressure)
+        call state%get(pressure=pressure)
         suction_matric = -pressure
-        call calc_freezing_suction(self, state, suction_freezing)
+        call self%calc_freezing_suction(state, suction_freezing)
         phi = (suction_freezing - suction_matric) + SUCTION_SMOOTHING
     end subroutine calc_freezing_level_set
 
@@ -1299,7 +1305,7 @@ contains
     !> still depends on \(T,P\) through the Clapeyron suction).
     subroutine project_ice_content(self, state, projected_ice, ice_increment, equilibrium_error, active_bound, &
                                     dice_dT, dice_dP)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: projected_ice
@@ -1319,67 +1325,68 @@ contains
         ! bounds. It matches the outer phase-content discretization tolerance
         ! so a node is not classified simultaneously as bound-converged and
         ! as an interior point requiring pressure equality.
-        real(real64), parameter :: BOUND_TOLERANCE = 1.0d-3
+        real(real64), parameter :: BOUND_TOLERANCE = 1.0e-3_real64
         logical :: ice_is_set, at_freezing_onset
         real(real64) :: onset_content_tolerance
 
-        current_ice = 0.0d0
+        current_ice = 0.0_real64
         ice_is_set = .false.
-        call state%ice_content%get(current_ice, ice_is_set)
-        if (.not. ice_is_set) current_ice = 0.0d0
-        call state%porosity%get(porosity)
+        ice_is_set = state%has_ice_content()
+        current_ice = 0.0_real64
+        if (ice_is_set) call state%get(ice_content=current_ice)
+        call state%get(porosity=porosity)
         call self%calc_water_content(state, liquid_pressure)
-        call calc_freezing_suction(self, state, psi_cryo)
-        call self%wrf%calc(-max(0.0d0, psi_cryo) / (rho_std * g), liquid_equilibrium)
+        call self%calc_freezing_suction(state, psi_cryo)
+        call self%wrf%calc(-max(0.0_real64, psi_cryo) / (rho_std * g), liquid_equilibrium)
         call self%calc_rho_water(state, rho_w)
         call self%calc_rho_ice(state, rho_i)
 
-        if (rho_w <= tiny(1.0d0) .or. rho_i <= tiny(1.0d0)) then
-            projected_ice = max(0.0d0, current_ice)
-            ice_increment = 0.0d0
-            equilibrium_error = 0.0d0
+        if (rho_w <= tiny(1.0_real64) .or. rho_i <= tiny(1.0_real64)) then
+            projected_ice = max(0.0_real64, current_ice)
+            ice_increment = 0.0_real64
+            equilibrium_error = 0.0_real64
             if (present(active_bound)) active_bound = 0
-            if (present(dice_dT)) dice_dT = 0.0d0
-            if (present(dice_dP)) dice_dP = 0.0d0
+            if (present(dice_dT)) dice_dT = 0.0_real64
+            if (present(dice_dP)) dice_dP = 0.0_real64
             return
         end if
 
         unconstrained_ice = current_ice + (liquid_pressure - liquid_equilibrium) * rho_w / rho_i
-        upper_bound = max(0.0d0, porosity - liquid_equilibrium)
-        projected_ice = min(max(unconstrained_ice, 0.0d0), upper_bound)
+        upper_bound = max(0.0_real64, porosity - liquid_equilibrium)
+        projected_ice = min(max(unconstrained_ice, 0.0_real64), upper_bound)
         ice_increment = projected_ice - current_ice
 
-        onset_content_tolerance = 64.0d0 * epsilon(1.0d0) * &
-                                  max(1.0d0, abs(liquid_pressure), abs(liquid_equilibrium))
+        onset_content_tolerance = 64.0_real64 * epsilon(1.0_real64) * &
+                                  max(1.0_real64, abs(liquid_pressure), abs(liquid_equilibrium))
         at_freezing_onset = current_ice <= BOUND_TOLERANCE .and. &
                             abs(liquid_pressure - liquid_equilibrium) <= onset_content_tolerance
         bound_state = 0
-        if (unconstrained_ice <= 0.0d0) then
+        if (unconstrained_ice <= 0.0_real64) then
             bound_state = -1
         else if (unconstrained_ice >= upper_bound) then
             bound_state = 1
         end if
         if (present(active_bound)) active_bound = bound_state
 
-        call state%pressure%get(pressure)
-        psi_cap = max(0.0d0, -pressure)
-        equilibrium_error = 0.0d0
+        call state%get(pressure=pressure)
+        psi_cap = max(0.0_real64, -pressure)
+        equilibrium_error = 0.0_real64
         if (abs(ice_increment) > BOUND_TOLERANCE .or. &
             (current_ice > BOUND_TOLERANCE .and. current_ice < upper_bound - BOUND_TOLERANCE)) then
-            equilibrium_error = abs(max(0.0d0, psi_cryo) - psi_cap)
+            equilibrium_error = abs(max(0.0_real64, psi_cryo) - psi_cap)
         end if
 
         if (present(dice_dT) .or. present(dice_dP)) then
             ! d(liquid_equilibrium)/dX, X in {T,P}: liquid_equilibrium =
             ! wrf(-max(0,psi_cryo)/(rho_std g)). When psi_cryo<=0 the argument
             ! is pinned at h=0 (saturated branch), independent of T,P.
-            dliquid_eq_dT = 0.0d0
-            dliquid_eq_dP = 0.0d0
-            if (psi_cryo > 0.0d0) then
+            dliquid_eq_dT = 0.0_real64
+            dliquid_eq_dP = 0.0_real64
+            if (psi_cryo > 0.0_real64) then
                 call self%wrf%deriv(-psi_cryo / (rho_std * g), dtheta_eq_dh)
                 ! Re-entering the helper reproduces psi_cryo and returns the
                 ! tangents belonging to that same continuation value.
-                call calc_freezing_suction(self, state, psi_cryo, &
+                call self%calc_freezing_suction(state, psi_cryo, &
                                            dfreezing_dP=dpsi_cryo_dP, dfreezing_dT=dpsi_cryo_dT)
                 dliquid_eq_dT = -dtheta_eq_dh * dpsi_cryo_dT / (rho_std * g)
                 dliquid_eq_dP = -dtheta_eq_dh * dpsi_cryo_dP / (rho_std * g)
@@ -1424,8 +1431,8 @@ contains
                     if (present(dice_dP)) dice_dP = (dliquid_dP - dliquid_eq_dP) * rho_w / rho_i + &
                         (liquid_pressure - liquid_equilibrium) * drho_ratio_dP
                 else
-                    if (present(dice_dT)) dice_dT = 0.0d0
-                    if (present(dice_dP)) dice_dP = 0.0d0
+                    if (present(dice_dT)) dice_dT = 0.0_real64
+                    if (present(dice_dP)) dice_dP = 0.0_real64
                 end if
             case (1)
                 if (present(dice_dT)) dice_dT = -dliquid_eq_dT
@@ -1441,7 +1448,7 @@ contains
     !> the current, still-being-solved step). Returns `.false.` if history is
     !> not yet available (e.g. the first step) or the state is degenerate.
     subroutine calc_conserved_target(self, state, target_total_water, available)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: target_total_water
@@ -1455,17 +1462,17 @@ contains
         available = .false.
         nullify (pressure_history, ice_content_history)
         call state%get(pressure_history=pressure_history)
-        call state%ice_content_history%get(ice_content_history)
+        call state%get(ice_content_history=ice_content_history)
         if (.not. associated(pressure_history)) return
         if (.not. associated(ice_content_history)) return
         if (size(pressure_history) < 2 .or. size(ice_content_history) < 2) return
 
         call self%calc_rho_water(state, rho_w)
         call self%calc_rho_ice(state, rho_i)
-        if (rho_w <= tiny(1.0d0) .or. rho_i <= tiny(1.0d0)) return
+        if (rho_w <= tiny(1.0_real64) .or. rho_i <= tiny(1.0_real64)) return
 
         call local_state%copy(state)
-        call local_state%pressure%set(pressure_history(2))
+        call local_state%set(pressure=pressure_history(2))
         call self%calc_water_content(local_state, liquid_content_prev)
 
         target_total_water = liquid_content_prev + (rho_i / rho_w) * ice_content_history(2)
@@ -1495,7 +1502,7 @@ contains
     !> outer Picard/Anderson update) if Newton does not reach the pressure
     !> tolerance within the iteration budget, or the state is degenerate.
     subroutine solve_local_conserved_equilibrium(self, state, target_total_water, new_pressure, new_ice, converged)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(in) :: target_total_water
@@ -1509,22 +1516,22 @@ contains
         real(real64) :: residual, jacobian, delta_pressure, rho_w, rho_i, porosity, upper_bound
         integer(int32) :: iter
         integer(int32), parameter :: MAX_ITER = 30
-        real(real64), parameter :: CONTENT_TOL = 1.0d-8
-        real(real64), parameter :: MAX_STEP = 5.0d4 ! Pa; safeguards against runaway Newton steps
+        real(real64), parameter :: CONTENT_TOL = 1.0e-8_real64
+        real(real64), parameter :: MAX_STEP = 5.0e4_real64 ! Pa; safeguards against runaway Newton steps
 
         converged = .false.
         call local_state%copy(state)
-        call state%pressure%get(pressure)
+        call state%get(pressure=pressure)
         call self%calc_rho_water(state, rho_w)
         call self%calc_rho_ice(state, rho_i)
-        call state%porosity%get(porosity)
-        if (rho_w <= tiny(1.0d0) .or. rho_i <= tiny(1.0d0)) return
+        call state%get(porosity=porosity)
+        if (rho_w <= tiny(1.0_real64) .or. rho_i <= tiny(1.0_real64)) return
 
         do iter = 1, MAX_ITER
-            call local_state%pressure%set(pressure)
+            call local_state%set(pressure=pressure)
             call self%calc_water_content(local_state, liquid_content)
-            call calc_freezing_suction(self, local_state, psi_cryo)
-            call self%wrf%calc(-max(0.0d0, psi_cryo) / (rho_std * g), liquid_equilibrium)
+            call self%calc_freezing_suction(local_state, psi_cryo)
+            call self%wrf%calc(-max(0.0_real64, psi_cryo) / (rho_std * g), liquid_equilibrium)
 
             residual = liquid_content - liquid_equilibrium
             if (abs(residual) <= CONTENT_TOL) then
@@ -1533,14 +1540,14 @@ contains
             end if
 
             call self%calc_water_content_derivatives(local_state, dliquid_dP, dliquid_dT_unused)
-            dliquid_eq_dP = 0.0d0
-            if (psi_cryo > 0.0d0) then
+            dliquid_eq_dP = 0.0_real64
+            if (psi_cryo > 0.0_real64) then
                 call self%wrf%deriv(-psi_cryo / (rho_std * g), dtheta_eq_dh)
-                call calc_freezing_suction(self, local_state, psi_cryo, dfreezing_dP=dpsi_cryo_dP)
+                call self%calc_freezing_suction(local_state, psi_cryo, dfreezing_dP=dpsi_cryo_dP)
                 dliquid_eq_dP = -dtheta_eq_dh * dpsi_cryo_dP / (rho_std * g)
             end if
             jacobian = dliquid_dP - dliquid_eq_dP
-            if (abs(jacobian) <= tiny(1.0d0)) return
+            if (abs(jacobian) <= tiny(1.0_real64)) return
 
             delta_pressure = -residual / jacobian
             delta_pressure = sign(min(abs(delta_pressure), MAX_STEP), delta_pressure)
@@ -1549,8 +1556,8 @@ contains
         if (.not. converged) return
 
         new_pressure = pressure
-        upper_bound = max(0.0d0, porosity - liquid_content)
-        new_ice = min(max((target_total_water - liquid_content) * rho_w / rho_i, 0.0d0), upper_bound)
+        upper_bound = max(0.0_real64, porosity - liquid_content)
+        new_ice = min(max((target_total_water - liquid_content) * rho_w / rho_i, 0.0_real64), upper_bound)
     end subroutine solve_local_conserved_equilibrium
 
     !> Calculate the pore-water pressure at which the gas-filled pore volume vanishes.
@@ -1561,7 +1568,7 @@ contains
     !> Computational complexity: \(O(N_b)\) arithmetic and \(O(1)\) memory.
     !> Failure behavior: reports an unsaturated state when no finite transition is bracketed.
     subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: saturation_pressure
@@ -1571,7 +1578,7 @@ contains
         real(real64), intent(inout), optional :: tangent(2)
 
         integer(int32), parameter :: max_bisection_iterations = 64
-        real(real64), parameter :: pressure_floor = -1.0d12
+        real(real64), parameter :: pressure_floor = -1.0e12_real64
         type(type_state) :: local_state
         real(real64) :: pressure, porosity, ice_content
         real(real64) :: pressure_low, pressure_high, pressure_mid
@@ -1580,33 +1587,33 @@ contains
         real(real64) :: dliquid_dP, dliquid_dT, dice_dP, dice_dT
         integer(int32) :: i
 
-        saturation_pressure = 0.0d0
+        saturation_pressure = 0.0_real64
         is_saturated = .false.
-        if (present(tangent)) tangent(:) = 0.0d0
-        call state%pressure%get(pressure)
-        call state%porosity%get(porosity)
-        call state%ice_content%get(ice_content)
-        if (porosity <= 0.0d0) return
+        if (present(tangent)) tangent(:) = 0.0_real64
+        call state%get(pressure=pressure)
+        call state%get(porosity=porosity)
+        call state%get(ice_content=ice_content)
+        if (porosity <= 0.0_real64) return
 
         call local_state%copy(state)
         call evaluate_unconstrained_phase_volume(local_state, pressure, volume_current)
-        volume_tolerance = 64.0d0 * epsilon(1.0d0) * max(1.0d0, porosity)
+        volume_tolerance = 64.0_real64 * epsilon(1.0_real64) * max(1.0_real64, porosity)
         if (volume_current < porosity - volume_tolerance) return
 
-        pressure_high = 0.0d0
+        pressure_high = 0.0_real64
         call evaluate_unconstrained_phase_volume(local_state, pressure_high, volume_high)
         if (volume_high < porosity - volume_tolerance) return
 
         pressure_low = -rho_std * g
         call evaluate_unconstrained_phase_volume(local_state, pressure_low, volume_low)
         do while (volume_low >= porosity .and. pressure_low > pressure_floor)
-            pressure_low = max(10.0d0 * pressure_low, pressure_floor)
+            pressure_low = max(10.0_real64 * pressure_low, pressure_floor)
             call evaluate_unconstrained_phase_volume(local_state, pressure_low, volume_low)
         end do
         if (volume_low >= porosity) return
 
         do i = 1, max_bisection_iterations
-            pressure_mid = 0.5d0 * (pressure_low + pressure_high)
+            pressure_mid = 0.5_real64 * (pressure_low + pressure_high)
             call evaluate_unconstrained_phase_volume(local_state, pressure_mid, volume_mid)
             if (volume_mid >= porosity) then
                 pressure_high = pressure_mid
@@ -1615,9 +1622,9 @@ contains
             end if
         end do
 
-        saturation_pressure = 0.5d0 * (pressure_low + pressure_high)
+        saturation_pressure = 0.5_real64 * (pressure_low + pressure_high)
         is_saturated = pressure >= saturation_pressure - &
-                       max(1.0d-8 * max(abs(saturation_pressure), 1.0d0), epsilon(1.0d0))
+                       max(1.0e-8_real64 * max(abs(saturation_pressure), 1.0_real64), epsilon(1.0_real64))
 
         if (present(tangent) .and. is_saturated) then
             ! The root solves theta_l(p_sat, T) + theta_i(p_w, T) = phi with the
@@ -1625,13 +1632,13 @@ contains
             ! d(p_sat) = -(d(theta_l)/dT dT + d(theta_i)) / (d(theta_l)/dp).
             ! The bisection bounds keep p_sat < 0, where calc_water_content_derivatives
             ! is the exact derivative of calc_water_content.
-            call local_state%pressure%set(saturation_pressure)
+            call local_state%set(pressure=saturation_pressure)
             call self%calc_water_content_derivatives(local_state, dliquid_dP, dliquid_dT)
-            call state%dQi_dP%get(dice_dP)
-            call state%dQi_dT%get(dice_dT)
+            call state%get(dQi_dP=dice_dP)
+            call state%get(dQi_dT=dice_dT)
             ! A root where theta_l is flat in p is not one the bisection can
             ! bracket, short of a change of sign exactly at a kink.
-            if (abs(dliquid_dP) > tiny(1.0d0)) then
+            if (abs(dliquid_dP) > tiny(1.0_real64)) then
                 tangent(tangent_pressure) = -dice_dP / dliquid_dP
                 tangent(tangent_temperature) = -(dliquid_dT + dice_dT) / dliquid_dP
             end if
@@ -1639,14 +1646,14 @@ contains
 
     contains
         subroutine evaluate_unconstrained_phase_volume(candidate_state, candidate_pressure, phase_volume)
-            implicit none
+            implicit none (type, external)
             type(type_state), intent(inout) :: candidate_state
             real(real64), intent(in) :: candidate_pressure
             real(real64), intent(inout) :: phase_volume
 
             real(real64) :: theta_liquid
 
-            call candidate_state%pressure%set(candidate_pressure)
+            call candidate_state%set(pressure=candidate_pressure)
             call self%calc_water_content(candidate_state, theta_liquid)
             phase_volume = theta_liquid + ice_content
         end subroutine evaluate_unconstrained_phase_volume
@@ -1656,7 +1663,7 @@ contains
     !> @brief Calculate derivative of ice pressure w.r.t water pressure.
     !>
     subroutine deriv_pressure_ice_water(self, state, deriv)
-        implicit none
+        implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv

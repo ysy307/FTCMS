@@ -8,7 +8,7 @@
     #! are sympy.diff of the stated expression and sympy.cse shares their common
     #! subexpressions with the value; nothing is differenced.
     #!
-    #! Needs fypp -m sympy.printing.fortran -m textwrap.
+    #! Needs fypp -m sympy.printing.fortran -m textwrap -m re.
 
     #:set sp = sympy
 
@@ -16,18 +16,24 @@
     #:set sympy_real = lambda name, **assumptions: sp.Symbol(name, real=True, **assumptions)
 
     #! pi comes out of derivatives such as erfc's and is declared like any constant.
-    #:set SYMPY_PI = (sp.Symbol('pi', positive=True), 'acos(-1.0d0)', 'The circle ratio.')
+    #:set SYMPY_PI = (sp.Symbol('pi', positive=True), 'acos(-1.0_real64)', 'The circle ratio.')
 
     #! sign(x) is printed as x/|x|: the default dsign is obsolescent, and a law that
     #! differentiates |x| assumes x /= 0.
     #:set sympy_prepare = lambda expr: sp.sympify(expr).replace(sp.sign, lambda x: x / sp.Abs(x)).subs(sp.pi, SYMPY_PI[0])
 
+    #! fcode prints a real as 1.0d0; the coding rules want the named kind, 1.0_real64,
+    #! and 1.5d-6 becomes 1.5e-6_real64, the same double value.
+    #:set sympy_mantissa = lambda m: m if '.' in m and not m.endswith('.') else (m + '0' if m.endswith('.') else m + '.0')
+    #:set sympy_real64 = lambda text: re.sub(r'(\d+\.\d*|\.\d+|\d+)d([+-]?\d+)', lambda m: sympy_mantissa(m.group(1)) &
+        & + ('' if int(m.group(2)) == 0 else 'e' + m.group(2)) + '_real64', text)
+
     #! The expression printer of fcode without doprint's 72-column folding; fypp
     #! folds at 132 instead. A fresh printer per expression: a shared one renames
     #! a symbol it has already seen with other assumptions. erfc is declared an
     #! intrinsic, which the default prints as 1 - erf and cancels in the tail.
-    #:set sympy_fortran = lambda expr: sp.printing.fortran.FCodePrinter({'source_format': 'free', 'standard': 2008, &
-        & 'user_functions': {'erfc': 'erfc'}})._print(expr)
+    #:set sympy_fortran = lambda expr: sympy_real64(sp.printing.fortran.FCodePrinter({'source_format': 'free', &
+        & 'standard': 2008, 'user_functions': {'erfc': 'erfc'}})._print(expr))
 
     #! FORD lines of one paragraph at the given indentation.
     #:set sympy_doc = lambda text, indent: '\n'.join([indent + '!> ' + line for line in &
@@ -95,8 +101,10 @@ $:sympy_doc('Failure behavior: none; outside the assumptions the IEEE result is 
             & + law['inputs'] if argument[0] in used]
         #:set names = [argument[0].name for argument in arguments] + [output[0] for output in law['outputs']]
 $:sympy_documentation(law, False)
-    pure subroutine evaluate_${law['name']}$(${', '.join(names)}$)
-        implicit none
+    pure subroutine evaluate_${law['name']}$(self, ${', '.join(names)}$)
+        implicit none (type, external)
+        !> The law.
+        class(type_law_${law['name']}$), intent(in) :: self
         #:for argument in arguments
 $:sympy_doc(argument[1], '        ')
         real(real64), intent(in) :: ${argument[0].name}$
@@ -131,8 +139,10 @@ $:sympy_declarations([constant for constant in law['constants'] + [SYMPY_PI] if 
             & + sum([[argument[0].name, 'd' + argument[0].name] for argument in law['inputs']], []) &
             & + sum([[output[0], 'd' + output[0]] for output in law['outputs']], [])
 $:sympy_documentation(law, True)
-    pure subroutine evaluate_${law['name']}$_tangent(${', '.join(names)}$)
-        implicit none
+    pure subroutine evaluate_${law['name']}$_tangent(self, ${', '.join(names)}$)
+        implicit none (type, external)
+        !> The law.
+        class(type_law_${law['name']}$), intent(in) :: self
         #:for argument in parameters
 $:sympy_doc(argument[1], '        ')
         real(real64), intent(in) :: ${argument[0].name}$
@@ -162,7 +172,7 @@ $:sympy_declarations([constant for constant in law['constants'] + [SYMPY_PI] if 
         partial${i * stride + 1 + k}$ = ${sympy_fortran(reduced[1][i * stride + 1 + k])}$
             #:endfor
             #:set terms = ' + '.join(['partial{0}*d{1}(:)'.format(i * stride + 1 + k, argument[0].name) &
-                & for k, argument in enumerate(law['inputs']) if i * stride + 1 + k in partials]) or '0.0d0'
+                & for k, argument in enumerate(law['inputs']) if i * stride + 1 + k in partials]) or '0.0_real64'
         d${output[0]}$(:) = ${terms}$
         #:endfor
     end subroutine evaluate_${law['name']}$_tangent

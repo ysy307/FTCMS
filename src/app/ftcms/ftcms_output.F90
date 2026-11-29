@@ -11,20 +11,21 @@
 !> evaluated at the cell's reference centroid. Time series at the observation
 !> points go to `Output/obsf_*.dat` in the layout the post-processing reads.
 submodule(app_ftcms) ftcms_output
-    use, intrinsic :: iso_c_binding, only: c_int, c_double, c_ptr
+    use, intrinsic :: iso_c_binding, only: c_int, c_double, c_ptr, c_bool, c_int32_t
     use :: stdlib_logger, only:global_logger
-    use :: module_core, only:FE_SPACES, COEFFICIENT_EVALUATIONS, COMP_TYPES, TIME_UNITS, FILE_FORMATS, &
-                              OUTPUT_TYPES, type_config_output_manager, type_constant_value
+    use :: module_core, only: type_coordinate_dp, FE_SPACES, COEFFICIENT_EVALUATIONS, COMP_TYPES, TIME_UNITS, &
+            FILE_FORMATS, OUTPUT_TYPES, type_config_output_manager
     use :: module_input, only:input_translator
-    use :: core_interop_petscfe, only:petscfe_evaluate_cell, petscfe_evaluate_cell_gradient, &
-                                      petscfe_reference_coordinates
+    use :: core_interop_petscfe, only: type_petscfe_probe
     use :: app_ftcms_darcy, only:PLANE_DIMENSION
     use :: app_ftcms_closure, only:type_closure_response, type_closure_tangents, eval_closure_response, &
                                    eval_closure_tangents, closure_saturated_conductivity
     use :: app_ftcms_kernels, only:AUX_MATERIAL, AUX_INVERSE_MOBILITY
     use :: app_ftcms_kernels_lagrange, only:compute_lagrange_darcy_flux
     use :: app_ftcms_nodal_flux, only:compute_nodal_cell_flux
-    implicit none
+    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, FILE_FORMATS_HDF5, FILE_FORMATS_NONE, OUTPUT_TYPES_FIELD, &
+            OUTPUT_TYPES_HISTORY
+    implicit none (type, external)
 
     !> What one sample of the state at a point carries, in this order.
     integer(int32), parameter :: S_TEMPERATURE = 1
@@ -42,12 +43,17 @@ submodule(app_ftcms) ftcms_output
 contains
 
     module subroutine initialize_output(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_config_output_manager) :: config
         character(len=4096) :: project
-        integer(int32) :: length, status, rank, mpi_ierr
+        integer(int32) :: length, status, mpi_ierr
+        integer(int32) :: file_format, interval_unit, output_unit
+        real(real64) :: interval
+        logical :: print_progress
+        real(real64) :: progress_interval
+        character(len=:), allocatable :: progress_unit
 
         call get_environment_variable("FTCMS_PROJECT_PATH", project, length, status)
         if (status /= 0) error stop "FTCMS_PROJECT_PATH is not set"
@@ -56,57 +62,59 @@ contains
             length = length + 1
         end if
         self%output_directory = project(:length)//"Output/"
-        call MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpi_ierr)
-        if (rank == 0) call execute_command_line("mkdir -p '"//self%output_directory//"Files'", exitstat=status)
-        call MPI_Barrier(PETSC_COMM_WORLD, mpi_ierr)
+        if (self%comm%get_rank() == 0) then
+            call execute_command_line("mkdir -p '"//self%output_directory//"Files'", exitstat=status)
+        end if
+        call self%comm%barrier(mpi_ierr)
+        if (mpi_ierr /= 0) error stop "MPI could not wait for the output directory"
 
-        call input_translator%execute(self%input, OUTPUT_TYPES%FIELD, config)
-        if (.not. (config%file_format == FILE_FORMATS%NONE) .and. config%interval_val > 0.0d0) then
-            self%field_interval = config%interval_val*config%interval_unit%value
-            self%field_time_unit = config%output_unit%value
-            self%field_format = merge("hdf5", "vtu ", config%file_format == FILE_FORMATS%HDF5)
-            self%field_variables = self%input%output_settings%field_output%variable_names
+        call input_translator%execute(self%input, OUTPUT_TYPES_FIELD, config)
+        call config%get_values(file_format=file_format, interval_val=interval, interval_unit=interval_unit, &
+                               output_unit=output_unit)
+        if (.not. (file_format == FILE_FORMATS_NONE) .and. interval > 0.0_real64) then
+            self%field_interval = interval*TIME_UNITS%value(interval_unit)
+            self%field_time_unit = TIME_UNITS%value(output_unit)
+            self%field_format = merge("hdf5", "vtu ", file_format == FILE_FORMATS_HDF5)
+            call self%input%get_field_variables(self%field_variables)
             call build_output_dm(self)
         end if
         self%next_field_time = self%time
 
-        call input_translator%execute(self%input, OUTPUT_TYPES%HISTORY, config)
-        if (.not. (config%file_format == FILE_FORMATS%NONE) .and. config%interval_val > 0.0d0) then
-            self%history_interval = config%interval_val*config%interval_unit%value
-            self%history_time_unit = config%output_unit%value
+        call input_translator%execute(self%input, OUTPUT_TYPES_HISTORY, config)
+        call config%get_values(file_format=file_format, interval_val=interval, interval_unit=interval_unit, &
+                               output_unit=output_unit)
+        if (.not. (file_format == FILE_FORMATS_NONE) .and. interval > 0.0_real64) then
+            self%history_interval = interval*TIME_UNITS%value(interval_unit)
+            self%history_time_unit = TIME_UNITS%value(output_unit)
             call open_history(self)
         end if
         self%next_history_time = self%time
 
-        associate (standard => self%input%output_settings%standard_output)
-            if (standard%print_progress) then
-                self%progress_interval = standard%print_progress_interval &
-                                         *unit_seconds(standard%print_progress_unit)
-            end if
-        end associate
+        call self%input%get_progress(print_progress, progress_interval, progress_unit)
+        if (print_progress) self%progress_interval = progress_interval*unit_seconds(progress_unit)
         self%next_progress_time = self%time + self%progress_interval
     end subroutine initialize_output
 
     !> Seconds per unit of a `TIME_UNITS` name.
     function unit_seconds(name) result(seconds)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: name
         real(real64) :: seconds
 
-        type(type_constant_value) :: unit
+        integer(int32) :: unit
 
-        unit = TIME_UNITS%to_object(name)
-        seconds = unit%value
+        unit = TIME_UNITS%to_id(name)
+        seconds = TIME_UNITS%value(unit)
     end function unit_seconds
 
     module subroutine write_output(self, force)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         logical, intent(in) :: force
 
-        real(real64), parameter :: TOLERANCE = 1.0d-9
+        real(real64), parameter :: TOLERANCE = 1.0e-9_real64
 
-        if (self%field_interval > 0.0d0) then
+        if (self%field_interval > 0.0_real64) then
             if (force .or. self%time >= self%next_field_time - TOLERANCE*self%field_interval) then
                 if (self%field_count == 0 .or. abs(self%time - self%last_field_time) > TOLERANCE*self%field_interval) then
                     call write_fields(self)
@@ -117,7 +125,7 @@ contains
                 end do
             end if
         end if
-        if (self%history_interval > 0.0d0) then
+        if (self%history_interval > 0.0_real64) then
             if (force .or. self%time >= self%next_history_time - TOLERANCE*self%history_interval) then
                 if (.not. self%history_written .or. &
                     abs(self%time - self%last_history_time) > TOLERANCE*self%history_interval) then
@@ -134,7 +142,7 @@ contains
 
     !> The output DM: one field per requested variable, P1 or P0.
     subroutine build_output_dm(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscFE :: fe
@@ -169,7 +177,7 @@ contains
 
     !> Whether this run can write `name`; vapour is designed later.
     logical function is_written(self, name)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         character(len=*), intent(in) :: name
 
@@ -187,7 +195,7 @@ contains
 
     !> A potential in a `lagrange` space is written where it lives, on the points.
     logical function is_point_field(self, name)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         character(len=*), intent(in) :: name
 
@@ -203,7 +211,7 @@ contains
 
     !> One field file at the accepted state.
     subroutine write_fields(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscViewer :: viewer
@@ -253,7 +261,7 @@ contains
     end subroutine write_fields
 
     pure function counter(value) result(text)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: value
         character(len=:), allocatable :: text
 
@@ -265,16 +273,15 @@ contains
 
     !> Rewrite `Out.pvd` with every file written so far, in output time units.
     subroutine write_collection(self, file_name)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         character(len=*), intent(in) :: file_name
 
-        integer(int32) :: rank, mpi_ierr, unit, status, k
+        integer(int32) :: unit, status, k
 
         if (.not. allocated(self%collection_times)) allocate (self%collection_times(0))
         self%collection_times = [self%collection_times, self%time/self%field_time_unit]
-        call MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpi_ierr)
-        if (rank /= 0) return
+        if (self%comm%get_rank() /= 0) return
         open (newunit=unit, file=self%output_directory//"Files/Out.pvd", status="replace", action="write", &
               iostat=status)
         if (status /= 0) error stop "The field collection file could not be written"
@@ -293,7 +300,7 @@ contains
 
     !> Fill the output vector: point fields from the solution, cell fields sampled.
     subroutine fill_output(self, local)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         Vec, intent(inout) :: local
 
@@ -313,7 +320,7 @@ contains
         if (ierr == 0) call VecGetArray(local, raw, ierr)
         if (ierr == 0) call VecGetArrayRead(self%local_solution, solution_raw, ierr)
         if (ierr /= 0) error stop "PETSc could not open the output vectors"
-        raw = 0.0d0
+        raw = 0.0_real64
 
         reference = reference_centroid(self)
         f = -1
@@ -363,7 +370,7 @@ contains
 
     !> Where in a sample an `Output.json` scalar is.
     pure integer(int32) function sample_index(name)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: name
 
         select case (trim(name))
@@ -388,15 +395,15 @@ contains
 
     function ieee_nan() result(value)
         use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
-        implicit none
+        implicit none (type, external)
         real(real64) :: value
 
-        value = ieee_value(1.0d0, ieee_quiet_nan)
+        value = ieee_value(1.0_real64, ieee_quiet_nan)
     end function ieee_nan
 
     !> The centroid of the reference cell PETSc maps every cell from.
     function reference_centroid(self) result(reference)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         real(real64) :: reference(PLANE_DIMENSION)
 
@@ -404,13 +411,13 @@ contains
         PetscErrorCode :: ierr
 
         call DMPlexIsSimplex(self%dm, is_simplex, ierr)
-        reference = 0.0d0
-        if (is_simplex .eqv. PETSC_TRUE) reference = -1.0d0/3.0d0
+        reference = 0.0_real64
+        if (is_simplex .eqv. PETSC_TRUE) reference = -1.0_real64/3.0_real64
     end function reference_centroid
 
     !> The accepted state as a local vector with its boundary values.
     subroutine refresh_local_solution(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscErrorCode :: ierr
@@ -425,7 +432,7 @@ contains
 
     !> Every output quantity at one reference point of one cell.
     subroutine sample_state(self, cell, reference, sample, ok)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscInt, intent(in) :: cell
         real(real64), intent(in) :: reference(PLANE_DIMENSION)
@@ -435,6 +442,7 @@ contains
         type(type_closure_response) :: response
         type(type_closure_tangents) :: tangents
         type(c_ptr) :: dm, local
+        type(type_petscfe_probe) :: probe
         real(c_double) :: points(PLANE_DIMENSION, 1), values(PLANE_DIMENSION, 1), divergence(1)
         real(c_double) :: gradients(PLANE_DIMENSION, 1, 1)
         real(real64) :: temperature_gradient(PLANE_DIMENSION), pressure_gradient(PLANE_DIMENSION)
@@ -443,25 +451,26 @@ contains
         integer(c_int) :: cerr
         PetscErrorCode :: ierr
 
-        sample = 0.0d0
+        sample = 0.0_real64
         ok = .false.
         dm = transfer(self%dm%v, dm)
+        call probe%initialize(dm)
         local = transfer(self%local_solution%v, local)
         points(:, 1) = reference
         cerr = 0
-        temperature_gradient = 0.0d0
-        pressure_gradient = 0.0d0
+        temperature_gradient = 0.0_real64
+        pressure_gradient = 0.0_real64
 
         sample(S_TEMPERATURE) = self%fixed_temperature
         if (self%temperature_field >= 0) then
-            call petscfe_evaluate_cell_gradient(dm, local, int(self%temperature_field, c_int), int(cell, c_int), &
+            call probe%evaluate_cell_gradient(local, int(self%temperature_field, c_int), int(cell, c_int), &
                                                 points, values(1:1, :), gradients, cerr)
             sample(S_TEMPERATURE) = self%temperature_scale*values(1, 1)
             temperature_gradient = self%temperature_scale*gradients(:, 1, 1)
         end if
         sample(S_PRESSURE) = self%fixed_pressure
         if (cerr == 0 .and. self%pressure_field >= 0) then
-            call petscfe_evaluate_cell_gradient(dm, local, int(self%pressure_field, c_int), int(cell, c_int), &
+            call probe%evaluate_cell_gradient(local, int(self%pressure_field, c_int), int(cell, c_int), &
                                                 points, values(1:1, :), gradients, cerr)
             sample(S_PRESSURE) = self%pressure_scale*values(1, 1)
             pressure_gradient = self%pressure_scale*gradients(:, 1, 1)
@@ -479,9 +488,9 @@ contains
         sample(S_HEAT_CAPACITY) = tangents%denthalpy_dtemperature
         sample(S_HYDRAULIC_CONDUCTIVITY) = response%relative_conductivity*closure_saturated_conductivity(slot)
 
-        flux = 0.0d0
+        flux = 0.0_real64
         if (self%flux_field >= 0) then
-            call petscfe_evaluate_cell(dm, local, int(self%flux_field, c_int), int(cell, c_int), points, values, &
+            call probe%evaluate_cell(local, int(self%flux_field, c_int), int(cell, c_int), points, values, &
                                        divergence, cerr)
             flux = self%flux_scale*values(:, 1)
             ok = cerr == 0
@@ -499,7 +508,7 @@ contains
 
     !> The closure slot and saturated inverse mobility of one cell.
     subroutine cell_coefficients(self, cell, slot, inverse_mobility)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscInt, intent(in) :: cell
         integer(int32), intent(inout) :: slot
@@ -522,22 +531,25 @@ contains
 
     !> Locate the observation points and open one file per requested variable.
     subroutine open_history(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        integer(int32) :: k, v, rank, mpi_ierr, status, count
+        integer(int32) :: k, v, rank, status, count
         character(len=8) :: code
         character(len=16) :: unit_name
+        character(len=:), allocatable :: observation_type, time_unit
+        character(len=:), allocatable :: variable_names(:)
+        type(type_coordinate_dp), allocatable :: coordinates(:)
 
-        associate (history => self%input%output_settings%history_output)
-            if (trim(history%observation_type) /= "coordinates") then
+        call self%input%get_history(observation_type, coordinates, variable_names, time_unit)
+        block
+            if (trim(observation_type) /= "coordinates") then
                 error stop "Observation points are given by coordinates; node ids do not survive the mesh distribution"
             end if
-            self%num_observations = min(size(history%coordinates), MAX_OBSERVATIONS)
+            self%num_observations = min(size(coordinates), MAX_OBSERVATIONS)
             do k = 1, self%num_observations
-                self%observations(k)%coordinate = [history%coordinates(k)%x, history%coordinates(k)%y, &
-                                                   history%coordinates(k)%z]
-                if (self%computation_type == COMP_TYPES%XZ_2D%ID) then
+                call coordinates(k)%to_array(self%observations(k)%coordinate)
+                if (self%computation_type == COMP_TYPES_XZ_2D) then
                     self%observations(k)%plane = self%observations(k)%coordinate([1, 3])
                 else
                     self%observations(k)%plane = self%observations(k)%coordinate([1, 2])
@@ -545,28 +557,28 @@ contains
                 self%observations(k)%cell = locate_cell(self, self%observations(k)%plane)
             end do
 
-            call MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpi_ierr)
-            allocate (self%series(size(history%variable_names)))
+            rank = self%comm%get_rank()
+            allocate (self%series(size(variable_names)))
             count = 0
-            do v = 1, size(history%variable_names)
-                if (.not. is_written(self, history%variable_names(v))) cycle
+            do v = 1, size(variable_names)
+                if (.not. is_written(self, variable_names(v))) cycle
                 count = count + 1
-                self%series(count)%variable = history%variable_names(v)
-                self%series(count)%width = merge(3, 1, trim(history%variable_names(v)) == "water_flux")
+                self%series(count)%variable = variable_names(v)
+                self%series(count)%width = merge(3, 1, trim(variable_names(v)) == "water_flux")
                 if (rank /= 0) cycle
-                call series_file(history%variable_names(v), code, unit_name)
+                call series_file(variable_names(v), code, unit_name)
                 open (newunit=self%series(count)%unit, file=self%output_directory//"obsf_"//trim(code)//".dat", &
                       status="replace", action="write", iostat=status)
                 if (status /= 0) error stop "An observation file could not be opened"
-                call write_history_header(self, self%series(count), unit_name, history%output_time_unit)
+                call write_history_header(self, self%series(count), unit_name, time_unit)
             end do
             self%series = self%series(:count)
-        end associate
+        end block
     end subroutine open_history
 
     !> The file code and unit of an observed variable, as the post-processing names them.
     pure subroutine series_file(name, code, unit_name)
-        implicit none
+        implicit none (type, external)
         character(len=*), intent(in) :: name
         character(len=8), intent(inout) :: code
         character(len=16), intent(inout) :: unit_name
@@ -594,7 +606,7 @@ contains
     end subroutine series_file
 
     subroutine write_history_header(self, series, unit_name, time_unit)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         type(type_history_series), intent(in) :: series
         character(len=*), intent(in) :: unit_name
@@ -633,31 +645,32 @@ contains
     !> A brute-force test of every local cell against its affine map; the
     !> observation points are few and located once.
     function locate_cell(self, plane) result(found)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         real(real64), intent(in) :: plane(PLANE_DIMENSION)
         PetscInt :: found
 
+        type(type_petscfe_probe) :: probe
         PetscInt :: cell, c_start, c_end
         PetscBool :: is_simplex
         PetscErrorCode :: ierr
         real(c_double) :: points(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1)
         integer(c_int) :: cerr
-        real(real64), parameter :: SLACK = 1.0d-10
+        real(real64), parameter :: SLACK = 1.0e-10_real64
 
         found = -1
         call DMPlexIsSimplex(self%dm, is_simplex, ierr)
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         points(:, 1) = plane
+        call probe%initialize(transfer(self%dm%v, c_ptr_null()))
         do cell = c_start, c_end - 1
-            call petscfe_reference_coordinates(transfer(self%dm%v, c_ptr_null()), int(cell, c_int), points, &
-                                               reference, cerr)
+            call probe%compute_reference_coordinates(int(cell, c_int), points, reference, cerr)
             if (cerr /= 0) cycle
             if (is_simplex .eqv. PETSC_TRUE) then
-                if (all(reference(:, 1) >= -1.0d0 - SLACK) .and. &
+                if (all(reference(:, 1) >= -1.0_real64 - SLACK) .and. &
                     sum(reference(:, 1)) <= SLACK) found = cell
             else
-                if (all(abs(reference(:, 1)) <= 1.0d0 + SLACK)) found = cell
+                if (all(abs(reference(:, 1)) <= 1.0_real64 + SLACK)) found = cell
             end if
             if (found >= 0) return
         end do
@@ -665,7 +678,7 @@ contains
 
     function c_ptr_null() result(pointer)
         use, intrinsic :: iso_c_binding, only: c_null_ptr
-        implicit none
+        implicit none (type, external)
         type(c_ptr) :: pointer
 
         pointer = c_null_ptr
@@ -673,41 +686,41 @@ contains
 
     !> One line per series: each observation sampled on the rank that holds it.
     subroutine write_history(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
+        type(type_petscfe_probe) :: probe
         real(real64) :: local(NUM_SAMPLES, MAX_OBSERVATIONS), total(NUM_SAMPLES, MAX_OBSERVATIONS)
         real(real64) :: held(MAX_OBSERVATIONS), holders(MAX_OBSERVATIONS)
         real(real64) :: reference(PLANE_DIMENSION, 1), values(3*MAX_OBSERVATIONS)
         real(c_double) :: points(PLANE_DIMENSION, 1)
-        integer(int32) :: k, s, rank, mpi_ierr, n
+        integer(int32) :: k, s, mpi_ierr, n
         integer(c_int) :: cerr
         logical :: ok
 
         n = self%num_observations
         if (n == 0 .or. size(self%series) == 0) return
         call refresh_local_solution(self)
-        local = 0.0d0
-        held = 0.0d0
+        local = 0.0_real64
+        held = 0.0_real64
+        call probe%initialize(transfer(self%dm%v, c_ptr_null()))
         do k = 1, n
             if (self%observations(k)%cell < 0) cycle
             points(:, 1) = self%observations(k)%plane
-            call petscfe_reference_coordinates(transfer(self%dm%v, c_ptr_null()), &
-                                               int(self%observations(k)%cell, c_int), points, reference, cerr)
+            call probe%compute_reference_coordinates(int(self%observations(k)%cell, c_int), points, reference, cerr)
             call sample_state(self, self%observations(k)%cell, reference(:, 1), local(:, k), ok)
             if (.not. ok) local(:, k) = ieee_nan()
-            held(k) = 1.0d0
+            held(k) = 1.0_real64
         end do
-        call MPI_Reduce(local, total, NUM_SAMPLES*MAX_OBSERVATIONS, MPI_DOUBLE_PRECISION, MPI_SUM, 0, &
-                        PETSC_COMM_WORLD, mpi_ierr)
-        call MPI_Reduce(held, holders, MAX_OBSERVATIONS, MPI_DOUBLE_PRECISION, MPI_SUM, 0, PETSC_COMM_WORLD, mpi_ierr)
-        call MPI_Comm_rank(PETSC_COMM_WORLD, rank, mpi_ierr)
-        if (rank /= 0) return
+        call self%comm%compute_root_sum(local, total, 0, mpi_ierr)
+        if (mpi_ierr == 0) call self%comm%compute_root_sum(held, holders, 0, mpi_ierr)
+        if (mpi_ierr /= 0) error stop "MPI could not gather the history samples"
+        if (self%comm%get_rank() /= 0) return
 
         do s = 1, size(self%series)
             do k = 1, n
-                if (holders(k) > 0.0d0) total(:, k) = total(:, k)/holders(k)
-                if (holders(k) <= 0.0d0) total(:, k) = ieee_nan()
+                if (holders(k) > 0.0_real64) total(:, k) = total(:, k)/holders(k)
+                if (holders(k) <= 0.0_real64) total(:, k) = ieee_nan()
                 if (self%series(s)%width == 3) then
                     values(3*k - 2:3*k) = physical_vector(self, total(S_FLUX_X:S_FLUX_Z, k))
                 else
@@ -725,13 +738,13 @@ contains
 
     !> A vector of the intrinsic plane in the project's (x, y, z).
     pure function physical_vector(self, plane) result(vector)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         real(real64), intent(in) :: plane(PLANE_DIMENSION)
         real(real64) :: vector(3)
 
-        vector = 0.0d0
-        if (self%computation_type == COMP_TYPES%XZ_2D%ID) then
+        vector = 0.0_real64
+        if (self%computation_type == COMP_TYPES_XZ_2D) then
             vector([1, 3]) = plane
         else
             vector([1, 2]) = plane
@@ -739,7 +752,7 @@ contains
     end function physical_vector
 
     module subroutine destroy_output(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscErrorCode :: ierr

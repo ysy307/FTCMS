@@ -1,8 +1,8 @@
 module core_constants_base
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
     use :: stdlib_optval, only:optval
     use :: stdlib_strings, only:strip
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_constant_id
@@ -72,7 +72,7 @@ module core_constants_base
 
 contains
     subroutine display_constant_id(self, unit_in)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         integer(int32), intent(in), optional :: unit_in
 
@@ -83,7 +83,7 @@ contains
     end subroutine display_constant_id
 
     pure elemental function eq_const_const_id(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         class(type_constant_id), intent(in) :: other
         logical :: is_equal
@@ -94,7 +94,7 @@ contains
     end function eq_const_const_id
 
     pure elemental function eq_id_const_id(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         integer(int32), intent(in) :: other
         logical :: is_equal
@@ -103,7 +103,7 @@ contains
     end function eq_id_const_id
 
     pure elemental function eq_name_const_id(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         character(len=*), intent(in) :: other
         logical :: is_equal
@@ -112,7 +112,7 @@ contains
     end function eq_name_const_id
 
     pure elemental function neq_const_const_id(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         class(type_constant_id), intent(in) :: other
         logical :: is_not_equal
@@ -121,7 +121,7 @@ contains
     end function neq_const_const_id
 
     pure elemental function neq_id_const_id(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         integer(int32), intent(in) :: other
         logical :: is_not_equal
@@ -130,7 +130,7 @@ contains
     end function neq_id_const_id
 
     pure elemental function neq_name_const_id(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_id), intent(in) :: self
         character(len=*), intent(in) :: other
         logical :: is_not_equal
@@ -139,7 +139,7 @@ contains
     end function neq_name_const_id
 
     subroutine display_constant(self, unit_in)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         integer(int32), intent(in), optional :: unit_in
 
@@ -151,7 +151,7 @@ contains
     end subroutine display_constant
 
     pure elemental function eq_const_const_value(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         class(type_constant_value), intent(in) :: other
         logical :: is_equal
@@ -164,7 +164,7 @@ contains
     end function eq_const_const_value
 
     pure elemental function eq_id_const_value(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         integer(int32), intent(in) :: other
         logical :: is_equal
@@ -173,7 +173,7 @@ contains
     end function eq_id_const_value
 
     pure elemental function eq_name_const_value(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         character(len=*), intent(in) :: other
         logical :: is_equal
@@ -182,7 +182,7 @@ contains
     end function eq_name_const_value
 
     pure elemental function neq_const_const_value(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         class(type_constant_value), intent(in) :: other
         logical :: is_not_equal
@@ -191,7 +191,7 @@ contains
     end function neq_const_const_value
 
     pure elemental function neq_id_const_value(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         integer(int32), intent(in) :: other
         logical :: is_not_equal
@@ -200,7 +200,7 @@ contains
     end function neq_id_const_value
 
     pure elemental function neq_name_const_value(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_value), intent(in) :: self
         character(len=*), intent(in) :: other
         logical :: is_not_equal
@@ -209,7 +209,7 @@ contains
     end function neq_name_const_value
 
     subroutine display_constant_error(self, unit_in)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         integer(int32), intent(in), optional :: unit_in
 
@@ -221,7 +221,7 @@ contains
     end subroutine display_constant_error
 
     pure elemental function eq_const_const_error(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         class(type_constant_error), intent(in) :: other
         logical :: is_equal
@@ -232,7 +232,7 @@ contains
     end function eq_const_const_error
 
     pure elemental function eq_id_const_error(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         integer(int32), intent(in) :: other
         logical :: is_equal
@@ -241,7 +241,7 @@ contains
     end function eq_id_const_error
 
     pure elemental function eq_name_const_error(self, other) result(is_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         character(len=*), intent(in) :: other
         logical :: is_equal
@@ -250,7 +250,7 @@ contains
     end function eq_name_const_error
 
     pure elemental function neq_const_const_error(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         class(type_constant_error), intent(in) :: other
         logical :: is_not_equal
@@ -259,7 +259,7 @@ contains
     end function neq_const_const_error
 
     pure elemental function neq_id_const_error(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         integer(int32), intent(in) :: other
         logical :: is_not_equal
@@ -268,7 +268,7 @@ contains
     end function neq_id_const_error
 
     pure elemental function neq_name_const_error(self, other) result(is_not_equal)
-        implicit none
+        implicit none (type, external)
         class(type_constant_error), intent(in) :: self
         character(len=*), intent(in) :: other
         logical :: is_not_equal

@@ -13,6 +13,10 @@ set(FYPP_INCLUDE_FILES
 
 set(FYPP_DEFAULT_OPTS
     --line-length=132
+    --line-numbering
+    --line-numbering-mode=full
+    --line-marker-format=std
+    --create-parents
 )
 
 # =====================================
@@ -24,14 +28,15 @@ function(preprocess preproc preprocopts srcext trgext srcfiles trgfiles)
     foreach(srcfile IN LISTS srcfiles)
         string(REGEX REPLACE "\\.${srcext}$" ".${trgext}" trgfile ${srcfile})
         add_custom_command(
-            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${trgfile}
-            COMMAND ${preproc}
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${trgfile}"
+            COMMAND "${preproc}"
             ${preprocopts}
-            -I${FYPP_INCLUDE_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/${srcfile}
-            ${CMAKE_CURRENT_BINARY_DIR}/${trgfile}
-            MAIN_DEPENDENCY ${CMAKE_CURRENT_SOURCE_DIR}/${srcfile}
-            DEPENDS ${FYPP_INCLUDE_FILES}
+            "-I${FYPP_INCLUDE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/${srcfile}"
+            "${CMAKE_CURRENT_BINARY_DIR}/${trgfile}"
+            MAIN_DEPENDENCY "${CMAKE_CURRENT_SOURCE_DIR}/${srcfile}"
+            DEPENDS ${FYPP_INCLUDE_FILES} "${preproc}" "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+            VERBATIM
         )
         list(APPEND _trgfiles ${CMAKE_CURRENT_BINARY_DIR}/${trgfile})
     endforeach()
@@ -59,6 +64,13 @@ function(fypp_F90 preprocopts fyppfiles F90files)
         "${fyppfiles}"
         _F90files
     )
+
+    # Associate outputs with a target in the same CMake directory as their rules.
+    string(SHA256 _group "${_F90files}")
+    set(_fypp_target "ftcms_fypp_${_group}")
+    add_custom_target("${_fypp_target}" DEPENDS ${_F90files})
+    set_property(GLOBAL APPEND PROPERTY FTCMS_FYPP_TARGETS "${_fypp_target}")
+
     set(${F90files} ${_F90files} PARENT_SCOPE)
 endfunction()
 

@@ -1,17 +1,20 @@
 submodule(materials_specific_heat) specific_heat_base
-    implicit none
+    implicit none (type, external)
 
 contains
 
     module subroutine initialize_holder_sphs(self, material_id, constitutive_info, water, ice)
-        implicit none
+        implicit none (type, external)
         class(holder_sphs), intent(inout) :: self
         integer(int32), intent(in) :: material_id
         type(type_config_constitutive), intent(in) :: constitutive_info
         type(type_iapws97), intent(in), target :: water
         type(type_iapws06), intent(in), target :: ice
+        integer(int32) :: num_phases
 
-        select case (constitutive_info%num_phases)
+        call constitutive_info%get_base_values(num_phases=num_phases)
+
+        select case (num_phases)
         case (1)
             allocate (type_sph_1phase :: self%p)
             call self%p%initialize(material_id, constitutive_info, water, ice)
@@ -30,7 +33,7 @@ contains
 
     module subroutine calc_sph_2(specific_heat_soil, phi_soil, &
                                  specific_heat_water, phi_water, specific_heat)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: specific_heat_soil
         real(real64), intent(in) :: phi_soil
         real(real64), intent(in) :: specific_heat_water
@@ -44,7 +47,7 @@ contains
     module subroutine calc_sph_3(specific_heat_soil, phi_soil, &
                                  specific_heat_water, phi_water, &
                                  specific_heat_ice, phi_ice, specific_heat)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: specific_heat_soil
         real(real64), intent(in) :: phi_soil
         real(real64), intent(in) :: specific_heat_water
@@ -63,7 +66,7 @@ contains
                                  specific_heat_water, phi_water, &
                                  specific_heat_ice, phi_ice, &
                                  specific_heat_vapor, phi_vapor, specific_heat)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: specific_heat_soil
         real(real64), intent(in) :: phi_soil
         real(real64), intent(in) :: specific_heat_water

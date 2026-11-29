@@ -7,7 +7,7 @@ add_library(SOLVER_CONSTITUTIVE STATIC)
 # Closed-form laws: SymPy states them, fypp expands them
 # ------------------------------------------------------------
 fypp_require_python_module(sympy)
-fypp_F90("-m;sympy.printing.fortran;-m;textwrap" "laws/constitutive_laws.fypp" CONSTITUTIVE_LAWS_GENERATED)
+fypp_F90("-m;sympy.printing.fortran;-m;textwrap;-m;re" "laws/constitutive_laws.fypp" CONSTITUTIVE_LAWS_GENERATED)
 
 # ------------------------------------------------------------
 # Sources
@@ -70,7 +70,6 @@ target_sources(SOLVER_CONSTITUTIVE PRIVATE
     models/phase_change/liquid_solid/gcc_interface.F90
     models/phase_change/liquid_solid/gcc_base.F90
     models/phase_change/liquid_solid/fusion.F90
-    models/phase_change/liquid_solid/chemical_potential.F90
     models/phase_change/liquid_vapor/vaporization.F90
     models/phase_change/segregation/segregation_potential.F90
     models/phase_change/phase_systems.F90

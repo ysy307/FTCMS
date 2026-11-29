@@ -6,12 +6,12 @@
 !> - Setting model parameters is called initialization (corresponding procedure: [[initialize(procedure)]])
 !> @endnote
 module models_wrf
-    use, intrinsic :: iso_fortran_env
+    use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only:type_config_wrf, SWCC_MODELS
     ! use :: module_core, only:WRF_BC, WRF_VG, WRF_KO, WRF_MVG, WRF_DURNER, WRF_DVGCH, &
     !     constitutive_UNIT_M, constitutive_UNIT_CM, constitutive_UNIT_PA
     use :: constitutive_constants, only:pi => circle_ratio, g => gravity_acceleration, rho_std => reference_water_density
-    implicit none
+    implicit none (type, external)
     private
 
     !-------------------------------------
@@ -28,15 +28,21 @@ module models_wrf
 
     !> Polymorphic wrapper/holder for WRF objects.
     type :: holder_wrfs
+        private
         class(abst_wrf), allocatable :: p
     contains
-        procedure, pass(self) :: initialize => initialize_holder_wrfs
+        procedure, public, pass(self) :: initialize => initialize_holder_wrfs
+        procedure, public, pass(self) :: calc => calc_holder_wrfs
+        procedure, public, pass(self) :: deriv => deriv_holder_wrfs
+        procedure, public, pass(self) :: calc_lscheme_capacity => calc_lscheme_capacity_holder_wrfs
+        procedure, public, pass(self) :: is_initialized => is_initialized_holder_wrfs
+        procedure, public, pass(self) :: is_set => is_set_holder_wrfs
     end type holder_wrfs
 
     interface
         !> Initialize the polymorphic holder with a specific material and its parameters.
         module subroutine initialize_holder_wrfs(self, config)
-            implicit none
+            implicit none (type, external)
             class(holder_wrfs), intent(inout) :: self
             type(type_config_wrf), intent(in) :: config
         end subroutine initialize_holder_wrfs
@@ -46,8 +52,20 @@ module models_wrf
     type, abstract :: abst_wrf
         private
         logical :: initialized = .false.
-        type(type_config_wrf) :: config
-        real(real64) :: pressure_capacity_bound = 0.0d0
+        !> The retention curve's parameters, copied from its input.
+        integer(int32) :: swcc_model = -1
+        real(real64) :: theta_r = 0.0_real64
+        real(real64) :: theta_s = 0.0_real64
+        real(real64) :: alpha1 = 0.0_real64
+        real(real64) :: n1 = 0.0_real64
+        real(real64) :: m1 = 0.0_real64
+        real(real64) :: h_crit = 0.0_real64
+        real(real64) :: alpha2 = 0.0_real64
+        real(real64) :: n2 = 0.0_real64
+        real(real64) :: m2 = 0.0_real64
+        real(real64) :: w1 = 0.0_real64
+        real(real64) :: w2 = 0.0_real64
+        real(real64) :: pressure_capacity_bound = 0.0_real64
     contains
         procedure, pass(self), public :: initialize => initialize_abst_wrf
         procedure(abst_calc_wrf), pass(self), public, deferred :: calc
@@ -61,7 +79,7 @@ module models_wrf
         !> Calculate water content based on pressure head.
         subroutine abst_calc_wrf(self, h, Qw)
             import :: abst_wrf, real64
-            implicit none
+            implicit none (type, external)
             class(abst_wrf), intent(in) :: self
             !> Pressure head, \(h\) [L]
             real(real64), intent(in) :: h
@@ -72,7 +90,7 @@ module models_wrf
         !> Calculate derivative of water content with respect to pressure head.
         subroutine abst_calc_wrf_derivative(self, h, dQw_dh)
             import :: abst_wrf, real64
-            implicit none
+            implicit none (type, external)
             class(abst_wrf), intent(in) :: self
             !> Pressure head, \(h\) [L]
             real(real64), intent(in) :: h
@@ -83,25 +101,25 @@ module models_wrf
 
     interface
         module subroutine initialize_abst_wrf(self, config)
-            implicit none
+            implicit none (type, external)
             class(abst_wrf), intent(inout) :: self
             type(type_config_wrf), intent(in) :: config
         end subroutine initialize_abst_wrf
 
         module pure function is_initialized_wrf(self) result(initialized)
-            implicit none
+            implicit none (type, external)
             class(abst_wrf), intent(in) :: self
             logical :: initialized
         end function is_initialized_wrf
 
         module subroutine calc_lscheme_capacity_wrf(self, capacity)
-            implicit none
+            implicit none (type, external)
             class(abst_wrf), intent(in) :: self
             real(real64), intent(inout) :: capacity
         end subroutine calc_lscheme_capacity_wrf
 
         module subroutine update_pressure_capacity_bound(self)
-            implicit none
+            implicit none (type, external)
             class(abst_wrf), intent(inout) :: self
         end subroutine update_pressure_capacity_bound
     end interface
@@ -109,43 +127,43 @@ module models_wrf
     !> Brooks-Corey model implementation.
     type, extends(abst_wrf) :: type_wrf_bc
     contains
-        procedure, pass(self) :: calc => calculate_wrf_bc
-        procedure, pass(self) :: deriv => calculate_wrf_bc_derivative
+        procedure, public, pass(self) :: calc => calculate_wrf_bc
+        procedure, public, pass(self) :: deriv => calculate_wrf_bc_derivative
     end type type_wrf_bc
 
     !> van Genuchten model implementation.
     type, extends(abst_wrf) :: type_wrf_vg
     contains
-        procedure, pass(self) :: calc => calculate_wrf_vg
-        procedure, pass(self) :: deriv => calculate_wrf_vg_derivative
+        procedure, public, pass(self) :: calc => calculate_wrf_vg
+        procedure, public, pass(self) :: deriv => calculate_wrf_vg_derivative
     end type type_wrf_vg
 
     !> Kosugi log-normal model implementation.
     type, extends(abst_wrf) :: type_wrf_ko
     contains
-        procedure, pass(self) :: calc => calculate_wrf_ko
-        procedure, pass(self) :: deriv => calculate_wrf_ko_derivative
+        procedure, public, pass(self) :: calc => calculate_wrf_ko
+        procedure, public, pass(self) :: deriv => calculate_wrf_ko_derivative
     end type type_wrf_ko
 
     !> Modified van Genuchten model (Vogel et al., 2001) implementation.
     type, extends(abst_wrf) :: type_wrf_mvg
     contains
-        procedure, pass(self) :: calc => calculate_wrf_mvg
-        procedure, pass(self) :: deriv => calculate_wrf_mvg_derivative
+        procedure, public, pass(self) :: calc => calculate_wrf_mvg
+        procedure, public, pass(self) :: deriv => calculate_wrf_mvg_derivative
     end type type_wrf_mvg
 
     !> Durner dual-porosity model implementation.
     type, extends(abst_wrf) :: type_wrf_durner
     contains
-        procedure, pass(self) :: calc => calculate_wrf_durner
-        procedure, pass(self) :: deriv => calculate_wrf_durner_derivative
+        procedure, public, pass(self) :: calc => calculate_wrf_durner
+        procedure, public, pass(self) :: deriv => calculate_wrf_durner_derivative
     end type type_wrf_durner
 
     !> Dual van Genuchten with Common Head model (Seki, 2023) implementation.
     type, extends(abst_wrf) :: type_wrf_dvgch
     contains
-        procedure, pass(self) :: calc => calculate_wrf_dvgch
-        procedure, pass(self) :: deriv => calculate_wrf_dvgch_derivative
+        procedure, public, pass(self) :: calc => calculate_wrf_dvgch
+        procedure, public, pass(self) :: deriv => calculate_wrf_dvgch_derivative
     end type type_wrf_dvgch
 
     interface
@@ -167,7 +185,7 @@ module models_wrf
         !> - Physically valid for \(\alpha > 0\) and \(n > 1\)
         !> @endnote
         module subroutine calculate_wrf_bc(self, h, Qw)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_bc), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: Qw
@@ -185,7 +203,7 @@ module models_wrf
         !> - Physically valid for \(\alpha > 0\) and \(n > 1\)
         !> @endnote
         module subroutine calculate_wrf_bc_derivative(self, h, dQw_dh)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_bc), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: dQw_dh
@@ -210,7 +228,7 @@ module models_wrf
         !> - Physically valid for \(\alpha>0\) and \(n>1\)
         !> @endnote
         module subroutine calculate_wrf_vg(self, h, Qw)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_vg), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: Qw
@@ -228,7 +246,7 @@ module models_wrf
         !> - Physically valid for \(\alpha>0\), \(n>1\)
         !> @endnote
         module subroutine calculate_wrf_vg_derivative(self, h, dQw_dh)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_vg), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: dQw_dh
@@ -253,7 +271,7 @@ module models_wrf
         !> - Physically valid for \(\sigma>0\)
         !> @endnote
         module subroutine calculate_wrf_ko(self, h, Qw)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_ko), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: Qw
@@ -271,7 +289,7 @@ module models_wrf
         !> - Physically valid for \(\sigma>0\)
         !> @endnote
         module subroutine calculate_wrf_ko_derivative(self, h, dQw_dh)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_ko), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: dQw_dh
@@ -288,7 +306,7 @@ module models_wrf
         !> - Physically valid for \(\alpha>0\), \(n>0\)
         !> @endnote
         module subroutine calculate_wrf_mvg(self, h, Qw)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_mvg), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: Qw
@@ -305,7 +323,7 @@ module models_wrf
         !> - Use same valid ranges as water content function
         !> @endnote
         module subroutine calculate_wrf_mvg_derivative(self, h, dQw_dh)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_mvg), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: dQw_dh
@@ -322,7 +340,7 @@ module models_wrf
         !> - Requires \(w_1 + w_2 = 1\)
         !> @endnote
         module subroutine calculate_wrf_durner(self, h, Qw)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_durner), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: Qw
@@ -339,7 +357,7 @@ module models_wrf
         !> - Use same valid ranges as water content function
         !> @endnote
         module subroutine calculate_wrf_durner_derivative(self, h, dQw_dh)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_durner), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: dQw_dh
@@ -356,7 +374,7 @@ module models_wrf
         !> - Assumes a common scaling parameter \(\alpha\) (common head)
         !> @endnote
         module subroutine calculate_wrf_dvgch(self, h, Qw)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_dvgch), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: Qw
@@ -373,11 +391,59 @@ module models_wrf
         !> - Use same valid ranges as water content function
         !> @endnote
         module subroutine calculate_wrf_dvgch_derivative(self, h, dQw_dh)
-            implicit none
+            implicit none (type, external)
             class(type_wrf_dvgch), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: dQw_dh
         end subroutine calculate_wrf_dvgch_derivative
     end interface
+
+contains
+
+    !> `calc` of the model this holder holds.
+    subroutine calc_holder_wrfs(self, h, Qw)
+        implicit none (type, external)
+        class(holder_wrfs), intent(in) :: self
+        real(real64), intent(in) :: h
+        real(real64), intent(inout) :: Qw
+
+        call self%p%calc(h, Qw)
+    end subroutine calc_holder_wrfs
+
+    !> `deriv` of the model this holder holds.
+    subroutine deriv_holder_wrfs(self, h, dQw_dh)
+        implicit none (type, external)
+        class(holder_wrfs), intent(in) :: self
+        real(real64), intent(in) :: h
+        real(real64), intent(inout) :: dQw_dh
+
+        call self%p%deriv(h, dQw_dh)
+    end subroutine deriv_holder_wrfs
+
+    !> `calc_lscheme_capacity` of the model this holder holds.
+    subroutine calc_lscheme_capacity_holder_wrfs(self, capacity)
+        implicit none (type, external)
+        class(holder_wrfs), intent(in) :: self
+        real(real64), intent(inout) :: capacity
+
+        call self%p%calc_lscheme_capacity(capacity)
+    end subroutine calc_lscheme_capacity_holder_wrfs
+
+    !> `is_initialized` of the model this holder holds.
+    pure function is_initialized_holder_wrfs(self) result(initialized)
+        implicit none (type, external)
+        class(holder_wrfs), intent(in) :: self
+        logical :: initialized
+
+        initialized = self%p%is_initialized()
+    end function is_initialized_holder_wrfs
+
+    !> Whether the holder holds a model.
+    pure logical function is_set_holder_wrfs(self)
+        implicit none (type, external)
+        class(holder_wrfs), intent(in) :: self
+
+        is_set_holder_wrfs = allocated(self%p)
+    end function is_set_holder_wrfs
 
 end module models_wrf

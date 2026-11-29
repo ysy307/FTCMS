@@ -1,22 +1,24 @@
-submodule(io_input_geometry) input_geometry_base
-    use :: io_input
-    implicit none
+submodule(io_input) input_geometry_base
+    use :: core_constants_ids, only: IC_METHODS_FROM_FILE, IC_TARGETS_COUNT
+    implicit none (type, external)
 contains
 !================================================================!
     ! Main initialization subroutine
     !================================================================!
-    module subroutine initialize_type_input_geometry(self)
-        implicit none
+    module subroutine initialize_type_input_geometry(self, input)
+        implicit none (type, external)
         class(type_input_geometry), intent(inout) :: self
+        class(abst_input), intent(in) :: input
 
         character(len=256), allocatable :: fields_to_read(:)
 
         character(len=256) :: fullpath
+        integer(int32) :: num_nodes, num_cells
 
-        select type (p => self%parent)
+        select type (p => input)
         type is (type_input)
 
-            call self%collect_fields_from_conditions(fields_to_read)
+            call self%collect_fields_from_conditions(input, fields_to_read)
 
             fullpath = trim(p%input_path)//trim(p%basic%geometry_settings%file_name)
 
@@ -36,8 +38,8 @@ contains
 
             call self%mesh%load(strip(fullpath), p%basic%simulation_settings%calculate_type)
 
-            call global_logger%log_message("Mesh read: nodes="//to_string(self%mesh%num_nodes) &
-                                           //", cells="//to_string(self%mesh%num_cells))
+            call self%mesh%get_size(num_nodes, num_cells)
+            call global_logger%log_message("Mesh read: nodes="//to_string(num_nodes)//", cells="//to_string(num_cells))
 
             ! Always deallocate here
             if (allocated(fields_to_read)) deallocate (fields_to_read)
@@ -46,29 +48,32 @@ contains
 
     end subroutine initialize_type_input_geometry
 
-    module subroutine collect_fields_from_conditions(self, field_list)
-        implicit none
+    module subroutine collect_fields_from_conditions(self, input, field_list)
+        implicit none (type, external)
         class(type_input_geometry), intent(inout) :: self
-        character(len=256), allocatable, intent(out) :: field_list(:)
+        class(abst_input), intent(in) :: input
+        character(len=256), allocatable, intent(inout) :: field_list(:)
 
-        character(len=256) :: temp_list(IC_TARGETS%NUM_ID)
+        character(len=256) :: temp_list(IC_TARGETS_COUNT)
         character(len=256) :: current_field_name
 
         integer(int32) :: num_fields, i, k
         logical :: is_duplicate
 
+        ! The list is replaced, not appended to.
+        if (allocated(field_list)) deallocate (field_list)
         num_fields = 0
 
-        select type (p => self%parent)
+        select type (p => input)
         type is (type_input)
             ! Loop over all initial conditions by index
-            do i = 1, IC_TARGETS%NUM_ID
+            do i = 1, IC_TARGETS_COUNT
 
                 ! Skip if this analysis type is not active
                 if (.not. p%basic%analysis_controls%is_active(i)) cycle
 
                 ! Process only if initial condition reads from file
-                if (p%conditions%initial_conditions%physics(i)%type == IC_METHODS%FROM_FILE%NAME) then
+                if (p%conditions%initial_conditions%physics(i)%type == IC_METHODS%to_name(IC_METHODS_FROM_FILE)) then
 
                     ! Check if field name is assigned
                     if (allocated(p%conditions%initial_conditions%physics(i)%field_name)) then

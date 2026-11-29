@@ -1,8 +1,9 @@
 submodule(physics_governing_hydraulic) hydraulic_base
-    implicit none
+    use :: core_constants_ids, only: CONSTITUTIVE_PROPERTIES_DENSITY
+    implicit none (type, external)
 contains
     module subroutine initialize_type_hydraulic(self, input, active_region_ids)
-        implicit none
+        implicit none (type, external)
         class(type_hydraulic), intent(inout) :: self
         type(type_input), intent(in) :: input
         integer(int32), intent(in) :: active_region_ids(:)
@@ -20,7 +21,7 @@ contains
 
         ! Initialize thermal physics components
 
-        num_materials = input%basic%num_materials
+        num_materials = input%get_num_materials()
         num_active_materials = size(active_region_ids)
 
         allocate (density_info(num_active_materials))
@@ -31,7 +32,7 @@ contains
         do j = 1, num_active_materials
             material_idx = 0
             do i = 1, num_materials
-                if (input%basic%materials(i)%id == active_region_ids(j)) then
+                if (input%get_material_id(i) == active_region_ids(j)) then
                     material_idx = i
                     exit
                 end if
@@ -48,7 +49,7 @@ contains
 
             call density_info(j)%reset()
 
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES%DENSITY, &
+            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_DENSITY, &
                                           density_info(j))
             call input_translator%execute(input, material_idx, wrf_model_info(j))
             call input_translator%execute(input, material_idx, hcf_model_info(j))
@@ -58,26 +59,26 @@ contains
         ! The specific storage of each active region, in the order the
         ! configurations are given, so that construction below is the same for a
         ! project and for a caller that holds the configurations already.
-        allocate (storage_info(num_active_materials), source=0.0d0)
+        allocate (storage_info(num_active_materials), source=0.0_real64)
         do j = 1, num_active_materials
             material_idx = 0
             do i = 1, num_materials
-                if (input%basic%materials(i)%id == active_region_ids(j)) then
+                if (input%get_material_id(i) == active_region_ids(j)) then
                     material_idx = i
                     exit
                 end if
             end do
             if (material_idx == 0 .and. num_materials == 1) material_idx = 1
             if (material_idx > 0) then
-                storage_info(j) = input%basic%materials(material_idx)%hydraulic_storage%specific_storage
+                storage_info(j) = input%get_specific_storage(material_idx)
             end if
         end do
 
         call self%initialize_from_configs(active_region_ids, density_info, wrf_model_info, &
                                           hcf_model_info, gcc_model_info, storage_info, &
-                                          input%basic%simulation_settings%calculate_type, &
-                                          input%basic%simulation_settings%calculate_dimension, &
-                                          input%basic%analysis_controls%enable_vapor_transport)
+                                          input%get_computation_type(), &
+                                          input%get_computation_dimension(), &
+                                          input%is_vapor_transport_enabled())
 
     end subroutine initialize_type_hydraulic
 
@@ -85,7 +86,7 @@ contains
                                                              configs_density, configs_wrf, configs_hcf, configs_gcc, &
                                                              specific_storage, computation_type, computation_dimension, &
                                                              enable_vapor_transport)
-        implicit none
+        implicit none (type, external)
         class(type_hydraulic), intent(inout) :: self
         integer(int32), intent(in) :: active_region_ids(:)
         type(type_config_constitutive), intent(in) :: configs_density(:)
@@ -117,7 +118,7 @@ contains
 
         if (allocated(self%specific_storage)) deallocate (self%specific_storage)
         if (num_active_materials > 0) then
-            allocate (self%specific_storage(maxval(active_region_ids)), source=0.0d0)
+            allocate (self%specific_storage(maxval(active_region_ids)), source=0.0_real64)
             do i = 1, num_active_materials
                 self%specific_storage(active_region_ids(i)) = specific_storage(i)
             end do
@@ -130,7 +131,7 @@ contains
     end subroutine initialize_type_hydraulic_from_configs
 
     module pure function is_vapor_transport_enabled_hydraulic(self) result(enabled)
-        implicit none
+        implicit none (type, external)
         class(type_hydraulic), intent(in) :: self
         logical :: enabled
 

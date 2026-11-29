@@ -18,6 +18,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 
 # カスタムモジュールの読み込み
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+include(StrictFortran)
 include(Toolchain OPTIONAL)
 include(fypp OPTIONAL)
 
@@ -121,6 +122,9 @@ if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(test)
 endif()
+
+include(ArchitectureCheck)
+ftcms_add_fortran_check()
 
 set(CPACK_PACKAGE_NAME "FTCMS")
 set(CPACK_PACKAGE_FILE_NAME "FTCMS-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")

@@ -1,5 +1,5 @@
 submodule(boundary_strategy) strategy_robin
-    implicit none
+    implicit none (type, external)
 contains
 
     !> Exchange with a medium, \(q_\mathrm{in}=-h(u)\,(u-u_\infty)\).
@@ -12,7 +12,7 @@ contains
     !>
     !> as a contact whose resistance changes when the surface freezes.
     module subroutine evaluate_robin_bc(self, current_time, u_curr, result)
-        implicit none
+        implicit none (type, external)
         class(type_bc_robin), intent(inout) :: self
         real(real64), intent(in) :: current_time
         real(real64), intent(in) :: u_curr
@@ -25,14 +25,14 @@ contains
         call result%initialize()
 
         coefficient = values(1)
-        slope = 0.0d0
-        if (values(5) > 0.0d0) then
-            fraction = (u_curr - values(4))/values(5) + 0.5d0
-            if (fraction <= 0.0d0) then
+        slope = 0.0_real64
+        if (values(5) > 0.0_real64) then
+            fraction = (u_curr - values(4))/values(5) + 0.5_real64
+            if (fraction <= 0.0_real64) then
                 coefficient = values(3)
-            else if (fraction < 1.0d0) then
-                coefficient = values(3) + (values(1) - values(3))*fraction**2*(3.0d0 - 2.0d0*fraction)
-                slope = (values(1) - values(3))*6.0d0*fraction*(1.0d0 - fraction)/values(5)
+            else if (fraction < 1.0_real64) then
+                coefficient = values(3) + (values(1) - values(3))*fraction**2*(3.0_real64 - 2.0_real64*fraction)
+                slope = (values(1) - values(3))*6.0_real64*fraction*(1.0_real64 - fraction)/values(5)
             end if
         end if
 

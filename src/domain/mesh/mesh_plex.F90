@@ -6,14 +6,26 @@
 !> read, converted once to the analysis plane and distributed.
 module domain_mesh_plex
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use petscdmplex
+    use, intrinsic :: iso_c_binding, only: c_bool, c_double, c_int32_t
+    use petscdmplex, only: DMCreateLabel, DMDestroy, DMGetCoordinateDim, DMGetCoordinateSection, DMGetCoordinatesLocal, &
+            DMGetDimension, DMGetLabelValue, DMHasLabel, DMPlexCreateFromCellListPetsc, DMPlexCreateFromFile, DMPlexDistribute, &
+            DMPlexGetCone, DMPlexGetConeSize, DMPlexGetDepthStratum, DMPlexGetHeightStratum, DMPlexGetJoin, &
+            DMPlexGetPartitioner, DMPlexRestoreCone, DMPlexRestoreJoin, DMPlexSetRefinementUniform, DMRefine, DMSetLabelValue, &
+            PETSC_COMM_WORLD, PETSC_FALSE, PETSC_NULL_CHARACTER, PETSC_NULL_DM, PETSC_NULL_OPTIONS, &
+            PETSC_NULL_SF, PETSC_TRUE, PetscInitialize, PetscInitialized, PetscOptionsClearValue, PetscOptionsGetInt, &
+            PetscOptionsHasName, PetscOptionsSetValue, PETSCPARTITIONERPARMETIS, PetscPartitionerSetFromOptions, &
+            PetscPartitionerSetType, PetscSectionGetDof, PetscSectionGetOffset, tDM, tPetscPartitioner, tPetscSection, tVec, &
+            VecGetArrayRead, VecRestoreArrayRead
+    use :: core_parallel_mpi, only: type_communicator
     use :: module_core, only:COMP_TYPES
-    implicit none
+    use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XZ_2D
+    implicit none (type, external)
     private
 
     public :: type_mesh_plex
 
     type :: type_mesh_plex
+        private
         DM :: dm
         logical :: loaded = .false.
         integer(int32) :: dimension = 0
@@ -24,6 +36,7 @@ module domain_mesh_plex
         procedure, public :: load => load_mesh_plex
         procedure, public :: destroy => destroy_mesh_plex
         procedure, public :: get_dm => get_dm_mesh_plex
+        procedure, public, pass(self) :: get_size => get_size_mesh_plex
     end type type_mesh_plex
 
 contains
@@ -31,7 +44,7 @@ contains
     !> Read a Gmsh file and distribute it. PETSc chooses the partition and keeps
     !> the physical groups as the "Cell Sets" and "Face Sets" labels.
     subroutine load_mesh_plex(self, file_name, computation_type)
-        implicit none
+        implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
         character(*), intent(in) :: file_name
         !> `COMP_TYPES` id of the analysis; a 2D analysis gets its plane's two
@@ -40,7 +53,7 @@ contains
 
         PetscErrorCode :: ierr
         DM :: distributed, refined
-        PetscMPIInt :: num_procs
+        type(type_communicator) :: world
         PetscBool :: ready, refine_found, spacedim_given
         PetscInt :: raw_dimension, refine_levels, level, p_start, p_end
 
@@ -98,8 +111,8 @@ contains
             end do
         end if
 
-        call MPI_Comm_size(PETSC_COMM_WORLD, num_procs, ierr)
-        if (num_procs > 1) then
+        call world%initialize(PETSC_COMM_WORLD)
+        if (world%get_size() > 1) then
             call choose_partitioner(self%dm)
             call DMPlexDistribute(self%dm, 0, PETSC_NULL_SF, distributed, ierr)
             if (ierr == 0 .and. distributed%v /= PETSC_NULL_DM%v) then
@@ -123,7 +136,7 @@ contains
     !> `-petscpartitioner_type` still overrides it, and a PETSc built without
     !> ParMETIS keeps its own default.
     subroutine choose_partitioner(dm)
-        implicit none
+        implicit none (type, external)
         DM, intent(inout) :: dm
 
         PetscPartitioner :: partitioner
@@ -149,7 +162,7 @@ contains
     !> `error stop` on vertices off the plane, mixed cell shapes, a cell of no
     !> area, or a failing PETSc call.
     subroutine convert_to_plane(self, computation_type)
-        implicit none
+        implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
         integer(int32), intent(in) :: computation_type
 
@@ -169,6 +182,7 @@ contains
         integer(int32) :: edge_vertices(2, 4)
         logical :: used(4)
         real(real64) :: area, reference, extent
+        type(type_communicator) :: world
 
         call DMGetDimension(self%dm, dimension, ierr)
         if (ierr == 0) call DMGetCoordinateDim(self%dm, coordinate_dimension, ierr)
@@ -176,10 +190,10 @@ contains
         if (dimension /= 2 .or. coordinate_dimension /= 3) return
 
         select case (computation_type)
-        case (COMP_TYPES%XY_2D%ID)
+        case (COMP_TYPES_XY_2D)
             axes = [1, 2]
             dropped = 3
-        case (COMP_TYPES%XZ_2D%ID)
+        case (COMP_TYPES_XZ_2D)
             axes = [1, 3]
             dropped = 2
         case default
@@ -196,8 +210,8 @@ contains
         num_vertices = v_end - v_start
 
         allocate (points(max(1, 2*num_vertices)))
-        reference = 0.0d0
-        extent = 0.0d0
+        reference = 0.0_real64
+        extent = 0.0_real64
         call VecGetArrayRead(coordinates, xyz, ierr)
         if (ierr /= 0) error stop "PETSc could not read the mesh coordinates"
         do point = v_start, v_end - 1
@@ -211,7 +225,7 @@ contains
         end do
         do point = v_start, v_end - 1
             call PetscSectionGetOffset(coordinate_section, point, offset, ierr)
-            if (abs(xyz(offset + dropped) - reference) > 1.0d-9*max(extent, 1.0d0)) then
+            if (abs(xyz(offset + dropped) - reference) > 1.0e-9_real64*max(extent, 1.0_real64)) then
                 error stop "The mesh has vertices off the plane of its computation type"
             end if
         end do
@@ -255,20 +269,22 @@ contains
             if (found /= corners .or. (found /= 3 .and. found /= 4)) then
                 error stop "The mesh mixes cell shapes or has cells of neither three nor four vertices"
             end if
-            area = 0.0d0
+            area = 0.0_real64
             do k = 1, found
                 l = mod(k, found) + 1
                 area = area + points(2*listed(k) + 1)*points(2*listed(l) + 2) &
                        - points(2*listed(l) + 1)*points(2*listed(k) + 2)
             end do
-            if (area == 0.0d0) error stop "The mesh has a cell of no area in its plane"
-            if (area < 0.0d0) listed(2:found) = listed(found:2:-1)
+            if (area == 0.0_real64) error stop "The mesh has a cell of no area in its plane"
+            if (area < 0.0_real64) listed(2:found) = listed(found:2:-1)
             cell_vertices(corners*(point - c_start) + 1:corners*(point - c_start + 1)) = listed(1:found)
         end do
 
         ! Only the rank that read the file has cells; the others must still
         ! agree on the cell shape and on which labels exist.
-        call MPI_Allreduce(MPI_IN_PLACE, corners, 1, MPIU_INTEGER, MPI_MAX, PETSC_COMM_WORLD, ierr)
+        call world%initialize(PETSC_COMM_WORLD)
+        call world%compute_global_max(corners, ierr)
+        if (ierr /= 0) error stop "MPI could not agree on the cell shape"
         call DMPlexCreateFromCellListPetsc(PETSC_COMM_WORLD, 2, num_cells, &
                                            num_vertices, corners, PETSC_TRUE, &
                                            cell_vertices, 2, points, plane, ierr)
@@ -282,7 +298,8 @@ contains
             call DMHasLabel(self%dm, trim(LABELS(l)), has_label, ierr)
             if (ierr /= 0) error stop "PETSc could not query a mesh label"
             labelled = merge(1_int32, 0_int32, has_label .eqv. PETSC_TRUE)
-            call MPI_Allreduce(MPI_IN_PLACE, labelled, 1, MPI_INTEGER, MPI_MAX, PETSC_COMM_WORLD, ierr)
+            call world%compute_global_max(labelled, ierr)
+            if (ierr /= 0) error stop "MPI could not agree on the mesh labels"
             if (labelled == 0) cycle
             call DMCreateLabel(plane, trim(LABELS(l)), ierr)
             if (has_label .neqv. PETSC_TRUE) cycle
@@ -334,7 +351,7 @@ contains
     !> cells, so the elements are silently wrong. A mesh that cannot be read
     !> correctly is refused here instead.
     subroutine reject_unsupported_coordinates(self, file_name)
-        implicit none
+        implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
         character(*), intent(in) :: file_name
 
@@ -377,7 +394,7 @@ contains
     end subroutine reject_unsupported_coordinates
 
     subroutine destroy_mesh_plex(self)
-        implicit none
+        implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
         PetscErrorCode :: ierr
 
@@ -387,10 +404,20 @@ contains
     end subroutine destroy_mesh_plex
 
     function get_dm_mesh_plex(self) result(dm)
-        implicit none
+        implicit none (type, external)
         class(type_mesh_plex), intent(in) :: self
         DM :: dm
         dm = self%dm
     end function get_dm_mesh_plex
+
+    !> Vertices and cells of this rank's part of the mesh.
+    subroutine get_size_mesh_plex(self, num_nodes, num_cells)
+        implicit none (type, external)
+        class(type_mesh_plex), intent(in) :: self
+        integer(int32), intent(inout) :: num_nodes, num_cells
+
+        num_nodes = self%num_nodes
+        num_cells = self%num_cells
+    end subroutine get_size_mesh_plex
 
 end module domain_mesh_plex

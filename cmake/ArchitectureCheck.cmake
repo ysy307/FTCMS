@@ -1,0 +1,10 @@
+include_guard(GLOBAL)
+
+function(ftcms_add_fortran_check)
+    get_property(_fypp_targets GLOBAL PROPERTY FTCMS_FYPP_TARGETS)
+    if(_fypp_targets)
+        fortran_check_add_target(GENERATED_TARGETS ${_fypp_targets})
+    else()
+        fortran_check_add_target()
+    endif()
+endfunction()

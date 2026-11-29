@@ -35,7 +35,11 @@ module core_types
 
     use :: core_types_utils_datetime, only: &
         type_datetime
-    implicit none
-    public
-
+    implicit none (type, external)
+    private
+    public :: abst_config, type_config_bc, type_config_ic, type_config_output_manager, type_config_time, type_config_time_ats, &
+            abst_config_physics_model, abst_config_physics_material, type_config_wrf, type_config_hcf, type_config_gcc, &
+            type_config_constitutive, type_coordinate_dp, type_coordinate_int, type_coordinate_array_dp, &
+            type_coordinate_array_int, type_state, type_state_thc, type_meteorology, type_meteorology_data, type_solar_system, &
+            type_datetime
 end module core_types

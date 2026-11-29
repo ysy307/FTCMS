@@ -1,171 +1,118 @@
 #:include "constants.fypp"
 
+!> Value groups: identifiers that carry a unit symbol and a conversion factor.
 !>
-!> Module defining various constant ID groups
-!>
+!> Each identifier is a named constant <GROUP>_<ITEM>; the group object gives its
+!> name, its unit symbol and its value in the group's base unit.
 module core_constants_values
-    use, intrinsic :: iso_fortran_env
-    use :: stdlib_strings, only:strip
-    use :: stdlib_ascii, only:to_lower
-    use :: core_constants_base, only:type_constant_value
-    implicit none
+    use, intrinsic :: iso_fortran_env, only: int32, real64
+    use :: stdlib_strings, only: strip
+    use :: stdlib_ascii, only: to_lower
+    implicit none (type, external)
     private
 
     #:for group in constant_value_groups
-    !> ${group['description']}$ group of constants
-    type :: ${group['type_name']}$
-        !> Group name
-        character(len=32) :: group = "${group['category']}$"
-        #:for item in group['items']
-        !> ${group['description']}$ in ${item[1]}$
-        type(type_constant_value) :: ${item[0]}$ = type_constant_value("${group['category']}$", "${item[1]}$", ${item[2]}$, "${item[3]}$", ${item[4]}$d0)
-        #:endfor
-        !> Number of constants in ${group['description']}$
-        integer(int32) :: NUM_ID = ${len(group['items'])}$
+    #:for item in group['items']
+    !> ${group['description']}$: ${item[1]}$.
+    integer(int32), parameter, public :: ${group['obj_name']}$_${item[0]}$ = ${item[2]}$
+    #:endfor
+    !> Number of identifiers in ${group['description']}$.
+    integer(int32), parameter, public :: ${group['obj_name']}$_COUNT = ${len(group['items'])}$
+
+    !> ${group['description']}$: names, unit symbols and values of the identifiers.
+    type, public :: ${group['type_name']}$
     contains
         procedure, public, pass(self) :: to_id => to_id_${group['suffix']}$
         procedure, public, pass(self) :: to_name => to_name_${group['suffix']}$
-        procedure, private, pass(self) :: to_object_from_id => to_object_from_id_${group['suffix']}$
-        procedure, private, pass(self) :: to_object_from_name => to_object_from_name_${group['suffix']}$
-        generic, public :: to_object => to_object_from_id, to_object_from_name
-        procedure, public, pass(self) :: in_group => in_group_${group['suffix']}$
-        procedure, public, pass(self) :: is_valid => is_valid_${group['suffix']}$
+        procedure, public, pass(self) :: symbol => symbol_${group['suffix']}$
+        procedure, public, pass(self) :: value => value_${group['suffix']}$
     end type ${group['type_name']}$
 
+    !> The ${group['description']}$ group.
     type(${group['type_name']}$), parameter, public :: ${group['obj_name']}$ = ${group['type_name']}$()
 
     #:endfor
-
 contains
     #:for group in constant_value_groups
-    !> Convert name to ID in ${group['description']}$
+    !> The identifier a name stands for in ${group['description']}$, or -1.
     pure function to_id_${group['suffix']}$(self, name) result(id)
-        implicit none
-        !> ${group['description']}$ instance
+        implicit none (type, external)
+        !> ${group['description']}$ group
         class(${group['type_name']}$), intent(in) :: self
-        !> Name of the constant
+        !> Name as written in the input, in any case
         character(len=*), intent(in) :: name
-        !> ID of the constant
+        !> Identifier of the name
         integer(int32) :: id
 
-        character(len=:), allocatable :: lname
-
-        lname = strip(to_lower(name))
-
-        #:for i, item in enumerate(group['items'])
-        ${'if' if i == 0 else 'else if'}$ (lname == strip(to_lower(self%${item[0]}$%name))) then
-            id = self%${item[0]}$%ID
+        select case (strip(to_lower(name)))
+        #:for item in group['items']
+        case ("${item[1]}$")
+            id = ${group['obj_name']}$_${item[0]}$
         #:endfor
-        else
+        case default
             id = -1
-        end if
-
+        end select
     end function to_id_${group['suffix']}$
 
-    !> Convert ID to name in ${group['description']}$
+    !> The name of an identifier in ${group['description']}$, or "unknown".
     pure function to_name_${group['suffix']}$(self, id) result(name)
-        implicit none
-        !> ${group['description']}$ instance
+        implicit none (type, external)
+        !> ${group['description']}$ group
         class(${group['type_name']}$), intent(in) :: self
-        !> ID of the constant
+        !> Identifier
         integer(int32), intent(in) :: id
-        !> Name of the constant
+        !> Name of the identifier
         character(len=:), allocatable :: name
 
-        #:for i, item in enumerate(group['items'])
-        ${'if' if i == 0 else 'else if'}$ (id == self%${item[0]}$%ID) then
-            name = self%${item[0]}$%name
+        select case (id)
+        #:for item in group['items']
+        case (${group['obj_name']}$_${item[0]}$)
+            name = "${item[1]}$"
         #:endfor
-        else
+        case default
             name = "unknown"
-        end if
-
+        end select
     end function to_name_${group['suffix']}$
 
-    !> Convert ID to object in ${group['description']}$
-    pure function to_object_from_id_${group['suffix']}$(self, id) result(object)
-        implicit none
-        !> ${group['description']}$ instance
+    !> The unit symbol of an identifier in ${group['description']}$, or "unknown".
+    pure function symbol_${group['suffix']}$(self, id) result(symbol)
+        implicit none (type, external)
+        !> ${group['description']}$ group
         class(${group['type_name']}$), intent(in) :: self
-        !> ID of the constant
+        !> Identifier
         integer(int32), intent(in) :: id
-        !> Constant object
-        type(type_constant_value) :: object
+        !> Unit symbol
+        character(len=:), allocatable :: symbol
 
-        #:for i, item in enumerate(group['items'])
-        ${'if' if i == 0 else 'else if'}$ (id == self%${item[0]}$%ID) then
-            object = self%${item[0]}$
+        select case (id)
+        #:for item in group['items']
+        case (${group['obj_name']}$_${item[0]}$)
+            symbol = "${item[3]}$"
         #:endfor
-        else
-            object = type_constant_value("${group['category']}$", "unknown", -1, "unknown", 0.0d0)
-        end if
+        case default
+            symbol = "unknown"
+        end select
+    end function symbol_${group['suffix']}$
 
-    end function to_object_from_id_${group['suffix']}$
-
-    !> Convert name to object in ${group['description']}$
-    pure function to_object_from_name_${group['suffix']}$(self, name) result(object)
-        implicit none
-        !> ${group['description']}$ instance
+    !> The value of an identifier in the base unit of ${group['description']}$, or 0.
+    pure function value_${group['suffix']}$(self, id) result(value)
+        implicit none (type, external)
+        !> ${group['description']}$ group
         class(${group['type_name']}$), intent(in) :: self
-        !> Name of the constant
-        character(len=*), intent(in) :: name
-        !> Constant object
-        type(type_constant_value) :: object
+        !> Identifier
+        integer(int32), intent(in) :: id
+        !> Value in the base unit
+        real(real64) :: value
 
-        character(len=:), allocatable :: lname
-
-        lname = strip(to_lower(name))
-
-        #:for i, item in enumerate(group['items'])
-        ${'if' if i == 0 else 'else if'}$ (lname == strip(to_lower(self%${item[0]}$%name))) then
-            object = self%${item[0]}$
+        select case (id)
+        #:for item in group['items']
+        case (${group['obj_name']}$_${item[0]}$)
+            value = ${item[4]}$_real64
         #:endfor
-        else
-            object = type_constant_value("${group['category']}$", "unknown", -1, "unknown", 0.0d0)
-        end if
-
-    end function to_object_from_name_${group['suffix']}$
-
-    !> Check if object belongs to ${group['description']}$
-    pure function in_group_${group['suffix']}$(self, object) result(is_in)
-        implicit none
-        !> ${group['description']}$ instance
-        class(${group['type_name']}$), intent(in) :: self
-        !> Constant object to check
-        type(type_constant_value), intent(in) :: object
-        !> `True` if object belongs to the group
-        logical :: is_in
-
-        is_in = .false.
-
-        if (strip(to_lower(object%group)) == strip(to_lower(self%group))) then
-            is_in = .true.
-        else
-            is_in = .false.
-        end if
-    end function in_group_${group['suffix']}$
-
-    !> Check if object is in ${group['description']}$
-    pure function is_valid_${group['suffix']}$(self, object) result(is_valid)
-        implicit none
-        !> ${group['description']}$ instance
-        class(${group['type_name']}$), intent(in) :: self
-        !> Constant object to check
-        type(type_constant_value), intent(in) :: object
-        !> `True` if object is in the group
-        logical :: is_valid
-
-        is_valid = self%in_group(object)
-
-        if (.not. is_valid) return
-
-        if (object%ID < ${group['id_range'][0]}$ .or. object%ID > ${group['id_range'][1]}$) then
-            is_valid = .false.
-        else
-            is_valid = .true.
-        end if
-
-    end function is_valid_${group['suffix']}$
+        case default
+            value = 0.0_real64
+        end select
+    end function value_${group['suffix']}$
 
     #:endfor
 end module core_constants_values

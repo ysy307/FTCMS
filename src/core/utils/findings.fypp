@@ -20,7 +20,7 @@
 module core_findings
     use, intrinsic :: iso_fortran_env, only: int8, int16, int32, int64, real32, real64, real128
     use :: stdlib_optval, only:optval
-    implicit none
+    implicit none (type, external)
     private
 
     public :: binary_find
@@ -49,6 +49,7 @@ contains
         !> Finds an ${k}$ value (Lower Bound).
         pure function binary_find_${k}$ (value, array, start_index, end_index, &
                                          max_iter, return_insertion) result(idx)
+            implicit none (type, external)
             integer(${k}$), intent(in) :: value
             integer(${k}$), intent(in) :: array(:)
             integer(${idx_k}$), intent(in), optional :: start_index
@@ -100,6 +101,7 @@ contains
         !> Finds a ${k}$ value (Lower Bound) with tolerance.
         pure function binary_find_${k}$ (value, array, start_index, end_index, &
                                          tol, max_iter, return_insertion) result(idx)
+            implicit none (type, external)
             real(${k}$), intent(in) :: value
             real(${k}$), intent(in) :: array(:)
             integer(${idx_k}$), intent(in), optional :: start_index, end_index, max_iter

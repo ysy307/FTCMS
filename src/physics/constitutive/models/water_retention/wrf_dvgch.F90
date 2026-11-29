@@ -1,38 +1,38 @@
 submodule(models_wrf) wrf_dvgch
-    implicit none
+    implicit none (type, external)
 contains
     module subroutine calculate_wrf_dvgch(self, h, Qw)
-        implicit none
+        implicit none (type, external)
         class(type_wrf_dvgch), intent(in) :: self
         real(real64), intent(in) :: h
         real(real64), intent(inout) :: Qw
 
-        if (h < 0.0d0) then
-            Qw = self%config%theta_r + (self%config%theta_s - self%config%theta_r) * &
-                 (self%config%w1 * (1.0d0 + abs(self%config%alpha1 * h)**self%config%n1)**(-self%config%m1) &
-                  + self%config%w2 * (1.0d0 + abs(self%config%alpha1 * h)**self%config%n2)**(-self%config%m2))
+        if (h < 0.0_real64) then
+            Qw = self%theta_r + (self%theta_s - self%theta_r) * &
+                 (self%w1 * (1.0_real64 + abs(self%alpha1 * h)**self%n1)**(-self%m1) &
+                  + self%w2 * (1.0_real64 + abs(self%alpha1 * h)**self%n2)**(-self%m2))
         else
-            Qw = self%config%theta_s
+            Qw = self%theta_s
         end if
 
     end subroutine calculate_wrf_dvgch
 
     module subroutine calculate_wrf_dvgch_derivative(self, h, dQw_dh)
-        implicit none
+        implicit none (type, external)
         class(type_wrf_dvgch), intent(in) :: self
         real(real64), intent(in) :: h
         real(real64), intent(inout) :: dQw_dh
 
-        if (h < 0.0d0) then
-            dQw_dh = (self%config%theta_s - self%config%theta_r) * &
-                     (self%config%w1 * self%config%alpha1**self%config%n1 * &
-                      self%config%m1 * self%config%n1 * (-h)**(self%config%n1 - 1.0d0) * &
-                      (1.0d0 + (-self%config%alpha1 * h)**self%config%n1)**(-self%config%m1 - 1.0d0) &
-                      + self%config%w2 * self%config%alpha1**self%config%n2 * &
-                      self%config%m2 * self%config%n2 * (-h)**(self%config%n2 - 1.0d0) * &
-                      (1.0d0 + (-self%config%alpha1 * h)**self%config%n2)**(-self%config%m2 - 1.0d0))
+        if (h < 0.0_real64) then
+            dQw_dh = (self%theta_s - self%theta_r) * &
+                     (self%w1 * self%alpha1**self%n1 * &
+                      self%m1 * self%n1 * (-h)**(self%n1 - 1.0_real64) * &
+                      (1.0_real64 + (-self%alpha1 * h)**self%n1)**(-self%m1 - 1.0_real64) &
+                      + self%w2 * self%alpha1**self%n2 * &
+                      self%m2 * self%n2 * (-h)**(self%n2 - 1.0_real64) * &
+                      (1.0_real64 + (-self%alpha1 * h)**self%n2)**(-self%m2 - 1.0_real64))
         else
-            dQw_dh = 0.0d0
+            dQw_dh = 0.0_real64
         end if
     end subroutine calculate_wrf_dvgch_derivative
 

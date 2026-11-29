@@ -96,6 +96,11 @@ add_solver_test(constitutive
         SOLVER::CONSTITUTIVE
 )
 
+add_solver_test(volume_assembly
+    LIBS
+        SOLVER::CORE
+)
+
 # --------------------------------------------------------------------
 # Verification cases: FTCMS runs on small projects under test/data/projects,
 # each checked against one stated value (test/verification.py).

@@ -4,7 +4,7 @@ module types_config_control
     use :: types_config_control_time, only: &
         type_config_time, &
         type_config_time_ats
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_config_output_manager

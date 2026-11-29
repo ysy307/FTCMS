@@ -1,9 +1,11 @@
 module physics_governing_hydraulic
-    use, intrinsic :: iso_fortran_env
-    use :: module_core
+    use, intrinsic :: iso_fortran_env, only: int32, real64
+    use :: module_core, only: constitutive_properties, type_config_constitutive, type_config_gcc, type_config_hcf, &
+            type_config_wrf, type_state
     use :: module_input, only:type_input, input_translator
-    use :: module_constitutive, g => gravity_acceleration, rho_std => reference_water_density
-    implicit none
+    use :: module_constitutive, only: g => gravity_acceleration, rho_std => reference_water_density, tangent_pressure, &
+            tangent_temperature, type_constitutive_manager
+    implicit none (type, external)
     private
 
     public :: type_hydraulic
@@ -34,7 +36,7 @@ module physics_governing_hydraulic
 
     interface
         module subroutine initialize_type_hydraulic(self, input, active_region_ids)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(inout) :: self
             type(type_input), intent(in) :: input
             integer(int32), intent(in) :: active_region_ids(:)
@@ -60,7 +62,7 @@ module physics_governing_hydraulic
                                                                  configs_density, configs_wrf, configs_hcf, configs_gcc, &
                                                                  specific_storage, computation_type, computation_dimension, &
                                                                  enable_vapor_transport)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(inout) :: self
             !> Region identifiers the material laws belong to, one per configuration.
             integer(int32), intent(in) :: active_region_ids(:)
@@ -83,13 +85,13 @@ module physics_governing_hydraulic
         end subroutine initialize_type_hydraulic_from_configs
 
         module subroutine destroy_type_hydraulic(self)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(inout) :: self
         end subroutine destroy_type_hydraulic
 
         ! --- Physics Term Interfaces ---
         module subroutine compute_diffusion_term_hydraulic(self, material_id, state, D_HH, log_conductivity_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(inout) :: state
@@ -100,13 +102,13 @@ module physics_governing_hydraulic
         end subroutine compute_diffusion_term_hydraulic
 
         module pure function is_vapor_transport_enabled_hydraulic(self) result(enabled)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             logical :: enabled
         end function is_vapor_transport_enabled_hydraulic
 
         module subroutine update_water_phases_hydraulic(self, material_id, state)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(inout) :: state
@@ -122,7 +124,7 @@ module physics_governing_hydraulic
         !> term corresponds to, which is exactly where the medium saturates and
         !> \( d\theta_{SWRC}/dp \) vanishes.
         module subroutine compute_total_storage_hydraulic(self, material_id, state, Theta, tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(in) :: state
@@ -133,7 +135,7 @@ module physics_governing_hydraulic
         end subroutine compute_total_storage_hydraulic
 
         module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(in) :: state
@@ -147,7 +149,7 @@ module physics_governing_hydraulic
 
 contains
     module subroutine destroy_type_hydraulic(self)
-        implicit none
+        implicit none (type, external)
         class(type_hydraulic), intent(inout) :: self
 
         if (allocated(self%specific_storage)) deallocate (self%specific_storage)

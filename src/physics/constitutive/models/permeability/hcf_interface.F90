@@ -1,12 +1,12 @@
 module models_hcf
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: iapws, only:type_iapws97, type_iapws06
-    use :: module_core
+    use :: module_core, only: hcf_modes, hcf_viscosity_types, swcc_models, type_config_hcf, type_state
     use :: numerical_special_functions, only: type_regularized_incomplete_beta
     use :: constitutive_constants, only:TtoK => celsius_to_kelvin, Mw => molar_mass_water, &
         Rg => universal_gas_constant, g => gravity_acceleration, rho_std => reference_water_density
     use :: physics_constitutive_base, only:abst_constitutive
-    implicit none
+    implicit none (type, external)
     private
 
     public :: abst_hcf
@@ -21,14 +21,20 @@ module models_hcf
     public :: type_hcf_base_impedance_viscosity
 
     type :: holder_hcfs
+        private
         class(abst_hcf), allocatable :: p
     contains
-        procedure, pass(self) :: initialize => initialize_holder_hcfs
+        procedure, public, pass(self) :: initialize => initialize_holder_hcfs
+        procedure, public, pass(self) :: calc_Kflh => calc_Kflh_holder_hcfs
+        procedure, public, pass(self) :: calc_KlT => calc_KlT_holder_hcfs
+        procedure, public, pass(self) :: calc_Kvh => calc_Kvh_holder_hcfs
+        procedure, public, pass(self) :: calc_KvT => calc_KvT_holder_hcfs
+        procedure, public, pass(self) :: is_set => is_set_holder_hcfs
     end type holder_hcfs
 
     interface
         module subroutine initialize_holder_hcfs(self, config, water, ice)
-            implicit none
+            implicit none (type, external)
             class(holder_hcfs), intent(inout) :: self
             type(type_config_hcf), intent(in) :: config
             type(type_iapws97), intent(in), target :: water
@@ -37,9 +43,33 @@ module models_hcf
         end subroutine initialize_holder_hcfs
     end interface
 
+    !> The parameters of one conductivity curve, shared by its parts by copy.
+    type :: type_hcf_parameters
+        private
+        integer(int32) :: swcc_model = -1
+        real(real64) :: theta_r = 0.0_real64
+        real(real64) :: theta_s = 0.0_real64
+        real(real64) :: alpha1 = 0.0_real64
+        real(real64) :: n1 = 0.0_real64
+        real(real64) :: m1 = 0.0_real64
+        real(real64) :: h_crit = 0.0_real64
+        real(real64) :: alpha2 = 0.0_real64
+        real(real64) :: n2 = 0.0_real64
+        real(real64) :: m2 = 0.0_real64
+        real(real64) :: w1 = 0.0_real64
+        real(real64) :: w2 = 0.0_real64
+        integer(int32) :: model = -1
+        integer(int32) :: water_viscosity_model = -1
+        real(real64) :: k_sat = 0.0_real64
+        real(real64) :: l = 0.0_real64
+        real(real64) :: omega = 0.0_real64
+        real(real64) :: gain_factor = 0.0_real64
+    end type type_hcf_parameters
+
     type, extends(abst_constitutive) :: type_hcf_vapor
         private
-        class(abst_hcf), pointer :: parent
+        !> The parameters of the curve this part belongs to.
+        type(type_hcf_parameters) :: parameters
     contains
         procedure, pass(self), private :: calc_diffusivity => calc_diffusivity_vapor_in_air
         procedure, pass(self), private :: calc_tortuosity_factor => calc_tortuosity_factor_vapor
@@ -50,7 +80,7 @@ module models_hcf
 
     interface
         module subroutine calc_diffusivity_vapor_in_air(self, temperature, Da)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             real(real64), intent(in) :: temperature
             real(real64), intent(inout) :: Da
@@ -58,7 +88,7 @@ module models_hcf
         end subroutine calc_diffusivity_vapor_in_air
 
         module subroutine calc_tortuosity_factor_vapor(self, Qa, Qs, tau)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             real(real64), intent(in) :: Qa
             real(real64), intent(in) :: Qs
@@ -67,7 +97,7 @@ module models_hcf
         end subroutine calc_tortuosity_factor_vapor
 
         module subroutine calc_enhancement_factor_vapor(self, Qw, Qs, fc, eta)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             real(real64), intent(in) :: Qw
             real(real64), intent(in) :: Qs
@@ -77,7 +107,7 @@ module models_hcf
         end subroutine calc_enhancement_factor_vapor
 
         module subroutine calc_Kvh_vapor(self, state, Kvh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kvh
@@ -85,7 +115,7 @@ module models_hcf
         end subroutine calc_Kvh_vapor
 
         module subroutine calc_KvT_vapor(self, state, KvT)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: KvT
@@ -95,7 +125,8 @@ module models_hcf
 
     type, extends(abst_constitutive), abstract :: abst_hcf
         private
-        type(type_config_hcf) :: config
+        !> The conductivity curve's parameters, copied from its input.
+        type(type_hcf_parameters) :: parameters
         class(abst_hcf_base), allocatable :: base
         class(abst_hcf_impedance), allocatable :: impedance
         class(abst_hcf_viscosity), allocatable :: viscosity
@@ -111,12 +142,11 @@ module models_hcf
         procedure, pass(self), private :: apply_base_factor => apply_base_factor_hcf
         procedure, pass(self), private :: apply_impedance_factor => apply_impedance_factor_hcf
         procedure, pass(self), private :: apply_viscosity_factor => apply_viscosity_factor_hcf
-        procedure, pass(self), public :: is_initialized => is_initialized_hcf
     end type abst_hcf
 
     interface
         module subroutine initialize_abst_hcf(self, config, water, ice)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(inout), target :: self
             type(type_config_hcf), intent(in) :: config
             type(type_iapws97), intent(in), target :: water
@@ -125,7 +155,7 @@ module models_hcf
         end subroutine initialize_abst_hcf
 
         module subroutine calc_KlT_hcf(self, state, KlT)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: KlT
@@ -133,7 +163,7 @@ module models_hcf
         end subroutine calc_KlT_hcf
 
         module subroutine calc_Kvh_hcf(self, state, Kvh)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kvh
@@ -141,7 +171,7 @@ module models_hcf
         end subroutine calc_Kvh_hcf
 
         module subroutine calc_KvT_hcf(self, state, KvT)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: KvT
@@ -149,7 +179,7 @@ module models_hcf
         end subroutine calc_KvT_hcf
 
         module subroutine calc_head_hcf(self, state, head, tangent)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: head
@@ -158,7 +188,7 @@ module models_hcf
         end subroutine calc_head_hcf
 
         module subroutine calc_impedance_ratio_hcf(self, state, ratio, tangent)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: ratio
@@ -168,7 +198,7 @@ module models_hcf
 
         !> Multiply \(K\) by the retention factor \(k_r(h)\) and add \(\mathrm{d}\ln k_r\) to `log_tangent`.
         module subroutine apply_base_factor_hcf(self, state, kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             !> Conductivity so far, m/s; multiplied on exit
@@ -179,7 +209,7 @@ module models_hcf
 
         !> Multiply \(K\) by the ice impedance \(10^{-\Omega Q}\) and add its log-tangent.
         module subroutine apply_impedance_factor_hcf(self, state, kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             !> Conductivity so far, m/s; multiplied on exit
@@ -190,7 +220,7 @@ module models_hcf
 
         !> Multiply \(K\) by the viscosity ratio \(\mu_0/\mu(T)\) and add its log-tangent.
         module subroutine apply_viscosity_factor_hcf(self, state, kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             !> Conductivity so far, m/s; multiplied on exit
@@ -199,12 +229,6 @@ module models_hcf
             real(real64), intent(inout), optional :: log_tangent(2)
         end subroutine apply_viscosity_factor_hcf
 
-        module pure function is_initialized_hcf(self) result(initialized)
-            implicit none
-            class(abst_hcf), intent(in) :: self
-            logical :: initialized
-
-        end function is_initialized_hcf
     end interface
 
     abstract interface
@@ -212,7 +236,7 @@ module models_hcf
         !> \(\mathrm{d}\ln K\) in \((p_w,T)\) through the factors the mode applies.
         subroutine abst_calc_Kflh(self, state, Kflh, log_tangent)
             import :: abst_hcf, type_state, real64
-            implicit none
+            implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -223,42 +247,42 @@ module models_hcf
 
     type, extends(abst_hcf) :: type_hcf_base
     contains
-        procedure :: calc_Kflh => calc_Kflh_base
+        procedure, public :: calc_Kflh => calc_Kflh_base
     end type type_hcf_base
 
     type, extends(abst_hcf) :: type_hcf_impedance
     contains
-        procedure :: calc_Kflh => calc_Kflh_impedance
+        procedure, public :: calc_Kflh => calc_Kflh_impedance
     end type type_hcf_impedance
 
     type, extends(abst_hcf) :: type_hcf_viscosity
     contains
-        procedure :: calc_Kflh => calc_Kflh_viscosity
+        procedure, public :: calc_Kflh => calc_Kflh_viscosity
     end type type_hcf_viscosity
 
     type, extends(abst_hcf) :: type_hcf_base_impedance
     contains
-        procedure :: calc_Kflh => calc_Kflh_base_impedance
+        procedure, public :: calc_Kflh => calc_Kflh_base_impedance
     end type type_hcf_base_impedance
 
     type, extends(abst_hcf) :: type_hcf_base_viscosity
     contains
-        procedure :: calc_Kflh => calc_Kflh_base_viscosity
+        procedure, public :: calc_Kflh => calc_Kflh_base_viscosity
     end type type_hcf_base_viscosity
 
     type, extends(abst_hcf) :: type_hcf_impedance_viscosity
     contains
-        procedure :: calc_Kflh => calc_Kflh_impedance_viscosity
+        procedure, public :: calc_Kflh => calc_Kflh_impedance_viscosity
     end type type_hcf_impedance_viscosity
 
     type, extends(abst_hcf) :: type_hcf_base_impedance_viscosity
     contains
-        procedure :: calc_Kflh => calc_Kflh_base_impedance_viscosity
+        procedure, public :: calc_Kflh => calc_Kflh_base_impedance_viscosity
     end type type_hcf_base_impedance_viscosity
 
     interface
         module subroutine calc_Kflh_base(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -266,7 +290,7 @@ module models_hcf
         end subroutine calc_Kflh_base
 
         module subroutine calc_Kflh_impedance(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_impedance), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -274,7 +298,7 @@ module models_hcf
         end subroutine calc_Kflh_impedance
 
         module subroutine calc_Kflh_viscosity(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -282,7 +306,7 @@ module models_hcf
         end subroutine calc_Kflh_viscosity
 
         module subroutine calc_Kflh_base_impedance(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_impedance), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -290,7 +314,7 @@ module models_hcf
         end subroutine calc_Kflh_base_impedance
 
         module subroutine calc_Kflh_base_viscosity(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -298,7 +322,7 @@ module models_hcf
         end subroutine calc_Kflh_base_viscosity
 
         module subroutine calc_Kflh_impedance_viscosity(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_impedance_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -306,7 +330,7 @@ module models_hcf
         end subroutine calc_Kflh_impedance_viscosity
 
         module subroutine calc_Kflh_base_impedance_viscosity(self, state, Kflh, log_tangent)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_impedance_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
@@ -317,7 +341,8 @@ module models_hcf
 
     type, abstract :: abst_hcf_base
         private
-        class(abst_hcf), pointer :: parent
+        !> The parameters of the curve this part belongs to.
+        type(type_hcf_parameters) :: parameters
     contains
         procedure, pass(self), public :: initialize => initialize_hcf_base
         procedure(abst_calc_base_kr), pass(self), public, deferred :: calc_kr
@@ -327,7 +352,7 @@ module models_hcf
         !> Relative permeability \(k_r(h)\) of the retention model, and optionally \(\mathrm{d}k_r/\mathrm{d}h\).
         subroutine abst_calc_base_kr(self, h, kr, dkr_dh)
             import :: abst_hcf_base, real64
-            implicit none
+            implicit none (type, external)
             class(abst_hcf_base), intent(in) :: self
             !> Pressure head \(h\), m
             real(real64), intent(in) :: h
@@ -340,50 +365,50 @@ module models_hcf
 
     type, extends(abst_hcf_base) :: type_hcf_base_bc
     contains
-        procedure :: calc_kr => calc_kr_base_bc
+        procedure, public :: calc_kr => calc_kr_base_bc
     end type type_hcf_base_bc
 
     type, extends(abst_hcf_base) :: type_hcf_base_vg
         private
         type(type_regularized_incomplete_beta) :: incomplete_beta
     contains
-        procedure :: initialize => initialize_hcf_base_vg
-        procedure :: calc_kr => calc_kr_base_vg
+        procedure, public :: initialize => initialize_hcf_base_vg
+        procedure, public :: calc_kr => calc_kr_base_vg
     end type type_hcf_base_vg
 
     type, extends(abst_hcf_base) :: type_hcf_base_ko
     contains
-        procedure :: calc_kr => calc_kr_base_ko
+        procedure, public :: calc_kr => calc_kr_base_ko
     end type type_hcf_base_ko
 
     type, extends(abst_hcf_base) :: type_hcf_base_mvg
     contains
-        procedure :: calc_kr => calc_kr_base_mvg
+        procedure, public :: calc_kr => calc_kr_base_mvg
     end type type_hcf_base_mvg
 
     type, extends(abst_hcf_base) :: type_hcf_base_durner
     contains
-        procedure :: calc_kr => calc_kr_base_durner
+        procedure, public :: calc_kr => calc_kr_base_durner
     end type type_hcf_base_durner
 
     type, extends(abst_hcf_base) :: type_hcf_base_dvgch
     contains
-        procedure :: calc_kr => calc_kr_base_dvgch
+        procedure, public :: calc_kr => calc_kr_base_dvgch
     end type type_hcf_base_dvgch
 
     interface
         module subroutine initialize_hcf_base(self)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf_base), intent(inout) :: self
         end subroutine initialize_hcf_base
 
         module subroutine initialize_hcf_base_vg(self)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_vg), intent(inout) :: self
         end subroutine initialize_hcf_base_vg
 
         module subroutine calc_kr_base_bc(self, h, kr, dkr_dh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_bc), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: kr
@@ -391,7 +416,7 @@ module models_hcf
         end subroutine calc_kr_base_bc
 
         module subroutine calc_kr_base_vg(self, h, kr, dkr_dh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_vg), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: kr
@@ -399,7 +424,7 @@ module models_hcf
         end subroutine calc_kr_base_vg
 
         module subroutine calc_kr_base_ko(self, h, kr, dkr_dh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_ko), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: kr
@@ -407,7 +432,7 @@ module models_hcf
         end subroutine calc_kr_base_ko
 
         module subroutine calc_kr_base_mvg(self, h, kr, dkr_dh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_mvg), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: kr
@@ -415,7 +440,7 @@ module models_hcf
         end subroutine calc_kr_base_mvg
 
         module subroutine calc_kr_base_durner(self, h, kr, dkr_dh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_durner), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: kr
@@ -423,7 +448,7 @@ module models_hcf
         end subroutine calc_kr_base_durner
 
         module subroutine calc_kr_base_dvgch(self, h, kr, dkr_dh)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_base_dvgch), intent(in) :: self
             real(real64), intent(in) :: h
             real(real64), intent(inout) :: kr
@@ -433,21 +458,22 @@ module models_hcf
 
     type, abstract :: abst_hcf_impedance
         private
-        class(abst_hcf), pointer :: parent
+        !> The parameters of the curve this part belongs to.
+        type(type_hcf_parameters) :: parameters
     contains
         procedure(abst_calc_impedance_kr), pass(self), public, deferred :: calc_impedance
     end type abst_hcf_impedance
 
     type, extends(abst_hcf_impedance) :: type_hcf_impedance_exp
     contains
-        procedure :: calc_impedance => calc_impedance_exp
+        procedure, public :: calc_impedance => calc_impedance_exp
     end type type_hcf_impedance_exp
 
     abstract interface
         !> Impedance factor at an ice ratio \(Q\), and optionally its derivative in \(Q\).
         subroutine abst_calc_impedance_kr(self, Qice, kr, dkr_dQ)
             import :: abst_hcf_impedance, real64
-            implicit none
+            implicit none (type, external)
             class(abst_hcf_impedance), intent(in) :: self
             !> Ice ratio \(Q\)
             real(real64), intent(in) :: Qice
@@ -460,7 +486,7 @@ module models_hcf
 
     interface
         module subroutine calc_impedance_exp(self, Qice, kr, dkr_dQ)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_impedance_exp), intent(in) :: self
             real(real64), intent(in) :: Qice
             real(real64), intent(inout) :: kr
@@ -471,7 +497,8 @@ module models_hcf
     type, abstract :: abst_hcf_viscosity
         private
         real(real64) :: mu_zero
-        class(abst_hcf), pointer :: parent
+        !> The parameters of the curve this part belongs to.
+        type(type_hcf_parameters) :: parameters
     contains
         procedure, pass(self), public :: initialize => initialize_abst_hcf_viscosity
         procedure(abst_calc_mu), pass(self), public, deferred :: calc_mu
@@ -480,7 +507,7 @@ module models_hcf
 
     interface
         module subroutine initialize_abst_hcf_viscosity(self, temperature_critical)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf_viscosity), intent(inout) :: self
             real(real64), intent(in), optional :: temperature_critical
 
@@ -491,7 +518,7 @@ module models_hcf
         !> Dynamic viscosity \(\mu(T)\), Pa s, and optionally \(\mathrm{d}\mu/\mathrm{d}T\).
         subroutine abst_calc_mu(self, temperature, mu, dmu_dT)
             import :: abst_hcf_viscosity, real64
-            implicit none
+            implicit none (type, external)
             class(abst_hcf_viscosity), intent(in) :: self
             !> Temperature, C
             real(real64), intent(in) :: temperature
@@ -504,7 +531,7 @@ module models_hcf
 
     interface
         module subroutine calc_kr_abst_hcf_viscosity(self, temperature, kr, dkr_dT)
-            implicit none
+            implicit none (type, external)
             class(abst_hcf_viscosity), intent(in) :: self
             real(real64), intent(in) :: temperature
             real(real64), intent(inout) :: kr
@@ -515,18 +542,18 @@ module models_hcf
 
     type, extends(abst_hcf_viscosity) :: type_hcf_viscosity_exp
     contains
-        procedure, pass(self) :: calc_mu => calc_mu_exponential
+        procedure, public, pass(self) :: calc_mu => calc_mu_exponential
     end type type_hcf_viscosity_exp
 
     type, extends(abst_hcf_viscosity) :: type_hcf_viscosity_supercool
     contains
-        procedure, pass(self) :: calc_mu => calc_mu_exponential_supercooled
+        procedure, public, pass(self) :: calc_mu => calc_mu_exponential_supercooled
     end type type_hcf_viscosity_supercool
 
     interface
 
         module subroutine calc_mu_exponential(self, temperature, mu, dmu_dT)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_viscosity_exp), intent(in) :: self
             real(real64), intent(in) :: temperature
             real(real64), intent(inout) :: mu
@@ -534,29 +561,64 @@ module models_hcf
         end subroutine calc_mu_exponential
 
         module subroutine calc_mu_exponential_supercooled(self, temperature, mu, dmu_dT)
-            implicit none
+            implicit none (type, external)
             class(type_hcf_viscosity_supercool), intent(in) :: self
             real(real64), intent(in) :: temperature
             real(real64), intent(inout) :: mu
             real(real64), intent(inout), optional :: dmu_dT
         end subroutine calc_mu_exponential_supercooled
 
-        module subroutine calc_viscosity_exp(self, temperature, kr)
-            implicit none
-            class(type_hcf_viscosity_exp), intent(in) :: self
-            real(real64), intent(in) :: temperature
-            real(real64), intent(inout) :: kr
-
-        end subroutine calc_viscosity_exp
-
-        module subroutine calc_viscosity_supercool(self, temperature, kr)
-            implicit none
-            class(type_hcf_viscosity_supercool), intent(in) :: self
-            real(real64), intent(in) :: temperature
-            real(real64), intent(inout) :: kr
-
-        end subroutine calc_viscosity_supercool
-
     end interface
+
+contains
+
+    !> `calc_Kflh` of the model this holder holds.
+    subroutine calc_Kflh_holder_hcfs(self, state, Kflh, log_tangent)
+        implicit none (type, external)
+        class(holder_hcfs), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: Kflh
+        real(real64), intent(inout), optional :: log_tangent(2)
+
+        call self%p%calc_Kflh(state, Kflh, log_tangent)
+    end subroutine calc_Kflh_holder_hcfs
+
+    !> `calc_KlT` of the model this holder holds.
+    subroutine calc_KlT_holder_hcfs(self, state, KlT)
+        implicit none (type, external)
+        class(holder_hcfs), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: KlT
+
+        call self%p%calc_KlT(state, KlT)
+    end subroutine calc_KlT_holder_hcfs
+
+    !> `calc_Kvh` of the model this holder holds.
+    subroutine calc_Kvh_holder_hcfs(self, state, Kvh)
+        implicit none (type, external)
+        class(holder_hcfs), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: Kvh
+
+        call self%p%calc_Kvh(state, Kvh)
+    end subroutine calc_Kvh_holder_hcfs
+
+    !> `calc_KvT` of the model this holder holds.
+    subroutine calc_KvT_holder_hcfs(self, state, KvT)
+        implicit none (type, external)
+        class(holder_hcfs), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: KvT
+
+        call self%p%calc_KvT(state, KvT)
+    end subroutine calc_KvT_holder_hcfs
+
+    !> Whether the holder holds a model.
+    pure logical function is_set_holder_hcfs(self)
+        implicit none (type, external)
+        class(holder_hcfs), intent(in) :: self
+
+        is_set_holder_hcfs = allocated(self%p)
+    end function is_set_holder_hcfs
 
 end module models_hcf

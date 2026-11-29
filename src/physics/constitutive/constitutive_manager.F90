@@ -1,12 +1,13 @@
 module physics_constitutive_manager
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: iapws, only:type_iapws97, type_iapws06
-    use :: module_core
+    use :: module_core, only: type_config_constitutive, type_config_gcc, type_config_hcf, type_config_wrf, type_state, &
+            type_state_thc
     use :: constitutive_constants, only:tangent_pressure, tangent_temperature
     use :: physics_constitutive_base, only:type_iapws_wrapper
     use :: constitutive_materials_manager, only:type_material_manager
     use :: constitutive_models_manager, only:type_models_manager
-    implicit none
+    implicit none (type, external)
     private
     public :: type_constitutive_manager
 
@@ -78,7 +79,7 @@ contains
     subroutine initialize_constitutive_manager(self, unique_material_ids, configs_density, &
                                                configs_specific_heat, configs_heat_capacity, configs_thermal_conductivity, &
                                                configs_wrf, configs_hcf, configs_gcc)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(inout) :: self
         integer(int32), intent(in) :: unique_material_ids(:)
         type(type_config_constitutive), intent(in), optional :: configs_density(:)
@@ -179,7 +180,7 @@ contains
     end subroutine initialize_constitutive_manager
 
     subroutine set_map_materials(self, unique_material_ids)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(inout) :: self
         integer(int32), intent(in) :: unique_material_ids(:)
 
@@ -201,7 +202,7 @@ contains
     ! Generic Type-Bound Procedures
     !-------------------------------------------------------------------------------------------------------------------------------
     subroutine calc_density(self, material_id, state, density)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -212,7 +213,7 @@ contains
     end subroutine calc_density
 
     subroutine get_density_solid(self, material_id, density_solid)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         real(real64), intent(inout) :: density_solid
@@ -222,7 +223,7 @@ contains
     end subroutine get_density_solid
 
     subroutine calc_density_water(self, state, density_water, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: density_water
@@ -238,7 +239,7 @@ contains
     end subroutine calc_density_water
 
     subroutine calc_density_ice(self, state, density_ice, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: density_ice
@@ -254,7 +255,7 @@ contains
     end subroutine calc_density_ice
 
     subroutine calc_density_vapor(self, state, density_vapor)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: density_vapor
@@ -264,7 +265,7 @@ contains
     end subroutine calc_density_vapor
 
     subroutine calc_density_vapor_saturation(self, state, density_vapor_saturation)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: density_vapor_saturation
@@ -274,7 +275,7 @@ contains
     end subroutine calc_density_vapor_saturation
 
     subroutine calc_density_water_derivatives(self, material_id, state, dden_dT, dden_dP)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -285,7 +286,7 @@ contains
     end subroutine calc_density_water_derivatives
 
     subroutine calc_density_ice_derivatives(self, material_id, state, dden_dT, dden_dP)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -297,7 +298,7 @@ contains
 
     subroutine calc_density_vapor_derivatives(self, material_id, state, dden_dT, dden_dP)
 
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -308,7 +309,7 @@ contains
     end subroutine calc_density_vapor_derivatives
 
     subroutine calc_specific_heat(self, material_id, state, specific_heat)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -319,7 +320,7 @@ contains
     end subroutine calc_specific_heat
 
     subroutine get_specific_heat_solid(self, material_id, cp)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         real(real64), intent(inout) :: cp
@@ -329,7 +330,7 @@ contains
     end subroutine get_specific_heat_solid
 
     subroutine calc_specific_heat_water(self, state, specific_heat_water, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: specific_heat_water
@@ -345,7 +346,7 @@ contains
     end subroutine calc_specific_heat_water
 
     subroutine calc_specific_heat_ice(self, state, specific_heat_ice, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: specific_heat_ice
@@ -361,7 +362,7 @@ contains
     end subroutine calc_specific_heat_ice
 
     subroutine calc_specific_heat_vapor(self, state, specific_heat_vapor, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: specific_heat_vapor
@@ -370,14 +371,14 @@ contains
 
         call self%iapws_wrapper%calc_cp_vapor(state, specific_heat_vapor)
         if (present(tangent)) then
-            tangent(tangent_pressure) = 0.0d0
+            tangent(tangent_pressure) = 0.0_real64
             call self%iapws_wrapper%calc_dcp_vapor_dT(state, tangent(tangent_temperature))
         end if
 
     end subroutine calc_specific_heat_vapor
 
     subroutine calc_thermal_conductivity_nondispersivity(self, material_id, state, thermal_conductivity, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -391,7 +392,7 @@ contains
     end subroutine calc_thermal_conductivity_nondispersivity
 
     subroutine calc_thermal_conductivity_dispersivity(self, material_id, state, thermal_conductivity)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -402,7 +403,7 @@ contains
     end subroutine calc_thermal_conductivity_dispersivity
 
     subroutine calc_vol_heat_capacity(self, material_id, state, vol_heat_capacity)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -413,7 +414,7 @@ contains
     end subroutine calc_vol_heat_capacity
 
     subroutine calc_latent_heat_fusion(self, material_id, state, latent_heat_fusion)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -423,7 +424,7 @@ contains
     end subroutine calc_latent_heat_fusion
 
     subroutine calc_latent_heat_vaporization(self, material_id, state, latent_heat_vaporization, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -436,7 +437,7 @@ contains
     end subroutine calc_latent_heat_vaporization
 
     subroutine calc_pressure_ice_water_derivative(self, material_id, state, deriv)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -447,17 +448,20 @@ contains
 
     ! subroutine update_water_phases(self, material_id, state)
     subroutine update_water_phases(self, material_id, state)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(inout) :: state
 
+        ! The closure sets the temperature and pressure just before; every model
+        ! of this evaluation then reads the IAPWS properties from the state.
+        call self%iapws_wrapper%fill_properties(state)
         call self%models(self%materials_id_map(material_id))%update_water_phases(state)
     end subroutine update_water_phases
 
     subroutine project_ice_content(self, material_id, state, projected_ice, ice_increment, equilibrium_error, active_bound, &
                                     dice_dT, dice_dP)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -473,7 +477,7 @@ contains
     end subroutine project_ice_content
 
     subroutine calc_conserved_target(self, material_id, state, target_total_water, available)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -485,7 +489,7 @@ contains
 
     subroutine solve_local_conserved_equilibrium(self, material_id, state, target_total_water, new_pressure, new_ice, &
                                                   converged)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -499,7 +503,7 @@ contains
     end subroutine solve_local_conserved_equilibrium
 
     subroutine calc_Kflh(self, material_id, state, Kflh, log_tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -511,7 +515,7 @@ contains
     end subroutine calc_Kflh
 
     subroutine calc_KlT(self, material_id, state, KlT)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -521,7 +525,7 @@ contains
     end subroutine calc_KlT
 
     subroutine calc_cryo_head_dT(self, material_id, state, dh_dT)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -533,7 +537,7 @@ contains
     !> Freezing-interface level set consistent with calc_phase_split's own
     !> switch; see type_fusion%calc_freezing_level_set for the definition.
     subroutine calc_freezing_level_set(self, material_id, state, phi)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -543,7 +547,7 @@ contains
     end subroutine calc_freezing_level_set
 
     subroutine calc_Kvh(self, material_id, state, Kvh)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -553,7 +557,7 @@ contains
     end subroutine calc_Kvh
 
     subroutine calc_KvT(self, material_id, state, KvT)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -563,7 +567,7 @@ contains
     end subroutine calc_KvT
 
     subroutine calc_saturation_pressure(self, material_id, state, saturation_pressure, is_saturated, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -577,7 +581,7 @@ contains
     end subroutine calc_saturation_pressure
 
     subroutine calc_cryo_suction_deriv_T(self, material_id, state, deriv)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -587,7 +591,7 @@ contains
     end subroutine calc_cryo_suction_deriv_T
 
     subroutine calc_lscheme_capacity(self, material_id, capacity)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         real(real64), intent(inout) :: capacity
@@ -596,7 +600,7 @@ contains
     end subroutine calc_lscheme_capacity
 
     subroutine calc_suction_weights(self, material_id, state, w_cap, w_cryo)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -606,7 +610,7 @@ contains
     end subroutine calc_suction_weights
 
     subroutine calc_segregation_sink(self, material_id, state, grad_T_magnitude, S_seg)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -617,7 +621,7 @@ contains
     end subroutine calc_segregation_sink
 
     subroutine calc_effective_segregation_sink(self, material_id, state, grad_T_magnitude, dt, S_seg)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
@@ -630,20 +634,20 @@ contains
         real(real64) :: rho_w, rho_i, density_ratio
         real(real64) :: delta_liquid_raw, delta_liquid_clamped, pore_space_left
 
-        S_seg = 0.0d0
-        if (grad_T_magnitude <= 0.0d0 .or. dt <= 0.0d0) return
+        S_seg = 0.0_real64
+        if (grad_T_magnitude <= 0.0_real64 .or. dt <= 0.0_real64) return
 
-        S_seg_raw = 0.0d0
+        S_seg_raw = 0.0_real64
         call self%calc_segregation_sink(material_id, state, grad_T_magnitude, S_seg_raw)
-        if (S_seg_raw <= 0.0d0) return
+        if (S_seg_raw <= 0.0_real64) return
 
-        call state%water_content%get(Qw)
-        call state%ice_content%get(Qi_pore)
-        call state%porosity%get(porosity_val)
+        call state%get(water_content=Qw)
+        call state%get(ice_content=Qi_pore)
+        call state%get(porosity=porosity_val)
         call self%calc_density_water(state, rho_w)
         call self%calc_density_ice(state, rho_i)
-        if (rho_w <= tiny(1.0d0)) return
-        if (rho_i <= tiny(1.0d0)) return
+        if (rho_w <= tiny(1.0_real64)) return
+        if (rho_i <= tiny(1.0_real64)) return
 
         density_ratio = rho_w / rho_i
 
@@ -652,16 +656,16 @@ contains
         ! consume more liquid than is present, and its ice-volume equivalent
         ! cannot exceed the currently open pore space during this step.
         delta_liquid_raw = S_seg_raw * dt
-        delta_liquid_clamped = min(delta_liquid_raw, max(Qw, 0.0d0))
-        pore_space_left = max(porosity_val - Qi_pore - max(Qw, 0.0d0), 0.0d0)
+        delta_liquid_clamped = min(delta_liquid_raw, max(Qw, 0.0_real64))
+        pore_space_left = max(porosity_val - Qi_pore - max(Qw, 0.0_real64), 0.0_real64)
         delta_liquid_clamped = min(delta_liquid_clamped, pore_space_left / density_ratio)
-        delta_liquid_clamped = max(delta_liquid_clamped, 0.0d0)
+        delta_liquid_clamped = max(delta_liquid_clamped, 0.0_real64)
 
         S_seg = delta_liquid_clamped / dt
     end subroutine calc_effective_segregation_sink
 
     function is_segregation_active(self, material_id) result(active)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         logical :: active
@@ -670,7 +674,7 @@ contains
     end function is_segregation_active
 
     pure function has_cryo_transport(self, material_id) result(active)
-        implicit none
+        implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         logical :: active

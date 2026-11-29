@@ -12,7 +12,7 @@ submodule(app_ftcms) ftcms_step
     use :: app_ftcms_boundary_registry, only:set_boundary_time, boundary_data
     use :: module_boundary, only:BC_DATA_SIZE
     use :: app_ftcms_closure, only:closure_work_counters
-    implicit none
+    implicit none (type, external)
 
 contains
 
@@ -24,7 +24,7 @@ contains
     !> exceeds the tolerance; it is then retried shorter from the accepted
     !> state. A step refused at the floor stops the run with an error.
     module subroutine run_ftcms(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         real(real64) :: dt, error
@@ -39,10 +39,10 @@ contains
             dt = max(dt, min(self%step_control%minimum, self%end_time - self%time))
             call choose_order(self, dt)
             call attempt_step(self, dt, converged, iterations)
-            error = -1.0d0
+            error = -1.0_real64
             if (converged .and. self%error_control%active) then
                 error = local_error(self, dt)
-                if (error > 1.0d0) then
+                if (error > 1.0_real64) then
                     converged = .false.
                     call refuse_step(self)
                 end if
@@ -77,26 +77,26 @@ contains
     !> by more than \(1+\sqrt2\) over the last one, beyond which variable-step
     !> BDF2 is not zero-stable; that step is taken at first order.
     subroutine choose_order(self, dt)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         real(real64), intent(in) :: dt
 
-        real(real64), parameter :: MAX_STEP_RATIO = 1.0d0 + sqrt(2.0d0)
+        real(real64), parameter :: MAX_STEP_RATIO = 1.0_real64 + sqrt(2.0_real64)
         real(real64) :: ratio
 
         self%order = 1
-        self%bdf_weights = [1.0d0, -1.0d0, 0.0d0]
+        self%bdf_weights = [1.0_real64, -1.0_real64, 0.0_real64]
         if (self%target_order < 2 .or. self%history_depth < 1) return
         ratio = dt/self%history_steps(1)
         if (ratio > MAX_STEP_RATIO) return
         self%order = 2
-        self%bdf_weights = [(1.0d0 + 2.0d0*ratio)/(1.0d0 + ratio), -(1.0d0 + ratio), &
-                            ratio**2/(1.0d0 + ratio)]
+        self%bdf_weights = [(1.0_real64 + 2.0_real64*ratio)/(1.0_real64 + ratio), -(1.0_real64 + ratio), &
+                            ratio**2/(1.0_real64 + ratio)]
     end subroutine choose_order
 
     !> The length after an accepted step: PI on the local error, or the iteration count.
     function next_length(self, dt, iterations, error) result(next)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         real(real64), intent(in) :: dt
         integer(int32), intent(in) :: iterations
@@ -105,18 +105,18 @@ contains
 
         real(real64) :: ratio, current
 
-        if (.not. (error > 0.0d0)) then
+        if (.not. (error > 0.0_real64)) then
             next = next_step_length(self%step_control, dt, iterations)
             return
         end if
         associate (control => self%error_control)
-            current = max(error, 1.0d-12)
+            current = max(error, 1.0e-12_real64)
             ratio = control%safety*current**(-(control%integral_gain + control%proportional_gain)) &
-                    *max(control%previous_error, 1.0d-12)**control%proportional_gain
-            ratio = min(max(ratio, 1.0d0/control%max_growth), control%max_growth)
+                    *max(control%previous_error, 1.0e-12_real64)**control%proportional_gain
+            ratio = min(max(ratio, 1.0_real64/control%max_growth), control%max_growth)
             ! Right after a refusal the error history describes a step never
             ! taken; growing on it re-enters the step that just failed.
-            if (control%after_rejection) ratio = min(ratio, 1.0d0)
+            if (control%after_rejection) ratio = min(ratio, 1.0_real64)
             control%after_rejection = .false.
             control%previous_error = current
         end associate
@@ -127,7 +127,7 @@ contains
 
     !> The length a refused step is retried at.
     function retry_length(self, dt, error) result(next)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         real(real64), intent(in) :: dt
         real(real64), intent(in) :: error
@@ -135,9 +135,9 @@ contains
 
         real(real64) :: ratio
 
-        if (error > 1.0d0) then
-            ratio = self%error_control%safety*error**(-1.0d0/real(self%order + 1, real64))
-            next = dt*min(0.8d0, max(0.1d0, ratio))
+        if (error > 1.0_real64) then
+            ratio = self%error_control%safety*error**(-1.0_real64/real(self%order + 1, real64))
+            next = dt*min(0.8_real64, max(0.1_real64, ratio))
         else
             next = dt*self%step_control%retry
         end if
@@ -151,7 +151,7 @@ contains
     !> weighted by \(a_i+r\max(|y_i|,|y^n_i|)\) over the potentials. Returns -1
     !> when the history is too short to estimate it.
     function local_error(self, dt) result(error)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         real(real64), intent(in) :: dt
         real(real64) :: error
@@ -161,7 +161,7 @@ contains
         PetscErrorCode :: ierr
         real(real64) :: h1, h2
 
-        error = -1.0d0
+        error = -1.0_real64
         if (self%history_depth < self%order) return
         h1 = self%history_steps(1)
         h2 = self%history_steps(2)
@@ -181,7 +181,7 @@ contains
             call divided(old_slope, older_slope, h1 + h2, new_slope)
             call divided(curvature, new_slope, dt + h1 + h2, old_slope)
             call VecCopy(old_slope, curvature, ierr)
-            call VecScale(curvature, 4.0d0/3.0d0*dt**3, ierr)
+            call VecScale(curvature, 4.0_real64/3.0_real64*dt**3, ierr)
             call DMRestoreGlobalVector(self%dm, older_slope, ierr)
         end if
 
@@ -197,7 +197,7 @@ contains
         call VecNorm(curvature, NORM_2, norm, ierr)
         call VecSum(self%error_mask, count, ierr)
         if (ierr /= 0) error stop "PETSc could not estimate the local error"
-        error = norm/sqrt(max(count, 1.0d0))
+        error = norm/sqrt(max(count, 1.0_real64))
 
         call DMRestoreGlobalVector(self%dm, new_slope, ierr)
         call DMRestoreGlobalVector(self%dm, old_slope, ierr)
@@ -206,19 +206,20 @@ contains
     contains
         !> result = (upper - lower)/span
         subroutine divided(upper, lower, span, result)
+            implicit none (type, external)
             Vec, intent(in) :: upper, lower
             real(real64), intent(in) :: span
             Vec, intent(inout) :: result
             PetscErrorCode :: code
 
-            call VecWAXPY(result, -1.0d0, lower, upper, code)
-            call VecScale(result, 1.0d0/span, code)
+            call VecWAXPY(result, -1.0_real64, lower, upper, code)
+            call VecScale(result, 1.0_real64/span, code)
         end subroutine divided
     end function local_error
 
     !> How much constitutive work the run asked for and how much the memo saved.
     subroutine report_closure_work()
-        implicit none
+        implicit none (type, external)
 
         integer(int64) :: requests, evaluations, asked, responses, publications
 
@@ -234,7 +235,7 @@ contains
     end subroutine report_closure_work
 
     pure function long_text(value) result(text)
-        implicit none
+        implicit none (type, external)
         integer(int64), intent(in) :: value
         character(len=:), allocatable :: text
 
@@ -246,19 +247,19 @@ contains
 
     !> The earliest output time still ahead, or the end of the window.
     pure function next_output_time(self) result(time)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         real(real64) :: time
 
         time = self%end_time
-        if (self%field_interval > 0.0d0) time = min(time, self%next_field_time)
-        if (self%history_interval > 0.0d0) time = min(time, self%next_history_time)
+        if (self%field_interval > 0.0_real64) time = min(time, self%next_field_time)
+        if (self%history_interval > 0.0_real64) time = min(time, self%next_history_time)
         if (time <= self%time) time = self%end_time
     end function next_output_time
 
     !> The iteration-count controller: grow an easy step, shrink a laboured one.
     pure function next_step_length(control, dt, iterations) result(next)
-        implicit none
+        implicit none (type, external)
         type(type_step_control), intent(in) :: control
         real(real64), intent(in) :: dt
         integer(int32), intent(in) :: iterations
@@ -279,7 +280,7 @@ contains
     !> that did not converge is refused here and leaves the accepted state, the
     !> auxiliary fields and the time as they were.
     subroutine attempt_step(self, dt, converged, iterations)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         real(real64), intent(in) :: dt
         logical, intent(inout) :: converged
@@ -292,7 +293,7 @@ contains
 
         converged = .false.
         iterations = 0
-        if (.not. (dt > 0.0d0) .or. .not. ieee_is_finite(dt)) error stop "A step length must be positive"
+        if (.not. (dt > 0.0_real64) .or. .not. ieee_is_finite(dt)) error stop "A step length must be positive"
 
         self%dt = dt
         ierr = 0
@@ -322,7 +323,7 @@ contains
     !> values(2) and values(3) of a seepage condition are the drying and the
     !> saturation pressure; every other degree of freedom is unbounded.
     subroutine update_seepage_bounds(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscSection :: section
@@ -377,7 +378,7 @@ contains
 
     !> Return to the accepted state.
     subroutine refuse_step(self)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         PetscErrorCode :: ierr
@@ -390,7 +391,7 @@ contains
 
     !> Make the solved state the accepted one and shift the history.
     subroutine accept_step(self, dt)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         real(real64), intent(in) :: dt
 
@@ -409,7 +410,7 @@ contains
 
     !> A failed direct factorisation would otherwise be reused by the retry.
     subroutine discard_failed_factorization(self, reason)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         SNESConvergedReason, intent(in) :: reason
 
@@ -423,15 +424,15 @@ contains
 
     !> Name the state the closure could not answer for, if a kernel recorded one.
     subroutine report_kernel_fault()
-        implicit none
+        implicit none (type, external)
 
         integer(int32) :: slot
         real(real64) :: temperature, pressure
 
         if (.not. kernel_fault_recorded()) return
         slot = 0
-        temperature = 0.0d0
-        pressure = 0.0d0
+        temperature = 0.0_real64
+        pressure = 0.0_real64
         call kernel_fault_report(slot, temperature, pressure)
         call global_logger%log_warning("The closure has no state for material slot "//to_text(slot)// &
                                        " at T = "//real_text(temperature)//" C, p_w = "//real_text(pressure)//" Pa")
@@ -442,7 +443,7 @@ contains
     !> The boundary values are inserted first, so an essential degree of
     !> freedom carries the value the step was solved with.
     module subroutine publish_accepted_state(self, ierr)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscErrorCode, intent(inout) :: ierr
 
@@ -463,7 +464,7 @@ contains
 
     !> Auxiliary field `older` takes the values of auxiliary field `old`.
     subroutine shift_history(self, old, older, ierr)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         integer(int32), intent(in) :: old, older
         PetscErrorCode, intent(inout) :: ierr
@@ -488,7 +489,7 @@ contains
 
     !> Auxiliary field `aux` takes the physical values of solution field `field`.
     subroutine copy_field(self, field, aux, scale, ierr)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscInt, intent(in) :: field
         integer(int32), intent(in) :: aux
@@ -521,13 +522,13 @@ contains
 
     !> One progress line at the `Output.json` print interval, and at the end.
     subroutine report_progress(self, iterations, force)
-        implicit none
+        implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         integer(int32), intent(in) :: iterations
         logical, intent(in) :: force
 
         if (.not. force) then
-            if (self%progress_interval <= 0.0d0) return
+            if (self%progress_interval <= 0.0_real64) return
             if (self%time < self%next_progress_time) return
             do while (self%next_progress_time <= self%time)
                 self%next_progress_time = self%next_progress_time + self%progress_interval
@@ -540,7 +541,7 @@ contains
     end subroutine report_progress
 
     pure function to_text(value) result(text)
-        implicit none
+        implicit none (type, external)
         integer(int32), intent(in) :: value
         character(len=:), allocatable :: text
 
@@ -551,7 +552,7 @@ contains
     end function to_text
 
     pure function real_text(value) result(text)
-        implicit none
+        implicit none (type, external)
         real(real64), intent(in) :: value
         character(len=:), allocatable :: text
 

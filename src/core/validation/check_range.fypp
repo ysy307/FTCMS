@@ -6,8 +6,8 @@
 !> inclusive range.
 !>
 module core_check_range
-    use, intrinsic :: iso_fortran_env
-    implicit none
+    use, intrinsic :: iso_fortran_env, only: int16, int32, int64, int8, real128, real32, real64
+    implicit none (type, external)
     private
 
     public :: value_in_range
@@ -37,7 +37,7 @@ contains
         !> Checks if an ${k}$ value is within the inclusive range [min, max].
         !>
         pure function value_in_range_${k}$ (value, min, max) result(in_range)
-            implicit none
+            implicit none (type, external)
             !> The value to check.
             integer(${k}$), intent(in) :: value
             !> The minimum value of the inclusive range.
@@ -60,7 +60,7 @@ contains
         !> Checks if a ${k}$ value is within the inclusive range [min, max].
         !>
         pure function value_in_range_${k}$ (value, min, max) result(in_range)
-            implicit none
+            implicit none (type, external)
             !> The value to check.
             real(${k}$), intent(in) :: value
             !> The minimum value of the inclusive range.

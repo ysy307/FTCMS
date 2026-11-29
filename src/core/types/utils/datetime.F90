@@ -5,7 +5,7 @@
 module core_types_utils_datetime
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: stdlib_optval, only:optval
-    implicit none
+    implicit none (type, external)
     private
 
     public :: type_datetime
@@ -52,7 +52,7 @@ contains
 
     !> Manually sets the date and time components.
     subroutine set_datetime(self, year, month, day, hour, minute, second, millisecond, timezone_offset)
-        implicit none
+        implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(inout) :: self
         !> Year
@@ -84,7 +84,7 @@ contains
 
     !> Parses an ISO 8601 string and updates the object.
     subroutine set_from_iso_string(self, iso_str, stat)
-        implicit none
+        implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(inout) :: self
         !> ISO 8601 formatted string
@@ -154,7 +154,7 @@ contains
 
     !> Sets components using the system clock.
     subroutine set_now_datetime(self)
-        implicit none
+        implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(inout) :: self
 
@@ -175,7 +175,7 @@ contains
 
     !> Validates ISO 8601 format (pure function for safety).
     pure function is_iso_string_datetime(self, iso_str) result(is_iso)
-        implicit none
+        implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(in) :: self
         !> ISO 8601 formatted string
@@ -235,7 +235,7 @@ contains
 
     !> Outputs the state as a full ISO 8601 string.
     function format_iso_datetime(self) result(formatted_strings)
-        implicit none
+        implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(in) :: self
         !> The formatted string (length 25)
@@ -262,7 +262,7 @@ contains
 
     !> Returns components via arguments.
     subroutine get_datetime_components(self, y, m, d, h, min, sec, tz)
-        implicit none
+        implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(in) :: self
         !> Year component

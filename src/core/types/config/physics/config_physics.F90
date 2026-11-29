@@ -10,7 +10,7 @@ module types_config_physics
     use :: types_config_physics_constitutive, only: &
         type_config_constitutive
 
-    implicit none
+    implicit none (type, external)
     private
 
     public :: abst_config_physics_model

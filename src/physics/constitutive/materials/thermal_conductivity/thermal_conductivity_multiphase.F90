@@ -1,59 +1,58 @@
 submodule(materials_thermal_conductivity) thermal_conductivity_multiphase
     use :: constitutive_constants, only:tangent_pressure, tangent_temperature
-    use :: constitutive_laws, only:evaluate_thermal_conductivity_geometric2, &
-        evaluate_thermal_conductivity_geometric2_tangent, evaluate_thermal_conductivity_geometric3, &
-        evaluate_thermal_conductivity_geometric3_tangent, evaluate_thermal_conductivity_geometric4, &
-        evaluate_thermal_conductivity_geometric4_tangent, evaluate_thermal_conductivity_campbell_hansson, &
-        evaluate_thermal_conductivity_campbell_hansson_tangent
-    implicit none
+    use :: constitutive_laws, only:THERMAL_CONDUCTIVITY_GEOMETRIC2, THERMAL_CONDUCTIVITY_GEOMETRIC3, &
+            THERMAL_CONDUCTIVITY_GEOMETRIC4, THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON
+    implicit none (type, external)
 
     !> The solid fraction \(1-\phi\) is fixed, so its tangent is zero.
-    real(real64), parameter :: no_tangent(2) = 0.0d0
+    real(real64), parameter :: no_tangent(2) = 0.0_real64
 
 contains
 
     !> The \((p_w,T)\) tangents of the liquid and ice contents the split published.
     subroutine get_content_tangents(state, dwater, dice)
-        implicit none
+        implicit none (type, external)
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dwater(2), dice(2)
 
-        call state%dQw_dP%get(dwater(tangent_pressure))
-        call state%dQw_dT%get(dwater(tangent_temperature))
-        call state%dQi_dP%get(dice(tangent_pressure))
-        call state%dQi_dT%get(dice(tangent_temperature))
+        call state%get(dQw_dP=dwater(tangent_pressure))
+        call state%get(dQw_dT=dwater(tangent_temperature))
+        call state%get(dQi_dP=dice(tangent_pressure))
+        call state%get(dQi_dT=dice(tangent_temperature))
     end subroutine get_content_tangents
 
     module subroutine calc_thc_gp_1phase(self, state, lambda, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_thc_1phase), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: lambda
         real(real64), intent(inout), optional :: tangent(2)
 
-        lambda = self%material1
-        if (present(tangent)) tangent(:) = 0.0d0
+        lambda = self%get_constant(1)
+        if (present(tangent)) tangent(:) = 0.0_real64
 
     end subroutine calc_thc_gp_1phase
 
     module subroutine calc_thc_dispersivity_gp_1phase(self, state, lambda)
-        implicit none
+        implicit none (type, external)
         class(type_thc_1phase), intent(in) :: self
         type(type_state), intent(in) :: state
         type(type_state_thc), intent(inout) :: lambda
 
         real(real64) :: lambda_0
+        real(real64) :: flux(3)
         type(type_coordinate_dp), pointer :: water_flux
 
         call state%get(water_flux=water_flux)
 
-        call self%calc(state, lambda_0)
-        call self%calc_lambda_dispersivity(lambda_0, 0.0d0, water_flux%x, water_flux%y, water_flux%z, lambda)
+        call self%calc_lambda_0_gp(state, lambda_0)
+        call water_flux%to_array(flux)
+        call self%calc_lambda_dispersivity(lambda_0, 0.0_real64, flux(1), flux(2), flux(3), lambda)
 
     end subroutine calc_thc_dispersivity_gp_1phase
 
     module subroutine calc_thc_gp_2phase(self, state, lambda, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_thc_2phase), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: lambda
@@ -66,21 +65,22 @@ contains
 
         if (present(tangent)) then
             call get_content_tangents(state, dwater, dice)
-            call evaluate_thermal_conductivity_geometric2_tangent(self%material1, self%material2, &
+            call THERMAL_CONDUCTIVITY_GEOMETRIC2%evaluate_tangent(self%get_constant(1), self%get_constant(2), &
                                                                   phi1, no_tangent, phi2, dwater, lambda, tangent)
         else
-            call evaluate_thermal_conductivity_geometric2(self%material1, self%material2, phi1, phi2, lambda)
+            call THERMAL_CONDUCTIVITY_GEOMETRIC2%evaluate(self%get_constant(1), self%get_constant(2), phi1, phi2, lambda)
         end if
 
     end subroutine calc_thc_gp_2phase
 
     module subroutine calc_thc_dispersivity_gp_2phase(self, state, lambda)
-        implicit none
+        implicit none (type, external)
         class(type_thc_2phase), intent(in) :: self
         type(type_state), intent(in) :: state
         type(type_state_thc), intent(inout) :: lambda
 
         real(real64) :: lambda_0
+        real(real64) :: flux(3)
         type(type_coordinate_dp), pointer :: water_flux
 
         real(real64) :: htc_water, rho_water, cp_water
@@ -91,13 +91,14 @@ contains
         call self%calc_water_cp(state, cp_water)
         htc_water = rho_water * cp_water
 
-        call self%calc(state, lambda_0)
-        call self%calc_lambda_dispersivity(lambda_0, htc_water, water_flux%x, water_flux%y, water_flux%z, lambda)
+        call self%calc_lambda_0_gp(state, lambda_0)
+        call water_flux%to_array(flux)
+        call self%calc_lambda_dispersivity(lambda_0, htc_water, flux(1), flux(2), flux(3), lambda)
 
     end subroutine calc_thc_dispersivity_gp_2phase
 
     module subroutine calc_thc_gp_3phase(self, state, lambda, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_thc_3phase), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: lambda
@@ -110,23 +111,25 @@ contains
 
         if (present(tangent)) then
             call get_content_tangents(state, dwater, dice)
-            call evaluate_thermal_conductivity_geometric3_tangent(self%material1, self%material2, self%material3, &
+            call THERMAL_CONDUCTIVITY_GEOMETRIC3%evaluate_tangent(self%get_constant(1), self%get_constant(2), &
+                                                                  self%get_constant(3), &
                                                                   phi1, no_tangent, phi2, dwater, phi3, dice, &
                                                                   lambda, tangent)
         else
-            call evaluate_thermal_conductivity_geometric3(self%material1, self%material2, self%material3, &
+            call THERMAL_CONDUCTIVITY_GEOMETRIC3%evaluate(self%get_constant(1), self%get_constant(2), self%get_constant(3), &
                                                           phi1, phi2, phi3, lambda)
         end if
 
     end subroutine calc_thc_gp_3phase
 
     module subroutine calc_thc_dispersivity_gp_3phase(self, state, lambda)
-        implicit none
+        implicit none (type, external)
         class(type_thc_3phase), intent(in) :: self
         type(type_state), intent(in) :: state
         type(type_state_thc), intent(inout) :: lambda
 
         real(real64) :: lambda_0
+        real(real64) :: flux(3)
         type(type_coordinate_dp), pointer :: water_flux
 
         real(real64) :: qx, qy, qz
@@ -138,22 +141,23 @@ contains
 
         call state%get(water_flux=water_flux)
         if (associated(water_flux)) then
-            qx = water_flux%x
-            qy = water_flux%y
-            qz = water_flux%z
+            call water_flux%to_array(flux)
+            qx = flux(1)
+            qy = flux(2)
+            qz = flux(3)
         else
-            qx = 0.0d0
-            qy = 0.0d0
-            qz = 0.0d0
+            qx = 0.0_real64
+            qy = 0.0_real64
+            qz = 0.0_real64
         end if
 
-        call self%calc(state, lambda_0)
+        call self%calc_lambda_0_gp(state, lambda_0)
         call self%calc_lambda_dispersivity(lambda_0, htc_water, qx, qy, qz, lambda)
 
     end subroutine calc_thc_dispersivity_gp_3phase
 
     module subroutine calc_thc_gp_4phase(self, state, lambda, tangent)
-        implicit none
+        implicit none (type, external)
         class(type_thc_4phase), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: lambda
@@ -182,32 +186,34 @@ contains
             ! porosity, and with it the conductivity stops responding to drying.
             associate (c => self%params)
                 if (present(tangent)) then
-                    call evaluate_thermal_conductivity_campbell_hansson_tangent(c(1), c(2), c(3), c(4), c(5), c(6), &
+                    call THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON%evaluate_tangent(c(1), c(2), c(3), c(4), c(5), c(6), &
                                                                                 phi2, dwater, phi3, dice, lambda, tangent)
                 else
-                    call evaluate_thermal_conductivity_campbell_hansson(c(1), c(2), c(3), c(4), c(5), c(6), &
+                    call THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON%evaluate(c(1), c(2), c(3), c(4), c(5), c(6), &
                                                                         phi2, phi3, lambda)
                 end if
             end associate
         else if (present(tangent)) then
             ! phi4 = 1 - phi1 - phi2 - phi3, so the gas takes what the liquid and ice give up.
-            call evaluate_thermal_conductivity_geometric4_tangent(self%material1, self%material2, self%material3, &
-                                                                  self%material4, phi1, no_tangent, phi2, dwater, &
+            call THERMAL_CONDUCTIVITY_GEOMETRIC4%evaluate_tangent(self%get_constant(1), self%get_constant(2), &
+                                                                  self%get_constant(3), &
+                                                                  self%get_constant(4), phi1, no_tangent, phi2, dwater, &
                                                                   phi3, dice, phi4, -(dwater + dice), lambda, tangent)
         else
-            call evaluate_thermal_conductivity_geometric4(self%material1, self%material2, self%material3, &
-                                                          self%material4, phi1, phi2, phi3, phi4, lambda)
+            call THERMAL_CONDUCTIVITY_GEOMETRIC4%evaluate(self%get_constant(1), self%get_constant(2), self%get_constant(3), &
+                                                          self%get_constant(4), phi1, phi2, phi3, phi4, lambda)
         end if
 
     end subroutine calc_thc_gp_4phase
 
     module subroutine calc_thc_dispersivity_gp_4phase(self, state, lambda)
-        implicit none
+        implicit none (type, external)
         class(type_thc_4phase), intent(in) :: self
         type(type_state), intent(in) :: state
         type(type_state_thc), intent(inout) :: lambda
 
         real(real64) :: lambda_0
+        real(real64) :: flux(3)
         type(type_coordinate_dp), pointer :: water_flux
 
         real(real64) :: qx, qy, qz
@@ -218,16 +224,17 @@ contains
         htc_water = rho_water * cp_water
         call state%get(water_flux=water_flux)
         if (associated(water_flux)) then
-            qx = water_flux%x
-            qy = water_flux%y
-            qz = water_flux%z
+            call water_flux%to_array(flux)
+            qx = flux(1)
+            qy = flux(2)
+            qz = flux(3)
         else
-            qx = 0.0d0
-            qy = 0.0d0
-            qz = 0.0d0
+            qx = 0.0_real64
+            qy = 0.0_real64
+            qz = 0.0_real64
         end if
 
-        call self%calc(state, lambda_0)
+        call self%calc_lambda_0_gp(state, lambda_0)
 
         call self%calc_lambda_dispersivity(lambda_0, htc_water, qx, qy, qz, lambda)
 
