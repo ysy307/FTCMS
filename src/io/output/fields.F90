@@ -1,4 +1,4 @@
-!> Field files: one per output time, with a collection of the VTU series.
+!> Field files: one HDF5 file of every output time with its XDMF description, or a VTU series with its collection.
 module io_output_fields
     use, intrinsic :: iso_c_binding, only: c_int, c_ptr
     use, intrinsic :: iso_fortran_env, only: int32, real64
@@ -8,21 +8,30 @@ module io_output_fields
     use :: io_output_directory, only: type_output_directory
     use :: io_output_quantity, only: NUM_SAMPLES, type_output_quantity
     use :: io_output_schedule, only: type_output_schedule
+    use :: io_output_xdmf, only: type_xdmf_file
     implicit none (type, external)
     private
 
     public :: type_field_writer
+
+    !> What the field files are named after.
+    character(len=*), parameter :: STEM = "Out"
 
     !> The field files of a run, under `Output/Files/`.
     type :: type_field_writer
         private
         type(type_output_schedule) :: schedule
         type(type_output_directory) :: directory
-        !> What every file holds, in order.
+        !> What every output time holds, in order.
         type(type_output_quantity), allocatable :: quantities(:)
-        !> HDF5 in PETSc's visualisation layout instead of VTU.
+        !> One HDF5 file instead of a VTU series, and what describes it.
         logical :: hdf5 = .false.
-        !> How many files were written, and the output time of each.
+        type(type_xdmf_file) :: xdmf
+        !> The size of the mesh of the HDF5 file, and the length of the dataset of its cells.
+        integer(c_int) :: num_points = 0
+        integer(c_int) :: num_cells = 0
+        integer(c_int) :: length = 0
+        !> How many times were written, and each of them.
         integer(int32) :: count = 0
         real(real64), allocatable :: times(:)
     contains
@@ -59,6 +68,7 @@ contains
         call self%schedule%initialize(input, OUTPUT_TYPES_FIELD, time, file_format)
         self%directory = directory
         self%hdf5 = file_format == FILE_FORMATS_HDF5
+        call self%xdmf%initialize(directory%get_path()//"Files/", STEM)
         self%count = 0
         allocate (self%times(0), self%quantities(0))
         if (.not. self%schedule%is_active()) return
@@ -70,7 +80,7 @@ contains
         end do
     end subroutine initialize_field_writer
 
-    !> Ask whether a file is due at `time`, and move the schedule past it.
+    !> Ask whether the fields are due at `time`, and move the schedule past it.
     subroutine check_field_writer(self, time, force, due)
         implicit none (type, external)
         class(type_field_writer), intent(inout) :: self
@@ -82,7 +92,7 @@ contains
         call self%schedule%check(time, force, due)
     end subroutine check_field_writer
 
-    !> Write the fields of a vector as the file of `time`, collectively.
+    !> Write the fields of a vector as those of `time`, collectively.
     !>
     !> Fails by `error stop` when the file cannot be written.
     subroutine write_field_file(self, dm, fields, time)
@@ -95,17 +105,28 @@ contains
         real(real64), intent(in) :: time
 
         type(type_petsc_field_file) :: file
-        character(len=:), allocatable :: extension
+        character(len=:), allocatable :: files
+        logical :: on_points(size(self%quantities))
         integer(c_int) :: ierr
 
-        extension = ".vtu"
-        if (self%hdf5) extension = ".h5"
-        call file%initialize(dm)
-        call file%write(fields, self%directory%get_path()//"Files/"//file_stem(self%count)//extension, self%hdf5, ierr)
-        if (ierr /= 0) error stop "PETSc could not write a field file"
+        files = self%directory%get_path()//"Files/"
         self%times = [self%times, self%schedule%get_output_time(time)]
         self%count = self%count + 1
-        if (.not. self%hdf5 .and. self%directory%is_root()) call self%write_collection()
+        call file%initialize(dm)
+        if (self%hdf5) then
+            call file%write_step(fields, files//STEM//".h5", self%count - 1, self%times(self%count), self%num_points, &
+                                 self%num_cells, self%length, on_points, ierr)
+        else
+            call file%write_vtu(fields, files//file_stem(self%count - 1)//".vtu", ierr)
+        end if
+        if (ierr /= 0) error stop "PETSc could not write a field file"
+        if (.not. self%directory%is_root()) return
+        if (self%hdf5) then
+            call self%xdmf%add_step(self%count - 1, self%times(self%count), self%num_points, self%num_cells, self%length, &
+                                    self%quantities, on_points)
+        else
+            call self%write_collection()
+        end if
     end subroutine write_field_file
 
     !> Rewrite `Out.pvd` with every file written so far, in output time units.
@@ -115,7 +136,7 @@ contains
 
         integer(int32) :: unit, status, k
 
-        open (newunit=unit, file=self%directory%get_path()//"Files/Out.pvd", status="replace", action="write", iostat=status)
+        open (newunit=unit, file=self%directory%get_path()//"Files/"//STEM//".pvd", status="replace", action="write", iostat=status)
         if (status /= 0) error stop "The field collection file could not be written"
         write (unit, '(a)') '<?xml version="1.0"?>'
         write (unit, '(a)') '<VTKFile type="Collection" version="0.1">'
@@ -155,16 +176,16 @@ contains
         time = self%schedule%get_next_time()
     end function get_next_field_time
 
-    !> The name of a file without its extension, numbered from zero.
-    pure function file_stem(number) result(stem)
+    !> The name of a VTU file without its extension, numbered from zero.
+    pure function file_stem(number) result(file_name)
         implicit none (type, external)
         integer(int32), intent(in) :: number
-        character(len=:), allocatable :: stem
+        character(len=:), allocatable :: file_name
 
         character(len=16) :: buffer
 
         write (buffer, '(i0.3)') number
-        stem = "Out_"//trim(buffer)
+        file_name = STEM//"_"//trim(buffer)
     end function file_stem
 
 end module io_output_fields

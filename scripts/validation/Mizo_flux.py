@@ -25,11 +25,13 @@ ICE_TO_WATER_VOLUME_RATIO = 917.0 / 1000.0
 REFERENCE_FLUX_M_S = 1.74e-8
 
 
-def _latest_vtu(vtu_dir):
-    files = sorted(Path(vtu_dir).glob("Out_*.vtu"))
-    if not files:
-        raise FileNotFoundError(f"no Out_*.vtu under {vtu_dir}")
-    return files[-1]
+def _latest_fields(output_dir):
+    """The last Out_*.vtu, or the Out.h5, whose last step `read_fields` takes; not a guess between both."""
+    files = sorted(Path(output_dir).glob("Out_*.vtu"))
+    hdf5 = Path(output_dir) / "Out.h5"
+    if bool(files) == hdf5.is_file():
+        raise FileNotFoundError(f"{'both' if files else 'neither'} Out_*.vtu {'and' if files else 'nor'} Out.h5 under {output_dir}")
+    return files[-1] if files else hdf5
 
 
 def _front_depth(z, temperature):
@@ -48,15 +50,15 @@ def _front_depth(z, temperature):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vtu", type=Path, help="Explicit .vtu file")
-    parser.add_argument("--vtu_dir", type=Path, help="Directory; the last Out_*.vtu is used")
+    parser.add_argument("--vtu", type=Path, help="Explicit .vtu or .h5 file")
+    parser.add_argument("--vtu_dir", type=Path, help="Directory; its last Out_*.vtu, or the last step of its Out.h5")
     parser.add_argument("--band", type=float, default=0.01,
                         help="Half-width [m] of the band around the front to report")
     args = parser.parse_args()
 
     if args.vtu is None and args.vtu_dir is None:
         parser.error("pass --vtu or --vtu_dir")
-    path = args.vtu if args.vtu is not None else _latest_vtu(args.vtu_dir)
+    path = args.vtu if args.vtu is not None else _latest_fields(args.vtu_dir)
 
     # Cell fields (the engine's derived quantities) are averaged onto the nodes.
     grid = read_fields(path).cell_data_to_point_data(pass_cell_data=True)

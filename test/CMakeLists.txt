@@ -139,6 +139,8 @@ set(FTCMS_VERIFICATION_CASES
     cells_jacobian_nodal
     cells_freezing_mixed
     cells_freezing_nodal
+    field_file_points
+    field_file_cells
     refuse_bdm_quadrilaterals
     refuse_flux_space_lagrange
     refuse_mixed_heat
@@ -168,7 +170,7 @@ if(ENABLE_MPI)
 
     # Three ranks, so that one holds cells of one shape alone and one no face of a condition.
     foreach(case IN ITEMS cells_heat_1 cells_lagrange_1 cells_lagrange_2 cells_mixed_1 cells_mixed_2 cells_freezing_mixed
-                          cells_freezing_nodal refined_mixed_1)
+                          cells_freezing_nodal refined_mixed_1 field_file_points field_file_cells)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

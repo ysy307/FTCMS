@@ -1,6 +1,5 @@
 {
     "field_output": {
-        "file_format": "vtu",
         "output_time_unit": "day",
         "output_interval": {
             "unit": "hour",

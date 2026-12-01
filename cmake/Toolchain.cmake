@@ -56,7 +56,15 @@ if(NOT TARGET LAPACK::LAPACK)
     target_link_libraries(LAPACK::LAPACK INTERFACE BLAS::BLAS)
 endif()
 
-# 6. Find third-party libraries
+# 6. HDF5: the one PETSc was configured with, which the field files are written by.
+file(STRINGS "${PETSC_PREFIX}/lib/petsc/conf/petscvariables" PETSC_HDF5 REGEX "^HDF5_LIB =")
+string(REGEX REPLACE "^HDF5_LIB = *" "" PETSC_HDF5 "${PETSC_HDF5}")
+separate_arguments(PETSC_HDF5 UNIX_COMMAND "${PETSC_HDF5}")
+if(NOT PETSC_HDF5)
+    message(FATAL_ERROR "FTCMS needs a PETSc with HDF5: ${PETSC_PREFIX}")
+endif()
+
+# 7. Find third-party libraries
 find_package(fortran_stdlib REQUIRED)
 find_package(${JSON_FORTRAN_PKG} REQUIRED)
 find_package(IAPWS REQUIRED)

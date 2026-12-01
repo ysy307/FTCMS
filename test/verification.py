@@ -4,7 +4,7 @@
 Each case is a project, the changes it makes to it, the mesh it replaces the
 project's by, if any, and one statement about the result: a quantity, its expected value and a tolerance, or the refusal the
 input must meet. A case copies its project into a fresh directory, applies its
-changes, runs FTCMS there and checks the observation files. A failure prints
+changes, runs FTCMS there and checks the observation or field files. A failure prints
 the case, the expected value and the actual value.
 
     verification.py CASE --ftcms bin/FTCMS --work DIR [--mpirun MPIRUN] [--ranks N]
@@ -13,12 +13,14 @@ the case, the expected value and the actual value.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import os
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 PROJECTS = Path(__file__).resolve().parent / "data" / "projects"
@@ -127,6 +129,14 @@ def layers_flux(space: str, degree: int, flux_space: str | None = None) -> dict:
     return case
 
 
+def still_layers() -> dict:
+    """The saturated two-layer column without inflow: hydrostatic above the 10 kPa of its base, in cell pressures."""
+    case = layers_flux("mixed", 1)
+    case["Conditions.json"]["boundary_conditions"][3]["hydraulic"] = ZERO_FLUX
+    case["Output.json"]["field_output.file_format"] = "hdf5"
+    return case
+
+
 def conduction() -> dict:
     """Heat alone between 10 C at the top and 2 C at the bottom, the water held still."""
     return {
@@ -230,6 +240,9 @@ CASES: dict[str, tuple] = {
     "cells_jacobian_nodal": ("soil-column", [jacobian(discretization("lagrange", 1, "nodal"))], "jacobian", "distorted"),
     "cells_freezing_mixed": ("soil-column", [freezing(discretization("mixed", 0, "quadrature"))], "freezing", "distorted"),
     "cells_freezing_nodal": ("soil-column", [freezing(discretization("lagrange", 1, "nodal"))], "freezing", "distorted"),
+    # What a field file says about its own mesh: point data in the default format, cell data in the one it names.
+    "field_file_points": ("soil-column", [heat(1)], "field_file_points", "distorted"),
+    "field_file_cells": ("soil-layers", [still_layers()], "field_file_cells", "distorted"),
     "refuse_bdm_quadrilaterals": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "refused", "mixed"),
     "refuse_flux_space_lagrange": ("soil-layers", [layers_flux("lagrange", 1, RAVIART_THOMAS)], "refused"),
     "refuse_mixed_heat": ("soil-column", [{"Basic.json": {"discretization_settings.thermal":
@@ -283,13 +296,89 @@ def last_row(directory: Path, code: str) -> list[float]:
     return [float(value) for value in rows[-1]]
 
 
+class Hdf5:
+    """The datasets of an HDF5 file, through the library FTCMS itself links: the tests use no Python package."""
+
+    def __init__(self, path: Path, ftcms: Path) -> None:
+        linked = subprocess.run(["ldd", str(ftcms)], capture_output=True, text=True, check=True).stdout.splitlines()
+        self.library = ctypes.CDLL(next(line.split()[2] for line in linked if "libhdf5.so" in line))
+        for name, result, arguments in (
+                ("H5Fopen", ctypes.c_int64, [ctypes.c_char_p, ctypes.c_uint, ctypes.c_int64]),
+                ("H5Dopen2", ctypes.c_int64, [ctypes.c_int64, ctypes.c_char_p, ctypes.c_int64]),
+                ("H5Dget_space", ctypes.c_int64, [ctypes.c_int64]),
+                ("H5Sget_simple_extent_dims", ctypes.c_int, [ctypes.c_int64, ctypes.c_void_p, ctypes.c_void_p]),
+                ("H5Dread", ctypes.c_int, [ctypes.c_int64] * 5 + [ctypes.c_void_p])):
+            function = getattr(self.library, name)
+            function.restype, function.argtypes = result, arguments
+        self.library.H5open()
+        self.types = {ctypes.c_double: ctypes.c_int64.in_dll(self.library, "H5T_NATIVE_DOUBLE_g").value,
+                      ctypes.c_int: ctypes.c_int64.in_dll(self.library, "H5T_NATIVE_INT_g").value}
+        self.file = self.library.H5Fopen(str(path).encode(), 0, 0)
+        if self.file < 0:
+            raise OSError(f"{path} is not a readable HDF5 file")
+
+    def read(self, name: str, kind=ctypes.c_double) -> tuple[list, list]:
+        """The shape of a dataset and its values, in the order of the file."""
+        dataset = self.library.H5Dopen2(self.file, name.encode(), 0)
+        if dataset < 0:
+            raise KeyError(name)
+        extent = (ctypes.c_uint64 * 8)()
+        rank = self.library.H5Sget_simple_extent_dims(self.library.H5Dget_space(dataset), extent, None)
+        shape = list(extent[:rank])
+        values = (kind * math.prod(shape))()
+        if self.library.H5Dread(dataset, self.types[kind], 0, 0, 0, values) < 0:
+            raise OSError(f"{name} could not be read")
+        return shape, list(values)
+
+
+XDMF_CORNERS = {4: 3, 5: 4}
+
+
+def read_mesh(file: Hdf5) -> tuple[list, list]:
+    """The points of a field file and the mean of the corners of each of its cells."""
+    (_, width), values = file.read("/mesh/points")
+    points = [values[k:k + width] for k in range(0, len(values), width)]
+    _, stream = file.read("/mesh/cells", ctypes.c_int)
+    centroids, k = [], 0
+    while k < len(stream):
+        corners = [points[vertex] for vertex in stream[k + 1:k + 1 + XDMF_CORNERS[stream[k]]]]
+        centroids.append([sum(axis) / len(corners) for axis in zip(*corners)])
+        k += 1 + len(corners)
+    return points, centroids
+
+
+def check_field_file(directory: Path, ftcms: Path, quantity: str, on_points: bool, value, tolerance: float) -> bool:
+    """Every time of `Out.xdmf` is in `Out.h5`, and the last holds `value(z)` where the mesh of the file says it does."""
+    files = directory / "Output" / "Files"
+    grids = ElementTree.parse(files / "Out.xdmf").getroot().findall("./Domain/Grid/Grid")
+    file = Hdf5(files / "Out.h5", ftcms)
+    points, centroids = read_mesh(file)
+    ok = expect("times", len(grids), 2, 0) and expect("last time [day]", float(grids[-1].find("Time").get("Value")),
+                                                      last_row(directory, "T" if on_points else "P")[0], 1.0e-12)
+    for grid in grids:
+        ok = expect("cells", int(grid.find("Topology").get("NumberOfElements")), len(centroids), 0) and ok
+        for item in grid.iter("DataItem"):
+            name, dimensions = item.text.strip(), [int(size) for size in item.get("Dimensions").split()]
+            shape, _ = file.read(name.removeprefix("Out.h5:"), ctypes.c_int if name.endswith("cells") else ctypes.c_double)
+            if not name.startswith("Out.h5:") or shape != dimensions:
+                print(f"{name}: {shape} in the file, {dimensions} in Out.xdmf -> FAIL")
+                ok = False
+    attribute = next(item for item in grids[-1].findall("Attribute") if item.get("Name") == quantity)
+    where, group = (points, "points") if on_points else (centroids, "cells")
+    values = file.read(f"/steps/{len(grids) - 1:06d}/{group}/{quantity}")[1]
+    ok = expect("centre", attribute.get("Center") == ("Node" if on_points else "Cell"), True, 0) and ok
+    ok = expect("values", len(values), len(where), 0) and ok
+    worst = max(abs(actual - value(z)) for actual, (_, z) in zip(values, where))
+    return expect(f"largest error of {quantity}", worst, 0.0, tolerance) and ok
+
+
 def expect(name: str, actual: float, expected: float, tolerance: float) -> bool:
     ok = math.isfinite(actual) and abs(actual - expected) <= tolerance
     print(f"{name}: expected {expected:.6g} +- {tolerance:.3g}, actual {actual:.6g} -> {'pass' if ok else 'FAIL'}")
     return ok
 
 
-def check(kind: str, directories: list[Path], results: list[subprocess.CompletedProcess]) -> bool:
+def check(kind: str, directories: list[Path], results: list[subprocess.CompletedProcess], ftcms: Path) -> bool:
     if kind == "refused_segregation":
         kind = "refused"
     if kind == "refused":
@@ -311,6 +400,10 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         temperature = last_row(directories[0], "T")
         return all(expect(f"T(z={z})", temperature[k + 1], 2.0 + 8.0 * z / HEIGHT, 1.0e-6)
                    for k, z in enumerate((0.19, 0.10, 0.01)))
+    if kind == "field_file_points":
+        return check_field_file(directories[0], ftcms, "temperature", True, lambda z: 2.0 + 8.0 * z / HEIGHT, 1.0e-6)
+    if kind == "field_file_cells":
+        return check_field_file(directories[0], ftcms, "pressure", False, lambda z: 1.0e4 - DENSITY * GRAVITY * z, 1.0e-6)
     if kind == "exact_flux":
         flux = last_row(directories[0], "Flux")[1:]
         # Three components per observation: none along the layers, the inflow of 2e-7 m/s down through them.
@@ -395,7 +488,7 @@ def main() -> int:
                        upper=settings["materials"][-1]["id"])
         directories.append(directory)
         results.append(run(directory, arguments, refinements))
-    return 0 if check(kind, directories, results) else 1
+    return 0 if check(kind, directories, results, arguments.ftcms) else 1
 
 
 if __name__ == "__main__":

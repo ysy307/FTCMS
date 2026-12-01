@@ -1,8 +1,7 @@
 """Reader equivalence and failure tests for the Mizoguchi validation scripts.
 
 Two output layouts have to be measured with one instrument: one ``Out_NNN.vtu``
-per output step, or one ``Out_NNN.h5`` per step in PETSc's visualisation layout
-(`file_format: hdf5`). Every accuracy number in this project is only comparable
+per output step, or one ``Out.h5`` holding every step (`file_format: hdf5`). Every accuracy number in this project is only comparable
 across those two if the *reader* is the only thing that differs and every
 downstream step -- resampling, depth binning, metrics -- is shared.
 
@@ -33,6 +32,8 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPT_DIR.parents[1]
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import ftcms_fields  # noqa: E402
+import Mizo_flux  # noqa: E402
 import Mizo_theta as mt  # noqa: E402
 import mizo_compare as mc  # noqa: E402
 
@@ -89,20 +90,21 @@ def _write_vtu(directory, points, cells, snapshots, *, stem="Out", fields=True):
 
 
 def _write_hdf5(directory, points, cells, snapshots, *, fields=("water_content", "ice_content")):
-    """Write one Out_NNN.h5 per snapshot, in the layout FTCMS writes through PETSc."""
+    """Write every snapshot to one Out.h5, in the layout FTCMS writes."""
     directory.mkdir(parents=True, exist_ok=True)
-    written = []
-    for index, (water, ice) in snapshots.items():
-        path = directory / f"Out_{index:03d}.h5"
-        with h5py.File(path, "w") as handle:
-            handle.create_dataset("geometry/vertices", data=points)
-            handle.create_dataset("viz/topology/cells", data=cells.astype(np.int32))
+    path = directory / "Out.h5"
+    with h5py.File(path, "w") as handle:
+        handle.create_dataset("mesh/points", data=points[:, [0, 2]])
+        # XDMF's mixed topology: the number of the shape before the corners of each cell.
+        handle.create_dataset("mesh/cells", data=np.column_stack([np.full(len(cells), 4), cells]).ravel().astype(np.int32))
+        for index, (water, ice) in snapshots.items():
+            step = handle.create_group(f"steps/{index:06d}")
+            step.attrs["time"] = float(index)
             if "water_content" in fields:
-                handle.create_dataset("vertex_fields/fields_water_content", data=water)
+                step.create_dataset("points/water_content", data=water)
             if "ice_content" in fields:
-                handle.create_dataset("vertex_fields/fields_ice_content", data=ice)
-        written.append(path)
-    return written
+                step.create_dataset("points/ice_content", data=ice)
+    return [path]
 
 
 class ReaderEquivalenceTest(unittest.TestCase):
@@ -118,8 +120,11 @@ class ReaderEquivalenceTest(unittest.TestCase):
         cls.points, cls.cells, cls.snapshots = points, cells, snapshots
         cls.vtu_dir = root / "vtu" / "Files"
         _write_vtu(cls.vtu_dir, points, cells, snapshots)
+        # The file is in the analysis plane; which one that is stands in the project's Basic.json.
         cls.h5_dir = root / "h5" / "Files"
         _write_hdf5(cls.h5_dir, points, cells, snapshots)
+        (root / "h5" / "Input").mkdir()
+        (root / "h5" / "Input" / "Basic.json").write_text(json.dumps({"simulation_settings": {"calculate_type": 2}}))
 
     @classmethod
     def tearDownClass(cls):
@@ -149,6 +154,26 @@ class ReaderEquivalenceTest(unittest.TestCase):
         h5 = mt._profile_metrics(self._profile(self.h5_dir, "hdf5", 24, 24))
         for key in ("rmse", "mae", "bias", "max_abs_error"):
             self.assertAlmostEqual(vtu[key], h5[key], places=12, msg=key)
+
+    def test_mixed_cells_keep_their_values(self):
+        """A quadrilateral beside two triangles, each with a value of its own, in the order of the file."""
+        directory = Path(self._tmp.name) / "cells"
+        directory.mkdir()
+        path = directory / "Out.h5"
+        with h5py.File(path, "w") as handle:
+            handle["mesh/points"] = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, 1.0]])
+            handle["mesh/cells"] = np.array([4, 0, 1, 4, 5, 1, 2, 5, 4, 4, 0, 4, 3], dtype=np.int32)
+            for step, shift in ((0, 0.0), (1, 10.0)):
+                handle[f"steps/{step:06d}/cells/water_content"] = np.array([0.1, 0.2, 0.3]) + shift
+                handle[f"steps/{step:06d}/cells/water_flux"] = np.arange(9.0).reshape(3, 3) + shift
+        grid = ftcms_fields.read_fields(path, 0)
+        for centre, value, flux in (((2 / 3, 1 / 3, 0.0), 0.1, 0.0), ((1.5, 0.5, 0.0), 0.2, 3.0), ((1 / 3, 2 / 3, 0.0), 0.3, 6.0)):
+            cell = grid.find_containing_cell(centre)
+            np.testing.assert_allclose(grid.cell_centers().points[cell], centre, atol=1e-7)
+            self.assertEqual(grid.cell_data["WaterContent"][cell], value)
+            self.assertEqual(grid.cell_data["waterFlux"][cell][0], flux)
+        # Without a step, the last one.
+        self.assertEqual(ftcms_fields.read_fields(path).cell_data["WaterContent"][0], 10.1)
 
     def test_snapshot_counts_and_indices(self):
         vtu = mt.resolve_snapshot_source(self.vtu_dir, "vtu")
@@ -210,6 +235,18 @@ class SelectionFailureTest(unittest.TestCase):
         _write_vtu(vtu_only, self.points, self.cells, self.snapshots)
         with self.assertRaises(mt.SnapshotError):
             mt.resolve_snapshot_source(vtu_only, "hdf5")
+
+    def test_flux_takes_the_one_format_present(self):
+        vtu, h5, both = (self.root / name for name in ("flux_vtu", "flux_h5", "flux_both"))
+        _write_vtu(vtu, self.points, self.cells, self.snapshots)
+        _write_hdf5(h5, self.points, self.cells, self.snapshots)
+        _write_vtu(both, self.points, self.cells, self.snapshots)
+        _write_hdf5(both, self.points, self.cells, self.snapshots)
+        self.assertEqual(Mizo_flux._latest_fields(vtu).name, "Out_000.vtu")
+        self.assertEqual(Mizo_flux._latest_fields(h5).name, "Out.h5")
+        for directory in (both, self.root):
+            with self.assertRaises(FileNotFoundError):
+                Mizo_flux._latest_fields(directory)
 
     def test_duplicate_hdf5_indices_are_ambiguous(self):
         directory = self.root / "duplicates_h5"

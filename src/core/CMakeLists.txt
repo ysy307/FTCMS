@@ -139,4 +139,4 @@ enable_thirdparty(SOLVER_CORE)
 add_library(SOLVER::CORE ALIAS SOLVER_CORE)
 
 
-target_link_libraries(SOLVER_CORE PUBLIC PETSc::PETSc)
+target_link_libraries(SOLVER_CORE PUBLIC PETSc::PETSc ${PETSC_HDF5})

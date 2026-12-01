@@ -21,7 +21,7 @@ contains
 
         buffer(2) = file_format
         call json%get_value(json%join(buffer(1:2)), self%field_output%file_format, &
-                            is_required=.true., valid_list=valid_field_file_formats)
+                            is_required=.false., default_value="hdf5", valid_list=valid_field_file_formats)
 
         if (self%field_output%file_format == valid_field_file_formats(1)) then
             return

@@ -1,8 +1,9 @@
 """Read an FTCMS field file in the physical frame and with the analysis names.
 
-FTCMS writes its fields through PETSc's VTU viewer: on the intrinsic 2D mesh of
-the analysis plane, with the `Output.json` variable names, a Lagrange potential
-as point data and everything else as cell data. The analysis scripts work in
+FTCMS writes its fields to one HDF5 file of every output time, or to a VTU file
+per output time: on the intrinsic 2D mesh of the analysis plane, with the
+`Output.json` variable names, a Lagrange potential as point data and everything
+else as cell data. The analysis scripts work in
 the project's (x, y, z) and with the names the in-house writer used; this puts
 a grid in that form once, so every script reads either kind of file alike.
 """
@@ -37,40 +38,54 @@ def computation_type(path: Path) -> int | None:
     return None
 
 
-#: VTK cell type of a cell with this many corners in the plane.
-_PLANE_CELLS = {3: pv.CellType.TRIANGLE, 4: pv.CellType.QUAD}
+#: The number XDMF's mixed topology gives a cell shape: its corners and its VTK type.
+_SHAPES = {4: (3, pv.CellType.TRIANGLE), 5: (4, pv.CellType.QUAD)}
 
 
-def _read_hdf5(path: Path) -> pv.UnstructuredGrid:
-    """One HDF5 field file of PETSc's visualisation layout, as a grid.
+def hdf5_steps(path: Path) -> list[int]:
+    """The numbers of the output times an HDF5 field file holds."""
+    import h5py
 
-    The file holds /geometry/vertices, /viz/topology/cells, and one dataset per
-    field under /vertex_fields or /cell_fields named `fields_<name>`.
+    with h5py.File(path, "r") as handle:
+        return sorted(int(number) for number in handle["steps"])
+
+
+def _read_hdf5(path: Path, step: int) -> pv.UnstructuredGrid:
+    """One output time of an HDF5 field file, as a grid.
+
+    The file holds /mesh/points, /mesh/cells (the number of the shape before
+    the corners of each cell) and /steps/<number>/{points,cells}/<name>.
     """
     import h5py
 
     with h5py.File(path, "r") as handle:
-        points = np.asarray(handle["geometry/vertices"], dtype=float)
-        cells = np.asarray(handle["viz/topology/cells"], dtype=np.int64)
-        fields = {}
-        for group, kind in (("vertex_fields", "point"), ("cell_fields", "cell")):
-            if group not in handle:
-                continue
-            for key, data in handle[group].items():
-                fields[(kind, key.removeprefix("fields_"))] = np.asarray(data)
-    if points.shape[1] == 2:
-        points = np.column_stack([points, np.zeros(len(points))])
-    corners = cells.shape[1]
-    connectivity = np.hstack([np.full((len(cells), 1), corners, dtype=np.int64), cells]).ravel()
-    grid = pv.UnstructuredGrid(connectivity, np.full(len(cells), _PLANE_CELLS[corners], dtype=np.uint8), points)
+        points = np.asarray(handle["mesh/points"], dtype=float)
+        cells = np.asarray(handle["mesh/cells"], dtype=np.int64)
+        fields = {(kind, name): np.asarray(data) for kind, group in handle[f"steps/{step:06d}"].items()
+                  for name, data in group.items()}
+    types, k = [], 0
+    while k < len(cells):
+        corners, cell_type = _SHAPES[int(cells[k])]
+        types.append(cell_type)
+        # VTK has the number of corners where XDMF has that of the shape.
+        cells[k] = corners
+        k += 1 + corners
+    grid = pv.UnstructuredGrid(cells, np.asarray(types, dtype=np.uint8),
+                               np.column_stack([points, np.zeros(len(points))]))
     for (kind, name), values in fields.items():
-        (grid.point_data if kind == "point" else grid.cell_data)[name] = values
+        (grid.point_data if kind == "points" else grid.cell_data)[name] = values
     return grid
 
 
-def read_fields(path: Path) -> pv.DataSet:
-    """The grid of one field file, in physical coordinates and with both names of every field."""
-    grid = _read_hdf5(path) if Path(path).suffix == ".h5" else pv.read(path)
+def read_fields(path: Path, step: int | None = None) -> pv.DataSet:
+    """The grid of one output time, in physical coordinates and with both names of every field.
+
+    `step` is the number of the time in an HDF5 file, by default its last.
+    """
+    if Path(path).suffix == ".h5":
+        grid = _read_hdf5(path, hdf5_steps(path)[-1] if step is None else step)
+    else:
+        grid = pv.read(path)
     planar = grid.bounds[5] - grid.bounds[4] == 0.0
     in_xz = planar and computation_type(path) == XZ_PLANE
     if in_xz:

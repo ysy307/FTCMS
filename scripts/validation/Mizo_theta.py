@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 import pyvista as pv
 
-from ftcms_fields import read_fields
+from ftcms_fields import hdf5_steps, read_fields
 
 
 EXPERIMENTAL_DATA = {
@@ -108,27 +108,35 @@ class SnapshotError(ValueError):
     """
 
 
-def _snapshots(output_dir, extension):
-    """Output index to file, for the one-file-per-step ``Out_NNN.<extension>`` layout."""
+def _vtu_snapshots(output_dir):
+    """Output index to (file, None), for the one-file-per-step ``Out_NNN.vtu`` layout."""
     found = {}
     for directory in (output_dir, output_dir / "Files"):
         if not directory.is_dir():
             continue
-        for path in sorted(directory.glob(f"Out_*.{extension}")):
+        for path in sorted(directory.glob("Out_*.vtu")):
             try:
                 index = int(path.stem.removeprefix("Out_"))
             except ValueError:
                 continue
             if index in found:
                 raise SnapshotError(
-                    f"Ambiguous output index {index}: {found[index]} and {path}"
+                    f"Ambiguous output index {index}: {found[index][0]} and {path}"
                 )
-            found[index] = path
+            found[index] = (path, None)
     return found
 
 
+def _hdf5_snapshots(output_dir):
+    """Output index to (file, index), for the one ``Out.h5`` holding every step."""
+    paths = [path for path in (output_dir / "Out.h5", output_dir / "Files" / "Out.h5") if path.is_file()]
+    if len(paths) > 1:
+        raise SnapshotError(f"Ambiguous field output: {paths[0]} and {paths[1]}")
+    return {index: (path, index) for path in paths for index in hdf5_steps(path)}
+
+
 class SnapshotSource:
-    """One run's field output: one file per output step, VTU or HDF5.
+    """One run's field output: a VTU file per output step, or one HDF5 file.
 
     Reading is the only stage that depends on which: `read_grid` returns the
     same unstructured grid carrying the same fields either way, so the
@@ -149,7 +157,7 @@ class SnapshotSource:
 
     # ---- Getter ----
     def snapshot_path(self, index):
-        return self._files.get(index)
+        return self._files.get(index, (None, None))[0]
 
     def describe(self, index=None):
         """Provenance of the data a result was measured from."""
@@ -167,7 +175,7 @@ class SnapshotSource:
     # ---- Algorithm ----
     def read_grid(self, index):
         """The mesh and the total-water fields of one output index."""
-        path = self._files.get(index)
+        path, step = self._files.get(index, (None, None))
         if path is None:
             indices = self.available_indices()
             span = f"{indices[0]}..{indices[-1]}" if indices else "none"
@@ -175,7 +183,7 @@ class SnapshotSource:
                 f"No {self.format} output at index {index} under {self.output_dir}; "
                 f"{len(indices)} snapshots present ({span})"
             )
-        return _read_vtu_grid(path)
+        return _read_grid(path, step)
 
 
 def resolve_snapshot_source(output_dir, snapshot_format="auto"):
@@ -194,17 +202,17 @@ def resolve_snapshot_source(output_dir, snapshot_format="auto"):
     if not output_dir.is_dir():
         raise SnapshotError(f"Output directory {output_dir} does not exist")
 
-    vtu = _snapshots(output_dir, "vtu") if snapshot_format in ("auto", "vtu") else {}
-    h5 = _snapshots(output_dir, "h5") if snapshot_format in ("auto", "hdf5") else {}
+    vtu = _vtu_snapshots(output_dir) if snapshot_format in ("auto", "vtu") else {}
+    h5 = _hdf5_snapshots(output_dir) if snapshot_format in ("auto", "hdf5") else {}
 
     if snapshot_format == "auto":
         if vtu and h5:
             raise SnapshotError(
-                f"{output_dir} holds both {len(vtu)} Out_*.vtu and {len(h5)} Out_*.h5 "
+                f"{output_dir} holds both {len(vtu)} Out_*.vtu and an Out.h5 of {len(h5)} "
                 "snapshots; pass --snapshot_format vtu or hdf5"
             )
         if not vtu and not h5:
-            raise SnapshotError(f"No Out_*.vtu and no Out_*.h5 field output under {output_dir}")
+            raise SnapshotError(f"No Out_*.vtu and no Out.h5 field output under {output_dir}")
         snapshot_format = "vtu" if vtu else "hdf5"
 
     found = vtu if snapshot_format == "vtu" else h5
@@ -217,9 +225,9 @@ def _timestep_index(time_hours, output_interval_minutes):
     return round(time_hours * 60.0 / output_interval_minutes)
 
 
-def _read_vtu_grid(path):
+def _read_grid(path, step):
     """One output step, as an unstructured grid in the project's frame."""
-    grid = read_fields(path)
+    grid = read_fields(path, step)
     for name in _REQUIRED_FIELDS:
         if name not in grid.point_data and name not in grid.cell_data:
             raise SnapshotError(f"{name} not found in {path}")

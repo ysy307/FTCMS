@@ -7,6 +7,7 @@ target_sources(SOLVER_OUTPUT PRIVATE
     directory.F90
     quantity.F90
     schedule.F90
+    xdmf.F90
     fields.F90
     history.F90
     output.F90
