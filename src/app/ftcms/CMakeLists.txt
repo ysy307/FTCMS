@@ -28,11 +28,12 @@ target_include_directories(SOLVER_FTCMS PUBLIC
 # Dependencies
 # ------------------------------------------------------------
 # The governing layer supplies the weak form, with the closure and the boundary
-# strategies it evaluates; the input layer the project definition.
+# strategies it evaluates; src/io the project definition and the output files.
 target_link_libraries(SOLVER_FTCMS PUBLIC
     SOLVER::GOVERNING
     SOLVER::CORE
     SOLVER::INPUT
+    SOLVER::OUTPUT
 )
 
 enable_build_flags(SOLVER_FTCMS)

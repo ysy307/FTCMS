@@ -97,6 +97,8 @@ target_sources(SOLVER_CORE PRIVATE
     interop/petscfe/petscfe_volume.F90
     interop/petscds/petscds_shim.c
     interop/petscds/petscds_wrapper.F90
+    interop/petscviewer/petscviewer_shim.c
+    interop/petscviewer/petscviewer_wrapper.F90
 
 )
 

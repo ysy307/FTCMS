@@ -246,9 +246,7 @@ contains
         class(type_ftcms), intent(in) :: self
         real(real64) :: time
 
-        time = self%end_time
-        if (self%field_interval > 0.0_real64) time = min(time, self%next_field_time)
-        if (self%history_interval > 0.0_real64) time = min(time, self%next_history_time)
+        time = min(self%end_time, self%field_writer%get_next_time(), self%history_writer%get_next_time())
         if (time <= self%time) time = self%end_time
     end function next_output_time
 

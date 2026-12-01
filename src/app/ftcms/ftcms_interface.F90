@@ -38,19 +38,19 @@ module app_ftcms
             dmgetdimension, dmgetfield, dmgetglobalvector, dmgetlabel, dmgetlabelvalue, dmgetlocalsection, &
             dmgetlocalvector, DMGetStratumIS, DMGetStratumSize, dmglobaltolocalbegin, dmglobaltolocalend, dmlabelclearvalue, &
             dmlocaltoglobalbegin, dmlocaltoglobalend, dmrestoreglobalvector, dmrestorelocalvector, dmsetauxiliaryvec, &
-            dmsetfield, dmsetlabelvalue, dmview, ePetscFileMode, eSNESConvergedReason, file_mode_write, insert_values, &
+            dmsetfield, dmsetlabelvalue, eSNESConvergedReason, insert_values, &
             isdestroy, isgetindices, isrestoreindices, kspreset, matzeroentries, norm_2, &
             norm_infinity, petsc_comm_world, petsc_false, petsc_infinity, petsc_ninfinity, petsc_null_character, &
-            petsc_null_dmlabel, petsc_null_integer, petsc_null_options, petsc_null_vec, petsc_true, petsc_viewer_hdf5_viz, &
+            petsc_null_dmlabel, petsc_null_integer, petsc_null_options, petsc_null_vec, petsc_true, &
             petscfecopyquadrature, petscfecreatedefault, petscfecreatelagrange, petscfedestroy, &
             petscobjectcast, petscobjectsetname, petscoptionshasname, petscoptionssetvalue, petscsectiongetchart, &
-            petscsectiongetfielddof, petscsectiongetfieldoffset, petscsectiongetoffset, petscviewerdestroy, &
-            petscviewerpopformat, petscviewerpushformat, petscviewervtkopen, snes_diverged_linear_solve, snescreate, &
+            petscsectiongetfielddof, petscsectiongetfieldoffset, petscsectiongetoffset, &
+            snes_diverged_linear_solve, snescreate, &
             snesdestroy, snesgetconvergedreason, snesgetiterationnumber, snesgetksp, snessetdm, snessetfromoptions, &
             snessetoptionsprefix, snessolve, snesvisetvariablebounds, tDM, tDMLabel, tIS, tKSP, tMat, tPetscFE, &
-            tPetscObject, tPetscSection, tPetscViewer, tSNES, tVec, vecabs, vecaypx, veccopy, vecdestroy, vecduplicate, &
+            tPetscObject, tPetscSection, tSNES, tVec, vecabs, vecaypx, veccopy, vecdestroy, vecduplicate, &
             vecgetarray, vecgetarrayread, vecnorm, vecpointwisedivide, vecpointwisemax, vecpointwisemult, vecrestorearray, &
-            vecrestorearrayread, vecscale, vecset, vecsum, vecview, vecwaxpy, veczeroentries
+            vecrestorearrayread, vecscale, vecset, vecsum, vecwaxpy, veczeroentries
     use :: petscdmplex, only: dmplexcomputecellgeometryfvm, dmplexgetcone, dmplexgetheightstratum, dmplexgetpointglobal, &
             dmplexgetsupport, dmplexgettransitiveclosure, dmplexinsertboundaryvalues, dmplexissimplex, dmplexmarkboundaryfaces, &
             dmplexrestorecone, dmplexrestoresupport, dmplexrestoretransitiveclosure, dmplexvecgetclosure, &
@@ -60,6 +60,7 @@ module app_ftcms
     use :: core_parallel_mpi, only: type_communicator
     use :: module_input, only:type_input
     use :: core_interop_petscfe_volume, only:type_face_assembler, type_volume_assembler
+    use :: module_output, only: type_field_writer, type_history_writer
     use :: module_weak_form, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION, type_weak_form
     use :: governing_atmosphere, only:type_assimilation_controller
     use :: core_constants_ids, only: PHYSICS_TYPES_COUNT
@@ -74,9 +75,6 @@ module app_ftcms
 
     !> How many fields one table may hold: a flux and a potential per equation.
     integer(int32), parameter :: MAX_FIELDS = 2*4
-
-    !> How many observation points one run may write.
-    integer(int32), parameter, public :: MAX_OBSERVATIONS = 64
 
     !> One field of the system.
     type :: type_field_entry
@@ -122,28 +120,6 @@ module app_ftcms
         real(real64) :: previous_error = 1.0_real64
         logical :: after_rejection = .false.
     end type type_error_control
-
-    !> One observation point and where it lies in the local mesh.
-    type :: type_observation
-        private
-        !> Physical coordinates (x, y, z) as `Output.json` gives them, m.
-        real(real64) :: coordinate(3) = 0.0_real64
-        !> The same point in the two intrinsic coordinates, m.
-        real(real64) :: plane(2) = 0.0_real64
-        !> The local cell holding the point, -1 when another rank holds it.
-        PetscInt :: cell = -1
-    end type type_observation
-
-    !> One time series of `Output.json` written at the observation points.
-    type :: type_history_series
-        private
-        !> The `Output.json` variable name.
-        character(len=32) :: variable = ""
-        !> Fortran unit of its file on rank 0, -1 elsewhere.
-        integer(int32) :: unit = -1
-        !> Values per observation: 1 for a scalar, 3 for a vector.
-        integer(int32) :: width = 1
-    end type type_history_series
 
     !> The C handles an assembly is called with.
     type :: type_assembly_handles
@@ -269,29 +245,13 @@ module app_ftcms
         integer(int32) :: total_iterations = 0
 
         ! ---- Output ----
-        character(len=:), allocatable :: output_directory
-        !> Field output: interval, s (zero for none), next time, count, format.
-        real(real64) :: field_interval = 0.0_real64
-        real(real64) :: next_field_time = 0.0_real64
-        integer(int32) :: field_count = 0
-        character(len=8) :: field_format = ""
-        character(len=32), allocatable :: field_variables(:)
-        !> Seconds per output time unit.
-        real(real64) :: field_time_unit = 1.0_real64
+        type(type_field_writer) :: field_writer
+        type(type_history_writer) :: history_writer
+        !> The DM of the field files: one field per quantity, on the points or the cells.
         DM :: output_dm
         logical :: has_output_dm = .false.
-        !> Time of the last field file and the output times of all of them.
-        real(real64) :: last_field_time = 0.0_real64
-        real(real64), allocatable :: collection_times(:)
-        !> History output at the observation points.
-        real(real64) :: history_interval = 0.0_real64
-        real(real64) :: next_history_time = 0.0_real64
-        real(real64) :: history_time_unit = 1.0_real64
-        real(real64) :: last_history_time = 0.0_real64
-        logical :: history_written = .false.
-        type(type_observation) :: observations(MAX_OBSERVATIONS)
-        integer(int32) :: num_observations = 0
-        type(type_history_series), allocatable :: series(:)
+        !> The local cell holding each observation point, -1 when another rank holds it.
+        PetscInt, allocatable :: observation_cells(:)
         !> Seconds between progress lines; zero for none.
         real(real64) :: progress_interval = 0.0_real64
         real(real64) :: next_progress_time = 0.0_real64
@@ -310,21 +270,6 @@ module app_ftcms
         ! ---- Algorithm ----
         procedure, public, pass(self) :: run => run_ftcms
     end type type_ftcms
-
-    ! PETSc 3.25 builds the Fortran stub of this routine but leaves its interface
-    ! out of its modules; this follows the interface PETSc generates.
-    interface
-        subroutine PetscViewerHDF5Open(comm, name, type, hdf5v, ierr)
-            use, intrinsic :: iso_c_binding, only: c_int32_t
-            import :: ePetscFileMode, tPetscViewer
-            implicit none (type, external)
-            MPIU_Comm, intent(in) :: comm
-            character(*), intent(in) :: name
-            PetscFileMode, intent(in) :: type
-            PetscViewer, intent(inout) :: hdf5v
-            PetscErrorCode, intent(inout) :: ierr
-        end subroutine PetscViewerHDF5Open
-    end interface
 
     interface
         ! ---- ftcms_setup ----

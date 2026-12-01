@@ -89,6 +89,7 @@ ProjectPath.dir
 .mcp.json
 AGENTS.md
 output/
+!/src/io/output/
 fortran-check/
 scripts/*
 !scripts/compile

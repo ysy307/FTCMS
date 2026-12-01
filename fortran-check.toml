@@ -23,18 +23,20 @@ kernels = [
     "numerical_special_functions::evaluate",
     "numerical_special_functions::beta_continued_fraction",
     "constitutive_laws::evaluate_*",
-    "app_ftcms_closure::compute_point_*", "app_ftcms_closure::compute_face_*", "app_ftcms_closure::add_mixed_*",
-    "app_ftcms_closure::add_lagrange_*", "app_ftcms_closure::add_advection_*",
+    "physics_governing_weak_form::compute_point_*", "physics_governing_weak_form::compute_face_*",
+    "physics_governing_weak_form::add_mixed_*", "physics_governing_weak_form::add_lagrange_*",
+    "physics_governing_weak_form::add_advection_*",
 ]
 # The integrands can record a numerical failure for reporting after the solve.
 purity_warnings = [
-    "app_ftcms_closure::compute_point_*", "app_ftcms_closure::compute_face_*", "app_ftcms_closure::add_mixed_*",
-    "app_ftcms_closure::add_lagrange_*", "app_ftcms_closure::add_advection_*",
+    "physics_governing_weak_form::compute_point_*", "physics_governing_weak_form::compute_face_*",
+    "physics_governing_weak_form::add_mixed_*", "physics_governing_weak_form::add_lagrange_*",
+    "physics_governing_weak_form::add_advection_*",
 ]
 hot_loops = [
     "numerical_special_functions::beta_continued_fraction",
     "constitutive_laws::evaluate_*",
-    "app_ftcms_closure::*",
+    "physics_governing_weak_form*::*",
 ]
 
 [layers.core]
