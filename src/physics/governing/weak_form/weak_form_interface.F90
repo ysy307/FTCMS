@@ -1,23 +1,38 @@
 !> The coupled heat and water equations in weak form.
 !>
-!> \(T\) in \(H^1\); the water either as the mixed pair \(\mathbf q_l\) in
-!> \(H(\mathrm{div})\) and \(p_w\) in \(L^2\), or as \(p_w\) in \(H^1\):
+!> Both are one conservation law,
 !>
 !> \[
-!>   R_T(w)=\bigl(\dot U(T,p_w),w\bigr)+(\lambda\nabla T,\nabla w)
-!>   +\bigl(\rho_wc_w\,\mathbf q_l\cdot\nabla T,w\bigr),
+!>   \dot s(u)+\nabla\cdot\mathbf q=f,\qquad
+!>   \mathbf q=-a(u)\,\mathbf K\bigl(\nabla\varphi(u)-\mathbf b\bigr),
+!> \]
+!>
+!> | law   | \(s\) | \(a\)       | \(\mathbf K\)                          | \(\varphi\)      | \(\mathbf b\)          |
+!> | ----- | ----- | ----------- | -------------------------------------- | ---------------- | ---------------------- |
+!> | heat  | \(U\) | \(\lambda\) | \(\mathbf I\)                          | \(T\)            | \(\mathbf 0\)          |
+!> | water | \(W\) | \(k_r\)     | \(\mathbf\Lambda_{\mathrm{sat}}\)      | \(p_l(T,p_w)\)   | \(\rho_l\mathbf g\)    |
+!>
+!> and a law is discretised by what its unknowns are: the potential \(u\) alone
+!> (`lagrange`), with the flux \(\mathbf q\) in \(H(\mathrm{div})\) (`mixed`), or with
+!> the flux and the gradient \(\mathbf g=\nabla\varphi-\mathbf b\) (`expanded_mixed`):
+!>
+!> \[
+!>   \text{lagrange:}\quad (\dot s-f,w)+\bigl(a\mathbf K(\nabla\varphi-\mathbf b),\nabla w\bigr)=0,
 !> \]
 !> \[
-!>   R_q(\mathbf v)=(\mathbf\Lambda^{-1}(T,p_w)\mathbf q_l-\rho_l\mathbf g,\mathbf v)
-!>   -(p_l(T,p_w),\nabla\cdot\mathbf v),
+!>   \text{otherwise:}\quad (\dot s+\nabla\cdot\mathbf q-f,w)=0,\qquad
+!>   (\mathbf r-\mathbf b,\mathbf v)-(\varphi,\nabla\cdot\mathbf v)
+!>   +\langle\varphi_D,\mathbf v\cdot\mathbf n\rangle=0,
 !> \]
-!> \[
-!>   R_p(\omega)=\bigl(\dot W(T,p_w)+\nabla\cdot\mathbf q_l-s,\omega\bigr).
-!> \]
+!>
+!> with \(\mathbf r=(a\mathbf K)^{-1}\mathbf q\) of the mixed pair, and
+!> \(\mathbf r=-\mathbf g\), \((\mathbf q+a\mathbf K\mathbf g,\boldsymbol\mu)=0\) of the
+!> expanded triple, which never divides by \(a\). The heat the liquid carries,
+!> \((\rho_wc_w\,\mathbf q_l\cdot\nabla T,w)\), is added to the heat law.
 !>
 !> Every constitutive value comes from the closure, which is the repository's
 !> own governing models. Cryosuction enters once, as \(p_l=-\psi_{\mathrm{eff}}(T,p_w)\)
-!> in the Darcy row, and nothing adds a second temperature-driven water flux.
+!> in the water law, and nothing adds a second temperature-driven water flux.
 !>
 !> ## Ownership
 !>
@@ -66,8 +81,35 @@ module physics_governing_weak_form
     integer(int32), parameter :: A_TEMPERATURE_OLDER = A_PRESSURE_OLD + 1
     integer(int32), parameter :: A_PRESSURE_OLDER = A_TEMPERATURE_OLDER + 1
 
+    !> How many fields the laws may hold: a potential, a flux and a gradient each.
+    integer(int32), parameter :: MAX_LAW_FIELDS = 6
+
     !> No value beyond what the phase split gives.
     logical, parameter :: NO_PARTS(NUM_CLOSURE_VALUES) = .false.
+
+    !> How one law is discretised: which components of a point are its unknowns, and their units.
+    !>
+    !> Laws are numbered as the closure numbers the unknowns they conserve:
+    !> `tangent_pressure` is the water's and `tangent_temperature` the heat's.
+    type :: type_law_form
+        private
+        !> First component of the state vector of the potential, the flux and the
+        !> gradient, from 1; zero for an unknown the law is not discretised with.
+        integer(int32) :: potential = 0
+        integer(int32) :: flux = 0
+        integer(int32) :: gradient = 0
+        !> What the law stores and conducts with, by `CLOSURE_*`.
+        integer(int32) :: storage = 0
+        integer(int32) :: coefficient = 0
+        !> Physical values of the unknowns per unit of them.
+        real(real64) :: potential_scale = 1.0_real64
+        real(real64) :: flux_scale = 1.0_real64
+        real(real64) :: gradient_scale = 1.0_real64
+        !> What the conservation row is multiplied by.
+        real(real64) :: row_scale = 1.0_real64
+        !> Whether what conducts is assembled at the nodes and not at the points.
+        logical :: nodal = .false.
+    end type type_law_form
 
     !> The state of one quadrature point, as the volume integrands read it.
     type :: type_point_state
@@ -80,12 +122,13 @@ module physics_governing_weak_form
         !> Temperature, C, and total-water-equivalent pore pressure, Pa.
         real(real64) :: temperature = 0.0_real64
         real(real64) :: pressure = 0.0_real64
-        !> Gradients of the temperature unknown and of the pressure unknown, in their units per m.
-        real(real64) :: temperature_unknown_gradient(PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: pressure_unknown_gradient(PLANE_DIMENSION) = 0.0_real64
-        !> The flux unknown and its divergence, in its unit and its unit per m.
-        real(real64) :: flux_unknown(PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: flux_unknown_divergence = 0.0_real64
+        !> \(\nabla p_w\), Pa/m, and \(\nabla T\), K/m, as the form of their law gives them.
+        real(real64) :: gradients(PLANE_DIMENSION, 2) = 0.0_real64
+        !> The fluxes that are unknowns, m/s and W/m2, and their divergences.
+        real(real64) :: fluxes(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: divergences(2) = 0.0_real64
+        !> The \(\nabla\varphi-\mathbf b\) that are unknowns, Pa/m and K/m.
+        real(real64) :: drivers(PLANE_DIMENSION, 2) = 0.0_real64
         !> Saturated inverse mobility, row major, and the water source, 1/s.
         real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION) = 0.0_real64
         real(real64) :: source = 0.0_real64
@@ -100,19 +143,50 @@ module physics_governing_weak_form
         !> The closure at the point, and its slopes when a Jacobian asks for them.
         real(real64) :: values(NUM_CLOSURE_VALUES) = 0.0_real64
         real(real64) :: slopes(2, NUM_CLOSURE_SLOPES) = 0.0_real64
+        !> \(\sum_v\partial_w\partial_vp_l\,\nabla v\) for \(w=p_w,T\), where a Jacobian needs it.
+        real(real64) :: curvatures(PLANE_DIMENSION, 2) = 0.0_real64
     end type type_point_state
+
+    !> What one law conducts with at one point, from the closure. Slopes are in \((p_w,T)\).
+    type :: type_point_law
+        private
+        !> \(\varphi\) and its slopes.
+        real(real64) :: potential = 0.0_real64
+        real(real64) :: potential_slopes(2) = 0.0_real64
+        !> \(a\) and the slopes of \(\ln a\).
+        real(real64) :: coefficient = 0.0_real64
+        real(real64) :: coefficient_slopes(2) = 0.0_real64
+        !> \(\mathbf K\) or, for the mixed pair alone, \(\mathbf K^{-1}\).
+        real(real64) :: tensor(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
+        !> \(\mathbf b\).
+        real(real64) :: body(PLANE_DIMENSION) = 0.0_real64
+        !> \(\nabla\varphi-\mathbf b\): the unknown, or by the chain rule on the potentials.
+        real(real64) :: driver(PLANE_DIMENSION) = 0.0_real64
+    end type type_point_law
+
+    !> How the gradient of one potential depends on the components of a point.
+    type :: type_gradient_slopes
+        private
+        !> First component it is read from, and whether from its gradient or its values.
+        integer(int32) :: component = 0
+        logical :: by_gradient = .false.
+        !> Its slope in what it is read from.
+        real(real64) :: weight = 0.0_real64
+        !> Its slopes in the unknowns \((p_w,T)\), in their units.
+        real(real64) :: values(PLANE_DIMENSION, 2) = 0.0_real64
+    end type type_gradient_slopes
 
     !> The liquid flux at one point and its slopes.
     type :: type_advection_point
         private
         !> \(C_l\), J/(m3 K).
         real(real64) :: capacity = 0.0_real64
-        !> \(\nabla T\), K/m, and \(\mathbf q_l\), m/s.
-        real(real64) :: temperature_gradient(PLANE_DIMENSION) = 0.0_real64
+        !> \(\mathbf q_l\), m/s.
         real(real64) :: flux(PLANE_DIMENSION) = 0.0_real64
-        !> \(\partial q_i/\partial(\nabla T)_d\) and \(\partial q_i/\partial(\nabla p_w)_d\).
-        real(real64) :: dflux_dtemperature_gradient(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: dflux_dpressure_gradient(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
+        !> \(\partial q_i/\partial(\nabla p_w)_d\) and \(\partial q_i/\partial(\nabla T)_d\), at (i, d, 1:2).
+        real(real64) :: slopes(PLANE_DIMENSION, PLANE_DIMENSION, 2) = 0.0_real64
+        !> \(\partial\mathbf q_l/\partial p_w\) and \(\partial\mathbf q_l/\partial T\) at fixed gradients.
+        real(real64) :: state_slopes(PLANE_DIMENSION, 2) = 0.0_real64
     end type type_advection_point
 
     !> The weak form of the heat and water equations, with everything it evaluates.
@@ -131,28 +205,18 @@ module physics_governing_weak_form
         type(type_storage_history) :: history
         type(type_closure_fault) :: fault
         ! ---- Layout ----
-        !> Component of the state vector of T, of the first flux component and of
-        !> p_w, from 1; zero for a field the run does not solve.
-        integer(int32) :: temperature_component = 0
-        integer(int32) :: flux_component = 0
-        integer(int32) :: pressure_component = 0
+        !> The forms of the water law and of the heat law, by tangent index.
+        type(type_law_form) :: forms(2)
         !> The first component of each zero-based field number; zero for none.
-        integer(int32) :: field_offset(0:2) = 0
+        integer(int32) :: field_offset(0:MAX_LAW_FIELDS - 1) = 0
         !> Whether heat is carried by the liquid.
         logical :: heat_advection = .false.
-        !> Whether the Darcy term of a Lagrange pressure is the nodal one.
-        logical :: nodal_layout = .false.
         !> The values a quadrature point reads, and those its storage history reads.
         logical :: point_parts(NUM_CLOSURE_VALUES) = .false.
         logical :: history_parts(NUM_CLOSURE_VALUES) = .false.
-        ! ---- Scales and constants ----
-        real(real64) :: flux_scale = 1.0_real64         !< Flux unit of the unknown, m/s.
-        real(real64) :: pressure_scale = 1.0_real64     !< Pressure unit of the unknown, Pa.
-        real(real64) :: length_scale = 1.0_real64       !< Length the conservation row is scaled by, m.
+        ! ---- Constants ----
         real(real64) :: density = 1000.0_real64        !< Reference liquid density, kg/m3.
         real(real64) :: gravity(PLANE_DIMENSION) = 0.0_real64 !< Gravity in the intrinsic plane, m/s2.
-        real(real64) :: temperature_scale = 1.0_real64  !< Temperature unit of the unknown, K.
-        real(real64) :: thermal_scale = 1.0_real64      !< The heat row's divisor, W/m3.
         real(real64) :: fixed_temperature = 0.0_real64  !< Temperature of a run without a heat equation, C.
         real(real64) :: fixed_pressure = 0.0_real64     !< Pore pressure of a run without a water equation, Pa.
         ! ---- Points ----
@@ -193,14 +257,15 @@ module physics_governing_weak_form
         procedure, public, pass(self) :: describe_state
         procedure, public, pass(self) :: read_boundary_data
         procedure, public, pass(self) :: assimilate
-        procedure, private, pass(self) :: read_point
-        procedure, private, pass(self) :: evaluate_point
-        procedure, private, pass(self) :: add_mixed_residual
-        procedure, private, pass(self) :: add_mixed_jacobian
-        procedure, private, pass(self) :: add_lagrange_residual
-        procedure, private, pass(self) :: add_lagrange_jacobian
-        procedure, private, pass(self) :: add_advection_residual
-        procedure, private, pass(self) :: add_advection_jacobian
+        procedure, private, pass(self), non_overridable :: read_point
+        procedure, private, pass(self), non_overridable :: evaluate_point
+        procedure, private, pass(self), non_overridable :: compute_point_law
+        procedure, private, pass(self), non_overridable :: compute_point_law_residual
+        procedure, private, pass(self), non_overridable :: compute_point_law_jacobian
+        procedure, private, pass(self), non_overridable :: compute_point_gradient_slopes
+        procedure, private, pass(self), non_overridable :: compute_point_curvatures
+        procedure, private, pass(self), non_overridable :: add_advection_residual
+        procedure, private, pass(self), non_overridable :: add_advection_jacobian
         ! ---- Inquiry ----
         procedure, public, pass(self) :: has_fault
         ! ---- Getter ----
@@ -243,14 +308,14 @@ module physics_governing_weak_form
 
         !> Name the fields of the state, as zero-based field numbers, -1 when absent.
         !>
-        !> The fields are numbered as the DS numbers them; a temperature and a
-        !> pressure carry one component and a flux `PLANE_DIMENSION`.
-        module subroutine set_layout(self, temperature_field, flux_field, pressure_field, heat_advection, nodal)
+        !> The fields are numbered as the DS numbers them; a potential carries one
+        !> component and a flux or a gradient `PLANE_DIMENSION`.
+        module subroutine set_layout(self, heat_fields, water_fields, heat_advection, nodal)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
-            integer(int32), intent(in) :: temperature_field
-            integer(int32), intent(in) :: flux_field
-            integer(int32), intent(in) :: pressure_field
+            !> The potential, the flux and the gradient of each law.
+            integer(int32), intent(in) :: heat_fields(3)
+            integer(int32), intent(in) :: water_fields(3)
             !> Whether heat is carried by the liquid.
             logical, intent(in) :: heat_advection
             !> Whether a Lagrange pressure's Darcy term is the nodal one.
@@ -258,11 +323,20 @@ module physics_governing_weak_form
         end subroutine set_layout
 
         !> Set the units of the unknowns and rows and the run's physical constants.
-        module subroutine set_scales(self, flux_scale, pressure_scale, length_scale, temperature_scale, thermal_scale, &
+        !>
+        !> A potential is measured in its scale, its flux in the flux scale of its law
+        !> and its gradient in the potential scale per length; the conservation row is
+        !> multiplied by the length per flux scale.
+        module subroutine set_scales(self, flux_scale, pressure_scale, heat_flux_scale, temperature_scale, length_scale, &
                                      density, gravity, fixed_temperature, fixed_pressure)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
-            real(real64), intent(in) :: flux_scale, pressure_scale, length_scale, temperature_scale, thermal_scale
+            !> Of the water, m/s and Pa.
+            real(real64), intent(in) :: flux_scale, pressure_scale
+            !> Of the heat, W/m2 and K.
+            real(real64), intent(in) :: heat_flux_scale, temperature_scale
+            !> m.
+            real(real64), intent(in) :: length_scale
             real(real64), intent(in) :: density
             real(real64), intent(in) :: gravity(PLANE_DIMENSION)
             real(real64), intent(in) :: fixed_temperature, fixed_pressure
@@ -405,47 +479,60 @@ module physics_governing_weak_form
             logical, intent(inout) :: ok
         end subroutine evaluate_point
 
-        !> The heat row and a mixed water field's rows at one point.
-        module subroutine add_mixed_residual(self, state, f0, f1)
+        ! ---- weak_form_law: one conservation law ----
+
+        !> What one law conducts with at one point; its slopes are meaningless unless
+        !> the state was evaluated with tangents.
+        module subroutine compute_point_law(self, law, state, values)
             implicit none (type, external)
             class(type_weak_form), intent(in) :: self
+            !> `tangent_pressure` or `tangent_temperature`.
+            integer(int32), intent(in) :: law
+            type(type_point_state), intent(in) :: state
+            type(type_point_law), intent(inout) :: values
+        end subroutine compute_point_law
+
+        !> Add the rows of one law at one point.
+        module subroutine compute_point_law_residual(self, law, state, f0, f1)
+            implicit none (type, external)
+            class(type_weak_form), intent(in) :: self
+            !> `tangent_pressure` or `tangent_temperature`.
+            integer(int32), intent(in) :: law
             type(type_point_state), intent(in) :: state
             real(real64), intent(inout) :: f0(:)
             real(real64), intent(inout) :: f1(:, :)
-        end subroutine add_mixed_residual
+        end subroutine compute_point_law_residual
 
-        !> The Jacobian of `add_mixed_residual`.
-        module subroutine add_mixed_jacobian(self, state, u_x, g0, g1, g2, g3)
+        !> Add the Jacobian of `compute_point_law_residual`.
+        module subroutine compute_point_law_jacobian(self, law, state, g0, g1, g2, g3)
             implicit none (type, external)
             class(type_weak_form), intent(in) :: self
+            !> `tangent_pressure` or `tangent_temperature`.
+            integer(int32), intent(in) :: law
             type(type_point_state), intent(in) :: state
-            real(real64), intent(in) :: u_x(:, :)
             real(real64), intent(inout) :: g0(:, :)
             real(real64), intent(inout) :: g1(:, :, :)
             real(real64), intent(inout) :: g2(:, :, :)
             real(real64), intent(inout) :: g3(:, :, :, :)
-        end subroutine add_mixed_jacobian
+        end subroutine compute_point_law_jacobian
 
-        ! ---- weak_form_lagrange: a Lagrange water field ----
-
-        !> A Lagrange pressure's conservation row at one point.
-        module subroutine add_lagrange_residual(self, state, f0, f1)
-            implicit none (type, external)
-            class(type_weak_form), intent(in) :: self
-            type(type_point_state), intent(in) :: state
-            real(real64), intent(inout) :: f0(:)
-            real(real64), intent(inout) :: f1(:, :)
-        end subroutine add_lagrange_residual
-
-        !> The Jacobian of `add_lagrange_residual`.
-        module subroutine add_lagrange_jacobian(self, state, g0, g2, g3)
+        !> Make the curvatures of \(p_l\) known at one point, where the water law has no flux
+        !> and is not nodal; zero for an unknown at an offset of which the closure refuses the state.
+        module subroutine compute_point_curvatures(self, state)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
+            type(type_point_state), intent(inout) :: state
+        end subroutine compute_point_curvatures
+
+        !> How \(\nabla T\) or \(\nabla p_w\) of one point depends on its components.
+        module subroutine compute_point_gradient_slopes(self, law, state, slopes)
+            implicit none (type, external)
+            class(type_weak_form), intent(in) :: self
+            !> `tangent_pressure` or `tangent_temperature`.
+            integer(int32), intent(in) :: law
             type(type_point_state), intent(in) :: state
-            real(real64), intent(inout) :: g0(:, :)
-            real(real64), intent(inout) :: g2(:, :, :)
-            real(real64), intent(inout) :: g3(:, :, :, :)
-        end subroutine add_lagrange_jacobian
+            type(type_gradient_slopes), intent(inout) :: slopes
+        end subroutine compute_point_gradient_slopes
 
         !> Darcy's law from the pressure gradient at one state, m/s, for output.
         module subroutine compute_darcy_flux(self, slot, temperature, pressure, temperature_gradient, &
@@ -670,20 +757,34 @@ module physics_governing_weak_form
 
 contains
 
-    !> \(c\,\mathbf\Lambda\) from a row-major \(\mathbf\Lambda^{-1}\) and a factor \(c\).
-    pure function mobility_of(inverse_mobility, factor) result(mobility)
+    !> \(\mathbf\Lambda\) from a row-major \(\mathbf\Lambda^{-1}\).
+    pure function mobility_of(inverse_mobility) result(mobility)
         implicit none (type, external)
         real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64), intent(in) :: factor
         real(real64) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
 
         real(real64) :: determinant
 
         determinant = inverse_mobility(1)*inverse_mobility(4) - inverse_mobility(2)*inverse_mobility(3)
-        mobility(1, 1) = factor*inverse_mobility(4)/determinant
-        mobility(1, 2) = -factor*inverse_mobility(2)/determinant
-        mobility(2, 1) = -factor*inverse_mobility(3)/determinant
-        mobility(2, 2) = factor*inverse_mobility(1)/determinant
+        mobility(1, 1) = inverse_mobility(4)/determinant
+        mobility(1, 2) = -inverse_mobility(2)/determinant
+        mobility(2, 1) = -inverse_mobility(3)/determinant
+        mobility(2, 2) = inverse_mobility(1)/determinant
     end function mobility_of
+
+    !> \(\mathbf A\mathbf v\).
+    pure function apply_tensor(tensor, vector) result(product)
+        implicit none (type, external)
+        real(real64), intent(in) :: tensor(PLANE_DIMENSION, PLANE_DIMENSION)
+        real(real64), intent(in) :: vector(PLANE_DIMENSION)
+        real(real64) :: product(PLANE_DIMENSION)
+
+        integer(int32) :: d
+
+        product = 0.0_real64
+        do d = 1, PLANE_DIMENSION
+            product = product + tensor(:, d)*vector(d)
+        end do
+    end function apply_tensor
 
 end module physics_governing_weak_form

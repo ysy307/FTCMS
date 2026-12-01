@@ -15,9 +15,9 @@
 !> ## Field table
 !>
 !> Equations enter in `PHYSICS_TYPES` order. A `lagrange` equation contributes
-!> one field, its potential; a `mixed` one contributes its flux and then its
-!> potential. A combination without kernels is refused by name at setup, never
-!> replaced by another one.
+!> one field, its potential; a `mixed` one its flux and then its potential, and
+!> an `expanded_mixed` one its gradient besides. A combination without kernels
+!> is refused by name at setup, never replaced by another one.
 !>
 !> ## Time integration
 !>
@@ -67,9 +67,11 @@ module app_ftcms
     !> What a field of the table carries for its equation.
     integer(int32), parameter, public :: ROLE_POTENTIAL = 1
     integer(int32), parameter, public :: ROLE_FLUX = 2
+    integer(int32), parameter, public :: ROLE_GRADIENT = 3
+    integer(int32), parameter :: NUM_ROLES = 3
 
-    !> How many fields one table may hold: a flux and a potential per equation.
-    integer(int32), parameter :: MAX_FIELDS = 2*4
+    !> How many fields one table may hold: every role of every equation.
+    integer(int32), parameter :: MAX_FIELDS = NUM_ROLES*PHYSICS_TYPES_COUNT
 
     !> How many conditions may hold one run's unknowns: the slots and the closed default.
     integer(int32), parameter :: MAX_ESSENTIAL = MAX_BOUNDARY_SLOTS + 1
@@ -79,7 +81,7 @@ module app_ftcms
         private
         !> `PHYSICS_TYPES` id of the equation the field belongs to.
         integer(int32) :: physics_id = 0
-        !> `ROLE_POTENTIAL` or `ROLE_FLUX`.
+        !> `ROLE_*`.
         integer(int32) :: role = 0
         !> The name PETSc and the output give the field.
         character(len=32) :: name = ""
@@ -164,7 +166,7 @@ module app_ftcms
         integer(int32) :: space(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: evaluation(PHYSICS_TYPES_COUNT) = 0
-        !> The flux space of a mixed equation, 0 where the input states none.
+        !> The flux space of an equation with a flux, 0 where the input states none.
         integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
         !> `COMP_TYPES` id of the analysis.
         integer(int32) :: computation_type = 0
@@ -174,9 +176,10 @@ module app_ftcms
         !> The elements of the fields on every cell shape of the mesh, and their quadrature's order.
         type(type_petscfe_space) :: elements
         integer(int32) :: quadrature_order = 0
-        !> Zero-based field numbers the kernels read, -1 for an absent field.
+        !> Zero-based field number of each role of each equation, -1 for an absent field,
+        !> and those of the two potentials.
+        integer(int32) :: field_numbers(NUM_ROLES, PHYSICS_TYPES_COUNT) = -1
         PetscInt :: temperature_field = -1
-        PetscInt :: flux_field = -1
         PetscInt :: pressure_field = -1
         !> "Cell Sets" value of each closure slot.
         integer(int32), allocatable :: material_ids(:)
@@ -186,7 +189,7 @@ module app_ftcms
         real(real64) :: pressure_scale = 1.0_real64
         real(real64) :: length_scale = 1.0_real64
         real(real64) :: temperature_scale = 1.0_real64
-        real(real64) :: thermal_scale = 1.0_real64
+        real(real64) :: heat_flux_scale = 1.0_real64
         real(real64) :: density = 1000.0_real64
         real(real64) :: gravity(2) = 0.0_real64
         !> The potential of an equation the run does not solve, C and Pa.

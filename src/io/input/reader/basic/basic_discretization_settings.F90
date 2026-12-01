@@ -9,7 +9,7 @@ submodule(io_input) input_basic_discretization_settings
     character(*), parameter :: degree = "degree"
     character(*), parameter :: coefficient_evaluation = "coefficient_evaluation"
     character(*), parameter :: flux_space = "flux_space"
-    character(*), parameter :: space_strings(2) = [character(len=16) :: "lagrange", "mixed"]
+    character(*), parameter :: space_strings(3) = [character(len=16) :: "lagrange", "mixed", "expanded_mixed"]
     character(*), parameter :: evaluation_strings(2) = [character(len=16) :: "quadrature", "nodal"]
     character(*), parameter :: flux_space_strings(2) = [character(len=24) :: "raviart_thomas", "brezzi_douglas_marini"]
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -57,7 +57,7 @@ contains
                 settings%is_given = settings%is_given .or. found
                 settings%coefficient_evaluation(id) = COEFFICIENT_EVALUATIONS%to_id(name)
 
-                ! The key has no default: it belongs to a mixed equation only.
+                ! The key has no default: it belongs to an equation with a flux only.
                 settings%flux_space(id) = 0
                 buffer(3) = flux_space
                 call json%get_value(json%join(buffer), name, found=found, is_required=.false., &

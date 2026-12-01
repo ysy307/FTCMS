@@ -52,7 +52,7 @@ target_sources(SOLVER_GOVERNING PRIVATE
     weak_form/nodal.F90
     weak_form/weak_form_interface.F90
     weak_form/weak_form_point.F90
-    weak_form/weak_form_lagrange.F90
+    weak_form/weak_form_law.F90
     weak_form/weak_form_advection.F90
     weak_form/weak_form_face.F90
     weak_form/weak_form_nodal.F90

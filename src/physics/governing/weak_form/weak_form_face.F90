@@ -49,18 +49,18 @@ contains
 
     !> \(f_0^\partial=-q_\mathrm{in}(u)\,s_\mathrm{row}\) of an inflow, the
     !> potential flux \(q_\mathrm{pot}\,s_\mathrm{row}\) of a seepage face, and
-    !> \(p_l(T,p_D)\,\mathbf n/p_s\) on the flux row of a mixed field.
+    !> \(\varphi_D\,\mathbf n/\varphi_s\) on the flux row of a law with a flux.
     !>
     !> A seepage face is held between its bounds by the variable bounds of the
     !> solve, not here: its flux is the same at every state, so the residual stays
     !> smooth and the bound alone switches the face. The prescribed potential on a
-    !> flux row is the boundary term of \(-(p_l,\nabla\cdot\mathbf v)\) integrated by
-    !> parts, with the liquid pressure the closure gives at the boundary
-    !> temperature and the prescribed pore pressure; its tangent in \(T\) is not
-    !> assembled, so Newton sees it lagged in \(T\).
+    !> flux row is the boundary term of \(-(\varphi,\nabla\cdot\mathbf v)\) integrated by
+    !> parts: the prescribed temperature, or the liquid pressure the closure gives at
+    !> the boundary temperature and the prescribed pore pressure; its tangent in
+    !> \(T\) is not assembled, so Newton sees it lagged in \(T\).
     module procedure compute_face_residual
-        real(real64) :: values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES), temperature, pressure, slope
-        integer(int32) :: kind, component, material, d
+        real(real64) :: values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES), temperature, potential, slope
+        integer(int32) :: kind, component, law, material, d
 
         if (size(normal) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
         call self%boundary%get_role(boundary, kind, component)
@@ -70,25 +70,50 @@ contains
         case (SLOT_SEEPAGE)
             call self%boundary%compute_seepage_flux(boundary, f0(component))
         case (SLOT_POTENTIAL)
-            call self%boundary%compute_potential(boundary, pressure)
-            temperature = self%fixed_temperature
-            if (self%temperature_component > 0) temperature = self%temperature_scale*u(self%temperature_component)
-            material = nint(a(A_MATERIAL), int32)
-            ok = .false.
-            ! The liquid pressure comes with the phase split: no other value is read.
-            call self%closure%evaluate(self%free_point, material, temperature, pressure, NO_PARTS, .false., values, slopes, ok)
-            if (.not. ok) then
-                call self%fault%note(material, temperature, pressure)
-                f0(self%flux_component:self%flux_component + PLANE_DIMENSION - 1) = ieee_value(1.0_real64, ieee_quiet_nan)
-                return
+            law = tangent_pressure
+            if (component == self%forms(tangent_temperature)%potential) law = tangent_temperature
+            call self%boundary%compute_potential(boundary, potential)
+            if (law == tangent_pressure) then
+                material = nint(a(A_MATERIAL), int32)
+                call read_boundary_temperature(self, boundary, u, temperature)
+                ok = .false.
+                ! The liquid pressure comes with the phase split: no other value is read.
+                call self%closure%evaluate(self%free_point, material, temperature, potential, NO_PARTS, .false., values, &
+                                           slopes, ok)
+                if (.not. ok) then
+                    call self%fault%note(material, temperature, potential)
+                    f0(self%forms(law)%flux:self%forms(law)%flux + PLANE_DIMENSION - 1) = ieee_value(1.0_real64, ieee_quiet_nan)
+                    return
+                end if
+                potential = values(CLOSURE_LIQUID_PRESSURE)
             end if
             do d = 1, PLANE_DIMENSION
-                f0(self%flux_component + d - 1) = values(CLOSURE_LIQUID_PRESSURE)*normal(d)/self%pressure_scale
+                f0(self%forms(law)%flux + d - 1) = potential*normal(d)/self%forms(law)%potential_scale
             end do
         case default
             error stop "An essential slot has no boundary integrand"
         end select
     end procedure compute_face_residual
+
+    !> The temperature of a face point of one slot: the one prescribed there, where the
+    !> unknown has no trace, and the unknown's otherwise.
+    subroutine read_boundary_temperature(self, slot, u, temperature)
+        implicit none (type, external)
+        class(type_weak_form), intent(inout) :: self
+        integer(int32), intent(in) :: slot
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(inout) :: temperature
+
+        integer(int32) :: prescribed
+
+        temperature = self%fixed_temperature
+        associate (heat => self%forms(tangent_temperature))
+            if (heat%potential == 0) return
+            temperature = heat%potential_scale*u(heat%potential)
+            prescribed = self%boundary%find_beside(slot, SLOT_POTENTIAL, heat%potential)
+        end associate
+        if (prescribed > 0) call self%boundary%compute_potential(prescribed, temperature)
+    end subroutine read_boundary_temperature
 
     !> \(g_0^\partial=-(\partial q_\mathrm{in}/\partial u)\,s_u\,s_\mathrm{row}\) of an
     !> inflow; the other natural conditions do not depend on the state.

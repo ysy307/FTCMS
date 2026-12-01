@@ -1,13 +1,13 @@
 !> Sensible heat carried by the liquid flux.
 !>
 !> \[
-!>   R_T(w)\mathrel{+}=\bigl(C_l\,\mathbf q_l\cdot\nabla T,\ w\bigr)/R_T,
+!>   R_T(w)\mathrel{+}=\bigl(C_l\,\mathbf q_l\cdot\nabla T,\ w\bigr),
 !>   \qquad C_l=\rho_w c_w,
 !> \]
 !>
-!> the advective form of the legacy heat row. The flux is the one the water
-!> equation's space defines: the RT unknown of a `mixed` field, and Darcy's law
-!> from the pressure gradient for a `lagrange` field,
+!> the advective form of the legacy heat row. \(\nabla T\) is the one the form of
+!> the heat law gives, and the flux the one the form of the water law does: the
+!> unknown where it is one, and for a Lagrange pressure Darcy's law,
 !> \[
 !>   \mathbf q_l=-k_r\,\Lambda\Bigl(\frac{\partial p_l}{\partial p_w}\nabla p_w
 !>   +\frac{\partial p_l}{\partial T}\nabla T-\rho_l\mathbf g\Bigr),
@@ -15,10 +15,11 @@
 !> evaluated at the quadrature point. A `nodal` water field uses the same
 !> pointwise flux here: its element-mean conductivity enters the water row only.
 !>
-!> The Jacobian carries the dependence on \(\nabla T\), on the RT unknown and on
-!> \(\nabla p_w\). The dependence of \(C_l\), \(k_r\) and the liquid-pressure
-!> slopes on the state is not differentiated: it is second order in the
-!> advection, which is small against conduction in these soils.
+!> The Jacobian carries the dependence on both gradients and on a flux unknown.
+!> In a heat row that also holds the conduction, the dependence of Darcy's flux on
+!> the state is not differentiated: it is second order in the advection, which is
+!> small against conduction in these soils. A heat law with a flux has no conduction
+!> in that row for it to be small against, and it is. \(C_l\) is lagged always.
 submodule(physics_governing_weak_form) weak_form_advection
     implicit none (type, external)
 
@@ -28,42 +29,71 @@ contains
         type(type_advection_point) :: point
 
         call read_advection_point(self, state, point)
-        f0(self%temperature_component) = f0(self%temperature_component) &
-                                         + point%capacity*dot_product(point%flux, point%temperature_gradient) &
-                                         /self%thermal_scale
+        associate (heat => self%forms(tangent_temperature))
+            f0(heat%potential) = f0(heat%potential) &
+                                 + point%capacity*dot_product(point%flux, state%gradients(:, tangent_temperature))*heat%row_scale
+        end associate
     end procedure add_advection_residual
 
-    !> \(\partial f_0/\partial(\nabla T)=C_l(\mathbf q_l+(\partial\mathbf q_l/\partial\nabla T)^T\nabla T)T_s/R_T\),
-    !> and \(\partial f_0/\partial\mathbf q=C_l\nabla T\,q_s/R_T\) of an RT flux or
-    !> \(\partial f_0/\partial(\nabla p_w)=C_l(\partial\mathbf q_l/\partial\nabla p_w)^T\nabla T\,p_s/R_T\)
-    !> of a Lagrange pressure.
+    !> \(\partial f_0/\partial(\nabla T)=C_l(\mathbf q_l+(\partial\mathbf q_l/\partial\nabla T)^T\nabla T)\),
+    !> and \(\partial f_0/\partial\mathbf q_l=C_l\nabla T\) of a flux unknown or
+    !> \(\partial f_0/\partial(\nabla p_w)=C_l(\partial\mathbf q_l/\partial\nabla p_w)^T\nabla T\).
     module procedure add_advection_jacobian
         type(type_advection_point) :: point
         real(real64) :: weight
-        integer(int32) :: t, d
+        integer(int32) :: d, w
 
-        t = self%temperature_component
         call read_advection_point(self, state, point)
-        weight = point%capacity*self%temperature_scale/self%thermal_scale
-        do d = 1, PLANE_DIMENSION
-            g1(d, t, t) = g1(d, t, t) &
-                          + weight*(point%flux(d) + dot_product(point%temperature_gradient, &
-                                                                point%dflux_dtemperature_gradient(:, d)))
-        end do
-        if (self%flux_component > 0) then
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure), &
+                   gradient => state%gradients(:, tangent_temperature))
+            weight = point%capacity*heat%row_scale
+            call add_gradient_slope(self, tangent_temperature, state, &
+                                    weight*(point%flux + matmul(gradient, point%slopes(:, :, tangent_temperature))), g0, g1)
+            if (water%flux == 0) then
+                call add_gradient_slope(self, tangent_pressure, state, &
+                                        weight*matmul(gradient, point%slopes(:, :, tangent_pressure)), g0, g1)
+                if (heat%flux == 0) return
+                do w = 1, size(self%forms, kind=int32)
+                    g0(heat%potential, self%forms(w)%potential) = g0(heat%potential, self%forms(w)%potential) &
+                        + weight*self%forms(w)%potential_scale*dot_product(gradient, point%state_slopes(:, w))
+                end do
+                return
+            end if
             do d = 1, PLANE_DIMENSION
-                g0(t, self%flux_component + d - 1) = point%capacity*point%temperature_gradient(d)*self%flux_scale &
-                                                     /self%thermal_scale
+                g0(heat%potential, water%flux + d - 1) = g0(heat%potential, water%flux + d - 1) &
+                                                         + weight*gradient(d)*water%flux_scale
             end do
-        else
-            do d = 1, PLANE_DIMENSION
-                g1(d, t, self%pressure_component) = point%capacity &
-                                                    *dot_product(point%temperature_gradient, &
-                                                                 point%dflux_dpressure_gradient(:, d)) &
-                                                    *self%pressure_scale/self%thermal_scale
-            end do
-        end if
+        end associate
     end procedure add_advection_jacobian
+
+    !> Add what the heat row's \(f_0\) gets from \(\nabla v\), given its slope in it.
+    subroutine add_gradient_slope(self, w, state, slope, g0, g1)
+        implicit none (type, external)
+        class(type_weak_form), intent(in) :: self
+        !> The law whose potential is \(v\).
+        integer(int32), intent(in) :: w
+        type(type_point_state), intent(in) :: state
+        real(real64), intent(in) :: slope(PLANE_DIMENSION)
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+
+        type(type_gradient_slopes) :: gradient
+        integer(int32) :: d, x, row
+
+        row = self%forms(tangent_temperature)%potential
+        call self%compute_point_gradient_slopes(w, state, gradient)
+        if (gradient%by_gradient) then
+            g1(:, row, gradient%component) = g1(:, row, gradient%component) + gradient%weight*slope
+            return
+        end if
+        do d = 1, PLANE_DIMENSION
+            g0(row, gradient%component + d - 1) = g0(row, gradient%component + d - 1) + gradient%weight*slope(d)
+        end do
+        do x = 1, size(self%forms, kind=int32)
+            if (self%forms(x)%potential == 0) cycle
+            g0(row, self%forms(x)%potential) = g0(row, self%forms(x)%potential) + dot_product(slope, gradient%values(:, x))
+        end do
+    end subroutine add_gradient_slope
 
     !> The flux, its slopes and \(C_l\) at one point, from the closure the point holds.
     subroutine read_advection_point(self, state, point)
@@ -72,25 +102,22 @@ contains
         type(type_point_state), intent(in) :: state
         type(type_advection_point), intent(inout) :: point
 
-        real(real64) :: pressure_gradient(PLANE_DIMENSION)
-        real(real64) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
+        type(type_point_law) :: water
+        integer(int32) :: w
 
         point = type_advection_point()
-        associate (dliquid => state%slopes(:, CLOSURE_LIQUID_PRESSURE))
-            point%capacity = state%values(CLOSURE_CARRIED)
-            point%temperature_gradient = self%temperature_scale*state%temperature_unknown_gradient
-            if (self%flux_component > 0) then
-                point%flux = self%flux_scale*state%flux_unknown
-                return
-            end if
-            pressure_gradient = self%pressure_scale*state%pressure_unknown_gradient
-            mobility = mobility_of(state%inverse_mobility, state%values(CLOSURE_CONDUCTIVITY))
-            point%flux = -matmul(mobility, dliquid(tangent_pressure)*pressure_gradient &
-                                 + dliquid(tangent_temperature)*point%temperature_gradient &
-                                 - self%density*self%gravity)
-            point%dflux_dpressure_gradient = -dliquid(tangent_pressure)*mobility
-            point%dflux_dtemperature_gradient = -dliquid(tangent_temperature)*mobility
-        end associate
+        point%capacity = state%values(CLOSURE_CARRIED)
+        if (self%forms(tangent_pressure)%flux > 0) then
+            point%flux = state%fluxes(:, tangent_pressure)
+            return
+        end if
+        call self%compute_point_law(tangent_pressure, state, water)
+        point%flux = -water%coefficient*apply_tensor(water%tensor, water%driver)
+        do w = 1, size(self%forms, kind=int32)
+            point%slopes(:, :, w) = -water%coefficient*water%potential_slopes(w)*water%tensor
+            point%state_slopes(:, w) = water%coefficient_slopes(w)*point%flux &
+                                       - water%coefficient*apply_tensor(water%tensor, state%curvatures(:, w))
+        end do
     end subroutine read_advection_point
 
 end submodule weak_form_advection

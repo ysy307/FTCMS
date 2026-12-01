@@ -7,7 +7,7 @@
 !> | space      | prescribed potential (Dirichlet) | flux, Robin, atmospheric, ... |
 !> | ---------- | -------------------------------- | ----------------------------- |
 !> | `lagrange` | essential on the potential       | natural on the potential row  |
-!> | `mixed`    | natural on the flux row          | essential on the flux (normal) |
+!> | others     | natural on the flux row          | essential on the flux (normal) |
 !>
 !> ## Sign and scale
 !>
@@ -89,6 +89,7 @@ module physics_governing_weak_form_boundary
         procedure, public, pass(self), non_overridable :: get_num_slots
         procedure, public, pass(self), non_overridable :: get_role => get_slot_role
         procedure, public, pass(self), non_overridable :: get_faces => get_slot_faces
+        procedure, public, pass(self), non_overridable :: find_beside => find_slot_beside
     end type type_boundary_terms
 
 contains
@@ -310,5 +311,22 @@ contains
         label = self%slots(slot)%label
         label_value = self%slots(slot)%label_value
     end subroutine get_slot_faces
+
+    !> The slot of one kind and component on the faces of another slot, 0 for none. Costs \(O(n)\).
+    pure function find_slot_beside(self, slot, kind, component) result(found)
+        implicit none (type, external)
+        class(type_boundary_terms), intent(in) :: self
+        integer(int32), intent(in) :: slot
+        !> `SLOT_*`.
+        integer(int32), intent(in) :: kind
+        !> Component of the state vector the unknown of the slot looked for starts at.
+        integer(int32), intent(in) :: component
+        integer(int32) :: found
+
+        do found = self%num_slots, 1, -1
+            if (self%slots(found)%kind == kind .and. self%slots(found)%component == component &
+                .and. self%slots(found)%label_value == self%slots(slot)%label_value) return
+        end do
+    end function find_slot_beside
 
 end module physics_governing_weak_form_boundary

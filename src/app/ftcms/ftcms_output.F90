@@ -9,7 +9,7 @@
 submodule(app_ftcms) ftcms_output
     use, intrinsic :: iso_c_binding, only: c_bool, c_double, c_int, c_int32_t, c_null_ptr, c_ptr
     use :: module_core, only: TIME_UNITS
-    use :: core_constants_ids, only: COMP_TYPES_XZ_2D
+    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
     use :: core_interop_petscfe, only: type_petscfe_probe
     use :: core_interop_petscfe_space, only: scalar_element
     use :: petscdmplex, only: DMPlexGetConeSize
@@ -100,9 +100,9 @@ contains
 
         select case (quantity%get_first())
         case (SAMPLE_TEMPERATURE)
-            is_point_field = self%temperature_field >= 0
+            is_point_field = self%temperature_field >= 0 .and. self%field_numbers(ROLE_FLUX, PHYSICS_TYPES_THERMAL) < 0
         case (SAMPLE_PRESSURE)
-            is_point_field = self%pressure_field >= 0 .and. self%flux_field < 0
+            is_point_field = self%pressure_field >= 0 .and. self%field_numbers(ROLE_FLUX, PHYSICS_TYPES_HYDRAULIC) < 0
         case default
             is_point_field = .false.
         end select
@@ -325,12 +325,14 @@ contains
         sample(SAMPLE_HEAT_CAPACITY) = description(5)
         sample(SAMPLE_HYDRAULIC_CONDUCTIVITY) = description(6)
 
+        ! Where the temperature is discontinuous, its gradient is the one its flux conducts down.
+        if (self%field_numbers(ROLE_FLUX, PHYSICS_TYPES_THERMAL) >= 0) then
+            call read_flux(PHYSICS_TYPES_THERMAL, self%heat_flux_scale, temperature_gradient)
+            temperature_gradient = -temperature_gradient/description(4)
+        end if
         flux = 0.0_real64
-        if (self%flux_field >= 0) then
-            call probe%evaluate_cell(local, int(self%flux_field, c_int), int(cell, c_int), points, values, &
-                                       divergence, cerr)
-            flux = self%flux_scale*values(:, 1)
-            ok = cerr == 0
+        if (self%field_numbers(ROLE_FLUX, PHYSICS_TYPES_HYDRAULIC) >= 0) then
+            call read_flux(PHYSICS_TYPES_HYDRAULIC, self%flux_scale, flux)
         else if (self%nodal_flux) then
             call compute_nodal_cell_flux(self, cell, flux, ok)
         else if (self%pressure_field >= 0) then
@@ -338,6 +340,19 @@ contains
                                                  pressure_gradient, inverse_mobility, flux, ok)
         end if
         sample(SAMPLE_FLUX:SAMPLE_FLUX + PLANE_DIMENSION - 1) = flux
+    contains
+        !> The flux unknown of one equation at the point.
+        subroutine read_flux(id, scale, value)
+            implicit none (type, external)
+            integer(int32), intent(in) :: id
+            real(real64), intent(in) :: scale
+            real(real64), intent(inout) :: value(PLANE_DIMENSION)
+
+            call probe%evaluate_cell(local, int(self%field_numbers(ROLE_FLUX, id), c_int), int(cell, c_int), points, values, &
+                                     divergence, cerr)
+            value = scale*values(:, 1)
+            ok = ok .and. cerr == 0
+        end subroutine read_flux
     end subroutine sample_state
 
     !> The local cell holding `plane`, or -1.

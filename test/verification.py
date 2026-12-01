@@ -155,10 +155,10 @@ def conduction() -> dict:
     }
 
 
-def heat(degree: int) -> dict:
-    """The heat conduction in a Lagrange space of any degree."""
+def heat(degree: int, space: str = "lagrange") -> dict:
+    """The heat conduction in a space of any degree."""
     case = conduction()
-    case["Basic.json"]["discretization_settings.thermal"] = discretization("lagrange", degree, "quadrature")
+    case["Basic.json"]["discretization_settings.thermal"] = discretization(space, degree, "quadrature")
     return case
 
 
@@ -168,6 +168,18 @@ def freezing(hydraulic: dict) -> dict:
             "Conditions.json": {"time_controls.simulation_period": {"unit": "hour", "start": 0.0, "end": 8.0}},
             "Output.json": {"history_output.output_interval": {"unit": "hour", "value": 8.0},
                             "field_output.output_interval": {"unit": "hour", "value": 8.0}}}
+
+
+def jacobian_in_forms(thermal: str, hydraulic: str, initial: float = -0.05) -> dict:
+    """The same check with each equation in one of its forms.
+
+    One short step: a Lagrange pressure does not pass the freezing of a whole cell at once, in any form of the heat.
+    """
+    case = in_forms(chilled(jacobian(discretization("lagrange", 1, "quadrature")), -0.5), thermal, hydraulic)
+    case["Conditions.json"] |= {"time_controls.simulation_period": {"unit": "second", "start": 0.0, "end": 60.0},
+                                "time_controls.time_stepping.initial_step": 30.0,
+                                "initial_conditions.thermal.value": initial}
+    return case
 
 
 def jacobian(hydraulic: dict) -> dict:
@@ -200,6 +212,162 @@ def radiation() -> dict:
 INFLOW = {"type": "flux", "value_type": "constant", "values": [1.0e-8]}
 
 RAVIART_THOMAS, BREZZI_DOUGLAS_MARINI = "raviart_thomas", "brezzi_douglas_marini"
+
+# Each equation in one of its forms: the space and the degree.
+FORMS = {"lagrange": ("lagrange", 1), "lagrange_2": ("lagrange", 2), "mixed": ("mixed", 0), "mixed_1": ("mixed", 1),
+         "expanded": ("expanded_mixed", 0), "expanded_1": ("expanded_mixed", 1)}
+
+
+def in_forms(case: dict, thermal: str, hydraulic: str) -> dict:
+    """The same case with the heat and the water equation in the forms named."""
+    for equation, form in (("thermal", thermal), ("hydraulic", hydraulic)):
+        case["Basic.json"][f"discretization_settings.{equation}"] = discretization(*FORMS[form], "quadrature")
+    return case
+
+
+def chilled(case: dict, top: float) -> dict:
+    """The same case with a prescribed temperature at its top and none of the exchange that depends on the state."""
+    dirichlet = {"type": "dirichlet", "value_type": "constant", "values": [top]}
+    case["Conditions.json"]["boundary_conditions"] = [condition(2, ZERO_FLUX, ZERO_FLUX), condition(3, ZERO_FLUX, ZERO_FLUX),
+                                                      condition(4, ZERO_FLUX, ZERO_FLUX), condition(5, dirichlet, ZERO_FLUX)]
+    return case
+
+
+def at_rest(thermal: str, hydraulic: str) -> dict:
+    """Hydrostatic water above 2 kPa of suction at the base, and heat conducted through the moisture it leaves."""
+    case = in_forms(conduction(), thermal, hydraulic)
+    case["Basic.json"]["analysis_controls.calculate_hydraulic"] = True
+    case["Conditions.json"] |= {"boundary_conditions": [
+        condition(2, ZERO_FLUX, ZERO_FLUX),
+        condition(3, {"type": "dirichlet", "value_type": "constant", "values": [2.0]},
+                  {"type": "dirichlet", "value_type": "constant", "values": [REST_PRESSURE]}),
+        condition(4, ZERO_FLUX, ZERO_FLUX),
+        condition(5, {"type": "dirichlet", "value_type": "constant", "values": [10.0]}, ZERO_FLUX)],
+        "initial_conditions.hydraulic.value": REST_PRESSURE}
+    return steady(case)
+
+
+def steady(case: dict) -> dict:
+    """The same case taken to its steady state in a few long steps."""
+    case["Conditions.json"] |= {"time_controls.simulation_period": {"unit": "second", "start": 0.0, "end": 1.0e10},
+                                "time_controls.time_stepping": {"unit": "second", "initial_step": 1.0e7, "min_step": 1.0,
+                                                                "max_step": 1.0e10},
+                                "time_controls.adaptive_stepping.iteration_control.time_step_scale_up": 4.0,
+                                "time_controls.adaptive_stepping.error_control.is_active": False}
+    interval = {"unit": "second", "value": 1.0e10}
+    case["Output.json"] |= {"history_output.output_interval": interval, "field_output.output_interval": interval}
+    return case
+
+
+def observed(case: dict, variables: list[str], points: list[tuple[float, float]]) -> dict:
+    case["Output.json"] |= {"history_output.variables": variables,
+                            "history_output.coordinates": [{"x": x, "y": 0.0, "z": z} for x, z in points]}
+    return case
+
+
+REST_PRESSURE, INFILTRATION = -2000.0, 1.0e-7
+# What the soil conducts with, sampled at the Chebyshev points of the column at rest, where the pressure is known.
+NUM_NODES = 24
+NODES = [HEIGHT / 2 * (1.0 - math.cos(math.pi * k / (NUM_NODES - 1))) for k in range(NUM_NODES)]
+# Where the solutions are compared: a low-discrepancy set, so that no mesh holds its points at a special place of a cell.
+PROBES = [(WIDTH * (0.5 + 0.7548776662466927 * k) % WIDTH, HEIGHT * ((0.5 + 0.5698402909980532 * k) % 1.0)) for k in range(1, 121)]
+SAMPLING = observed(at_rest("lagrange", "lagrange"), ["pressure", "thermal_conductivity", "hydraulic_conductivity"],
+                    [(WIDTH / 2, z) for z in NODES])
+
+
+def refined(case: dict, times: int) -> dict:
+    return case | {"refinements": times}
+
+
+def heat_order(thermal: str, hydraulic: str) -> list[dict]:
+    """The sampled column, and the heat conducted through it on three meshes."""
+    return [SAMPLING] + [refined(observed(at_rest(thermal, hydraulic), ["temperature"], PROBES), k) for k in range(3)]
+
+
+def water_order(hydraulic: str) -> list[dict]:
+    """The sampled column, and the water that infiltrates steadily above 2 kPa of suction, on three meshes."""
+    def infiltration() -> dict:
+        case = isothermal(*FORMS[hydraulic], "quadrature", {"type": "flux", "value_type": "constant", "values": [INFILTRATION]}, 1.0)
+        case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
+                                                                          "values": [REST_PRESSURE]}
+        case["Conditions.json"]["initial_conditions.hydraulic.value"] = REST_PRESSURE
+        return observed(steady(case), ["pressure", "water_flux"], PROBES)
+    return [SAMPLING] + [refined(infiltration(), k) for k in range(3)]
+
+
+def carried(thermal: str, hydraulic: str) -> dict:
+    """Heat conducted between 2 C and 10 C against the water that flows down through the saturated column."""
+    case = at_rest(thermal, hydraulic)
+    case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
+                                                                      "values": [10000.0]}
+    case["Conditions.json"]["boundary_conditions"][3]["hydraulic"] = {"type": "flux", "value_type": "constant", "values": [2.0e-6]}
+    case["Conditions.json"]["initial_conditions.hydraulic.value"] = 10000.0
+    return refined(observed(case, ["temperature", "pressure", "water_flux"], [(0.04, 0.19), (0.04, 0.10), (0.04, 0.01)]), 1)
+
+
+def frozen(thermal: str, hydraulic: str) -> dict:
+    """The column chilled to -2 C at its top for two hours."""
+    case = in_forms(chilled(freezing(discretization("lagrange", 1, "quadrature")), -2.0), thermal, hydraulic)
+    hours = {"unit": "hour", "value": 2.0}
+    case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "hour", "start": 0.0, "end": 2.0}
+    case["Output.json"] |= {"history_output.output_interval": hours, "field_output.output_interval": hours}
+    return case
+
+
+def frozen_face(thermal: str, hydraulic: str) -> dict:
+    """Water at rest over a frozen face that is held at a pressure and at a temperature below zero, 2 C at the top.
+
+    At rest the liquid pressure is hydrostatic, and where nothing is frozen it is the pore pressure: the column hangs on
+    the liquid pressure of the face, which a tenth of a kelvin moves by more than the weight of ten metres of water.
+    """
+    case = at_rest(thermal, hydraulic)
+    case["Conditions.json"]["boundary_conditions"][3]["thermal"] = {"type": "dirichlet", "value_type": "constant", "values": [2.0]}
+    case["Conditions.json"]["boundary_conditions"][1]["thermal"] = {"type": "dirichlet", "value_type": "constant",
+                                                                    "values": [FACE_TEMPERATURE]}
+    return observed(case, ["pressure", "temperature"], [(0.04, 0.19), (0.04, 0.10)])
+
+
+FACE_TEMPERATURE = -0.02
+
+
+def jacobian_onset() -> dict:
+    """Water drawn out of the top of a column held at the onset of freezing, its Jacobians checked against differences."""
+    case = isothermal("lagrange", 1, "quadrature", {"type": "dirichlet", "value_type": "constant", "values": [-60000.0]}, 1.0)
+    case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
+    case["Conditions.json"] |= {"initial_conditions.thermal.value": -0.036,
+                                "time_controls.simulation_period": {"unit": "second", "start": 0.0, "end": 600.0}}
+    return case
+
+
+def jacobian_carried(thermal: str, hydraulic: str) -> dict:
+    """One step of the heat the flowing water carries, its Jacobians checked against differences."""
+    case = carried(thermal, hydraulic) | {"refinements": 0}
+    case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
+    case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "second", "start": 0.0, "end": 1.0e7}
+    return case
+
+
+def deep(thermal: str, hydraulic: str) -> dict:
+    """A column frozen at -0.3 C and chilled to -0.6 C at its top: the temperature gradient alone draws the water."""
+    case = frozen(thermal, hydraulic)
+    case["Conditions.json"]["initial_conditions.thermal.value"] = -0.3
+    case["Conditions.json"]["boundary_conditions"][3]["thermal"] = {"type": "dirichlet", "value_type": "constant", "values": [-0.6]}
+    case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "minute", "start": 0.0, "end": 30.0}
+    return observed(case, ["temperature", "water_flux"], [(0.04, 0.19)])
+
+
+def heated(thermal: str) -> dict:
+    """Heat alone between 2 C at the base and an inflow of 20 W/m2 at the top."""
+    case = heat(FORMS[thermal][1], FORMS[thermal][0])
+    case["Conditions.json"]["boundary_conditions"][3]["thermal"] = {"type": "flux", "value_type": "constant", "values": [20.0]}
+    return steady(observed(case, ["temperature", "thermal_conductivity"], [(0.04, 0.19), (0.04, 0.10), (0.04, 0.01)]))
+
+
+def sides_unlisted(case: dict) -> dict:
+    """The same case with no condition for its sides, which are closed all the same."""
+    case["Conditions.json"]["boundary_conditions"] = [entry for entry in case["Conditions.json"]["boundary_conditions"]
+                                                      if entry["id"] not in (2, 4)]
+    return case
 
 # name: (project, changes, check), or (project, changes, check, mesh of MESHES)
 CASES: dict[str, tuple] = {
@@ -240,14 +408,46 @@ CASES: dict[str, tuple] = {
     "cells_jacobian_nodal": ("soil-column", [jacobian(discretization("lagrange", 1, "nodal"))], "jacobian", "distorted"),
     "cells_freezing_mixed": ("soil-column", [freezing(discretization("mixed", 0, "quadrature"))], "freezing", "distorted"),
     "cells_freezing_nodal": ("soil-column", [freezing(discretization("lagrange", 1, "nodal"))], "freezing", "distorted"),
+    # Each equation in each of its forms: the rate of its errors, its Jacobian, and the same answers from all of them.
+    **{f"order_heat_{form}": ("soil-column", heat_order(form, form), "order_T", "distorted") for form in FORMS},
+    **{f"order_water_{form}": ("soil-column", water_order(form), "order_P", "distorted") for form in FORMS},
+    **{f"jacobian_{thermal}_{hydraulic}": ("soil-column", [jacobian_in_forms(thermal, hydraulic)], "jacobian_forms")
+       for thermal, hydraulic in (("lagrange", "expanded"), ("mixed", "lagrange"), ("mixed", "mixed"), ("mixed", "expanded"),
+                                  ("expanded", "lagrange"), ("expanded", "mixed"), ("expanded", "expanded"))},
+    # At the onset of freezing, where the slopes of the liquid pressure turn: the water alone, and the heat it carries.
+    "jacobian_onset": ("soil-column", [jacobian_onset()], "jacobian_forms"),
+    "jacobian_onset_carried": ("soil-column", [jacobian_in_forms("mixed", "lagrange", -0.04)], "jacobian"),
+    # Where the water carries heat at a rate the norm shows.
+    **{f"jacobian_carried_{form}": ("soil-column", [jacobian_carried(form, hydraulic)], "jacobian_carried")
+       for form, hydraulic in (("mixed", "mixed"), ("expanded", "expanded"))},
+    "layers_expanded": ("soil-layers", [layers("expanded_mixed", 0, "quadrature")], "layers"),
+    "cells_expanded_0": ("soil-layers", [layers_flux("expanded_mixed", 0)], "exact_flux", "distorted"),
+    "cells_expanded_1": ("soil-layers", [layers_flux("expanded_mixed", 1)], "exact_flux", "halves"),
+    "triangles_expanded_bdm_1": ("soil-layers", [layers_flux("expanded_mixed", 0, BREZZI_DOUGLAS_MARINI)], "exact_flux"),
+    "carried_forms": ("soil-column", [carried(*forms) for forms in (
+        ("lagrange_2", "lagrange_2"), ("mixed_1", "mixed_1"), ("expanded_1", "expanded_1"), ("mixed_1", "lagrange_2"),
+        ("lagrange_2", "expanded_1"))], "same_carried"),
+    # What conducts is one number per cell in the lowest degree, so both forms with a flux have one discrete solution.
+    "frozen_lowest": ("soil-column", [frozen(*forms) for forms in (
+        ("mixed", "mixed"), ("expanded", "expanded"), ("expanded", "mixed"), ("mixed", "expanded"))]
+        + [sides_unlisted(frozen("mixed", "mixed"))], "same_lowest"),
+    "frozen_first": ("soil-column", [frozen(*forms) for forms in (
+        ("lagrange_2", "mixed_1"), ("mixed_1", "mixed_1"))], "same_first"),
+    "frozen_face": ("soil-column", [frozen_face(*forms) for forms in (
+        ("lagrange", "mixed"), ("mixed", "mixed"), ("expanded", "expanded"))], "same_face"),
+    "deep_forms": ("soil-column", [deep(form, "lagrange_2") for form in ("lagrange_2", "mixed_1", "expanded_1")], "same_deep"),
+    "heated_forms": ("soil-column", [heated(form) for form in ("lagrange", "mixed_1", "expanded_1")], "heated", "distorted"),
     # What a field file says about its own mesh: point data in the default format, cell data in the one it names.
     "field_file_points": ("soil-column", [heat(1)], "field_file_points", "distorted"),
     "field_file_cells": ("soil-layers", [still_layers()], "field_file_cells", "distorted"),
+    "field_file_heat": ("soil-column", [heat(1, "mixed")], "field_file_heat", "distorted"),
     "refuse_bdm_quadrilaterals": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "refused", "mixed"),
     "refuse_flux_space_lagrange": ("soil-layers", [layers_flux("lagrange", 1, RAVIART_THOMAS)], "refused"),
-    "refuse_mixed_heat": ("soil-column", [{"Basic.json": {"discretization_settings.thermal":
-                                                          discretization("mixed", 0, "quadrature")}}],
-                          "refused"),
+    "refuse_nodal_mixed_heat": ("soil-column", [chilled({"Basic.json": {
+        "discretization_settings.thermal": discretization("mixed", 1, "quadrature")}, "Conditions.json": {}}, 2.0)], "refused"),
+    "refuse_mixed_heat_robin": ("soil-column", [in_forms(freezing({}), "mixed", "mixed")], "refused"),
+    "refuse_expanded_seepage": ("soil-column", [isothermal("expanded_mixed", 0, "quadrature", {
+        "type": "seepage", "value_type": "constant", "values": [2.0e-7, -1.0e9, 0.0]}, 1.0)], "refused"),
     "refuse_nodal_isothermal": ("soil-column", [isothermal("lagrange", 1, "nodal", ZERO_FLUX, 1.0)], "refused"),
     "refuse_vapour": ("soil-column", [{"Basic.json": {"analysis_controls.enable_vapor_transport": True}}],
                       "refused"),
@@ -272,6 +472,8 @@ def prepare(project: str, changes: dict, directory: Path) -> Path:
         shutil.rmtree(directory)
     shutil.copytree(PROJECTS / project / "Input", directory / "Input")
     for file_name, edits in changes.items():
+        if file_name == "refinements":
+            continue
         path = directory / "Input" / file_name
         document = json.loads(path.read_text())
         for key, value in edits.items():
@@ -354,7 +556,7 @@ def check_field_file(directory: Path, ftcms: Path, quantity: str, on_points: boo
     file = Hdf5(files / "Out.h5", ftcms)
     points, centroids = read_mesh(file)
     ok = expect("times", len(grids), 2, 0) and expect("last time [day]", float(grids[-1].find("Time").get("Value")),
-                                                      last_row(directory, "T" if on_points else "P")[0], 1.0e-12)
+                                                      last_row(directory, "T" if quantity == "temperature" else "P")[0], 1.0e-12)
     for grid in grids:
         ok = expect("cells", int(grid.find("Topology").get("NumberOfElements")), len(centroids), 0) and ok
         for item in grid.iter("DataItem"):
@@ -370,6 +572,72 @@ def check_field_file(directory: Path, ftcms: Path, quantity: str, on_points: boo
     ok = expect("values", len(values), len(where), 0) and ok
     worst = max(abs(actual - value(z)) for actual, (_, z) in zip(values, where))
     return expect(f"largest error of {quantity}", worst, 0.0, tolerance) and ok
+
+
+def interpolate(nodes: list[float], values: list[float], x: float) -> float:
+    """The polynomial through values at Chebyshev points of the second kind, by its barycentric form."""
+    total, weight = 0.0, 0.0
+    for k, (node, value) in enumerate(zip(nodes, values)):
+        if x == node:
+            return value
+        part = (-1.0) ** k * (0.5 if k in (0, len(nodes) - 1) else 1.0) / (x - node)
+        total, weight = total + part * value, weight + part
+    return total / weight
+
+
+def integrate(slope, start: float, heights: list[float], steps: int = 60) -> list[float]:
+    """The solution of dy/dz = slope(z, y) from y(0) = start, at each height; fourth order, its error far below the meshes'."""
+    result = []
+    for height in heights:
+        z, y, h = 0.0, start, height / steps
+        for _ in range(steps):
+            k1 = slope(z, y)
+            k2 = slope(z + h / 2, y + h / 2 * k1)
+            k3 = slope(z + h / 2, y + h / 2 * k2)
+            k4 = slope(z + h, y + h * k3)
+            z, y = z + h, y + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        result.append(y)
+    return result
+
+
+def check_order(directories: list[Path], code: str) -> bool:
+    """The errors of the three meshes fall at the rate of the equation's space, towards the solution of its own law.
+
+    The exact solutions are ordinary differential equations in what the soil conducts with, which the first run gives at
+    points where its pressure is known: the linear pressure of water at rest is in the space it is solved in.
+    """
+    sampled = [last_row(directories[0], name)[1:] for name in ("P", "TC", "K")]
+    ok = all([expect(f"sampled pressure at z = {z:.3f} m", p, REST_PRESSURE - DENSITY * GRAVITY * z, 1.0e-5)
+              for z, p in list(zip(NODES, sampled[0]))[::8]])
+    if code == "T":
+        resistance = integrate(lambda z, _: 1.0 / interpolate(NODES, sampled[1], z), 0.0, [HEIGHT] + [z for _, z in PROBES])
+        exact = [2.0 + 8.0 * part / resistance[0] for part in resistance[1:]]
+    else:
+        def head(_, p):
+            conductivity = interpolate(NODES, sampled[2], (REST_PRESSURE - p) / (DENSITY * GRAVITY))
+            return DENSITY * GRAVITY * (INFILTRATION / conductivity - 1.0)
+        exact = integrate(head, REST_PRESSURE, [z for _, z in PROBES])
+    errors = []
+    for directory in directories[1:]:
+        actual = last_row(directory, code)[1:]
+        errors.append(math.sqrt(sum((a - e) ** 2 for a, e in zip(actual, exact)) / len(exact)))
+    settings = json.loads((directories[1] / "Input" / "Basic.json").read_text())["discretization_settings"]
+    form = settings["thermal" if code == "T" else "hydraulic"]
+    order = form["degree"] + 1
+    measured = math.log2(errors[-2] / errors[-1])
+    print(f"{form['space']} of degree {form['degree']}: rms errors {' '.join(f'{e:.3e}' for e in errors)}, order {measured:.2f}")
+    return expect("least order", min(measured, order), order, 0.25) and ok
+
+
+def check_agreement(directories: list[Path], tolerances: dict[str, float]) -> bool:
+    """Every form gives the observations of the first one."""
+    ok = True
+    for code, tolerance in tolerances.items():
+        rows = [last_row(directory, code)[1:] for directory in directories]
+        worst = max(abs(a - b) for row in rows[1:] for a, b in zip(row, rows[0]))
+        print(f"{code}: first {' '.join(f'{v:.6g}' for v in rows[0])}")
+        ok = expect(f"largest departure of {code}", worst, 0.0, tolerance) and ok
+    return ok
 
 
 def expect(name: str, actual: float, expected: float, tolerance: float) -> bool:
@@ -391,6 +659,23 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
     if any(result.returncode != 0 for result in results):
         print(f"run failed with exit {[result.returncode for result in results]}; see run.log")
         return False
+    if kind in ("order_T", "order_P"):
+        return check_order(directories, kind[-1])
+    if kind == "same_carried":
+        return check_agreement(directories, {"T": 1.0e-2, "P": 1.0, "Flux": 1.0e-12})
+    if kind == "heated":
+        conductivity = last_row(directories[0], "TC")[1]
+        return all([expect(f"T(z={z})", last_row(directory, "T")[k + 1], 2.0 + 20.0 / conductivity * z, 1.0e-6)
+                    for directory in directories for k, z in enumerate((0.19, 0.10, 0.01))])
+    if kind == "same_lowest":
+        return check_agreement(directories, {"T": 1.0e-4, "Qi": 1.0e-5, "P": 1.0, "Flux": 1.0e-11})
+    if kind == "same_first":
+        return check_agreement(directories, {"T": 0.05, "Qi": 0.01, "P": 1.0e3})
+    if kind == "same_face":
+        return check_agreement(directories, {"P": 1.0e-3})
+    if kind == "same_deep":
+        # The flux is 2.6e-12 m/s; a tenth of it is what these meshes leave between the forms.
+        return check_agreement(directories, {"T": 0.02, "Flux": 6.0e-13})
     if kind == "linear_temperature":
         temperature = last_row(directories[0], "T")
         # Observations at z = 0.19, 0.10, 0.01 m between 10 C at 0.2 m and 2 C at 0 m.
@@ -402,6 +687,8 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
                    for k, z in enumerate((0.19, 0.10, 0.01)))
     if kind == "field_file_points":
         return check_field_file(directories[0], ftcms, "temperature", True, lambda z: 2.0 + 8.0 * z / HEIGHT, 1.0e-6)
+    if kind == "field_file_heat":
+        return check_field_file(directories[0], ftcms, "temperature", False, lambda z: 2.0 + 8.0 * z / HEIGHT, 1.0e-6)
     if kind == "field_file_cells":
         return check_field_file(directories[0], ftcms, "pressure", False, lambda z: 1.0e4 - DENSITY * GRAVITY * z, 1.0e-6)
     if kind == "exact_flux":
@@ -449,15 +736,18 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         print(f"freezing: top T {temperature[1]:.4g} C below base {temperature[3]:.4g} C, top ice {ice[1]:.4g}"
               f" -> {'pass' if ok else 'FAIL'}")
         return ok
-    if kind == "jacobian":
+    if kind.startswith("jacobian"):
         # PETSc prints "||J - Jfd||_F/||J||_F = <ratio>, ||J - Jfd||_F = <norm>" per assembled Jacobian.
         log = (directories[0] / "run.log").read_text().splitlines()
         ratios = [float(line.split("=")[1].split(",")[0]) for line in log if "||J - Jfd||_F/||J||_F =" in line]
-        # Agreement is to the truncation of the differences, 6e-9 for a mixed Jacobian, whose norm is that of its flux
-        # rows, and 7e-5 for a Lagrange one; a missing water block is fifty times that.
+        # Agreement is to the truncation of the differences, 2e-8 for a mixed water equation, whose norm is that of its
+        # flux rows, 1e-6 for an expanded one and 7e-5 for a Lagrange one (2e-6 over the one short step of the forms);
+        # a missing block is fifty times that, where it is in the norm at all.
         space = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["hydraulic"]["space"]
-        return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0,
-                                       5.0e-8 if space == "mixed" else 5.0e-4)
+        tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": 5.0e-8, "expanded_mixed": 5.0e-6}[space]
+        if kind == "jacobian_carried":
+            tolerance = 5.0e-7
+        return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0, tolerance)
     if kind == "finite":
         temperature = last_row(directories[0], "T")
         ok = all(math.isfinite(value) for value in temperature)
@@ -480,9 +770,10 @@ def main() -> int:
     for index, change in enumerate(changes):
         directory = prepare(project, change,
                             arguments.work.resolve() / f"{arguments.case}_np{arguments.ranks}_{index}")
-        refinements = 0
+        refinements = change.get("refinements", 0)
         if mesh:
-            cells, distortion, refinements = MESHES[mesh[0]]
+            cells, distortion, more = MESHES[mesh[0]]
+            refinements += more
             settings = json.loads((directory / "Input" / "Basic.json").read_text())
             write_mesh(directory / "Input" / settings["geometry_settings"]["mesh_file_name"], cells, distortion,
                        upper=settings["materials"][-1]["id"])

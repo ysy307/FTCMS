@@ -306,7 +306,7 @@ module io_input
     !> Every equation takes the same choices, so heat, water and deformation are
     !> configured alike: the finite element space (`FE_SPACES` id), its polynomial
     !> degree, where the constitutive laws are evaluated
-    !> (`COEFFICIENT_EVALUATIONS` id), and the space of a mixed equation's flux
+    !> (`COEFFICIENT_EVALUATIONS` id), and the space of the flux of an equation that has one
     !> (`FLUX_SPACES` id, 0 where the input states none). Whether a combination is implemented is
     !> decided by the engine, which refuses the ones it has no kernels for.
     type :: type_discretization_settings

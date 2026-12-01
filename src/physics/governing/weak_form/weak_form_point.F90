@@ -39,48 +39,63 @@ contains
     ! ---- Mutator ----
 
     module procedure set_layout
-        integer(int32) :: fields(3), components(3), order(3), k, offset
+        integer(int32), parameter :: COMPONENTS(MAX_LAW_FIELDS) = [1_int32, PLANE_DIMENSION, PLANE_DIMENSION, &
+                                                                   1_int32, PLANE_DIMENSION, PLANE_DIMENSION]
+        integer(int32) :: fields(MAX_LAW_FIELDS), first(MAX_LAW_FIELDS), k, offset
 
         ! The components of a point are numbered field by field in DS order.
-        fields = [temperature_field, flux_field, pressure_field]
-        components = [1_int32, PLANE_DIMENSION, 1_int32]
-        order = 0
+        fields = [heat_fields, water_fields]
+        first = 0
         offset = 1
-        do k = 0, 2
+        do k = 0, MAX_LAW_FIELDS - 1
             if (count(fields == k) > 1) error stop "Two fields of the layout share a number"
             if (.not. any(fields == k)) cycle
-            order(findloc(fields, k, dim=1)) = offset
-            offset = offset + components(findloc(fields, k, dim=1))
+            first(findloc(fields, k, dim=1)) = offset
+            offset = offset + COMPONENTS(findloc(fields, k, dim=1))
         end do
-        if (any(fields >= 0 .and. order == 0)) error stop "The fields of the layout are not numbered from zero"
+        if (any(fields >= 0 .and. first == 0)) error stop "The fields of the layout are not numbered from zero"
         self%field_offset(:) = 0
-        do k = 1, 3
-            if (fields(k) >= 0) self%field_offset(fields(k)) = order(k)
+        do k = 1, MAX_LAW_FIELDS
+            if (fields(k) >= 0) self%field_offset(fields(k)) = first(k)
         end do
-        self%temperature_component = order(1)
-        self%flux_component = order(2)
-        self%pressure_component = order(3)
-        self%heat_advection = heat_advection .and. order(1) > 0 .and. order(3) > 0
-        self%nodal_layout = nodal
-        if (nodal .and. (order(1) /= 1 .or. order(3) /= 2)) then
-            error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"
-        end if
-        self%history_parts(:) = .false.
-        self%history_parts(CLOSURE_WATER) = order(3) > 0
-        self%history_parts(CLOSURE_ENTHALPY) = order(1) > 0
-        self%point_parts = self%history_parts
-        self%point_parts(CLOSURE_THERMAL) = order(1) > 0
-        ! The nodal Darcy term reads its conductivity at the nodes, the carried heat at the point.
-        self%point_parts(CLOSURE_CONDUCTIVITY) = order(3) > 0 .and. (self%heat_advection .or. .not. nodal)
-        self%point_parts(CLOSURE_CARRIED) = self%heat_advection
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure))
+            heat%potential = first(1)
+            heat%flux = first(2)
+            heat%gradient = first(3)
+            heat%storage = CLOSURE_ENTHALPY
+            heat%coefficient = CLOSURE_THERMAL
+            water%potential = first(4)
+            water%flux = first(5)
+            water%gradient = first(6)
+            water%storage = CLOSURE_WATER
+            water%coefficient = CLOSURE_CONDUCTIVITY
+            water%nodal = nodal
+            if (any(self%forms%potential == 0 .and. self%forms%flux > 0)) error stop "A flux of the layout has no potential"
+            if (any(self%forms%flux == 0 .and. self%forms%gradient > 0)) error stop "A gradient of the layout has no flux"
+            if (nodal .and. (heat%potential /= 1 .or. water%potential /= 2)) then
+                error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"
+            end if
+            self%heat_advection = heat_advection .and. heat%potential > 0 .and. water%potential > 0
+            self%history_parts(:) = .false.
+            self%history_parts(CLOSURE_WATER) = water%potential > 0
+            self%history_parts(CLOSURE_ENTHALPY) = heat%potential > 0
+            self%point_parts = self%history_parts
+            self%point_parts(CLOSURE_THERMAL) = heat%potential > 0
+            ! The nodal Darcy term reads its conductivity at the nodes, the carried heat at the point.
+            self%point_parts(CLOSURE_CONDUCTIVITY) = water%potential > 0 .and. (self%heat_advection .or. .not. nodal)
+            self%point_parts(CLOSURE_CARRIED) = self%heat_advection
+        end associate
     end procedure set_layout
 
     module procedure set_scales
-        self%flux_scale = flux_scale
-        self%pressure_scale = pressure_scale
-        self%length_scale = length_scale
-        self%temperature_scale = temperature_scale
-        self%thermal_scale = thermal_scale
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure))
+            heat%potential_scale = temperature_scale
+            heat%flux_scale = heat_flux_scale
+            water%potential_scale = pressure_scale
+            water%flux_scale = flux_scale
+        end associate
+        self%forms%gradient_scale = self%forms%potential_scale/length_scale
+        self%forms%row_scale = length_scale/self%forms%flux_scale
         self%density = density
         self%gravity = gravity
         self%fixed_temperature = fixed_temperature
@@ -180,7 +195,7 @@ contains
     ! ---- The point ----
 
     module procedure read_point
-        integer(int32) :: d
+        integer(int32) :: law, d
 
         state%cell = cell
         state%point = point
@@ -189,34 +204,38 @@ contains
         state%source = a(A_SOURCE)
         call self%history%get_step(state%dt, state%lead)
         state%transient = state%dt > 0.0_real64
+        state%temperature = self%fixed_temperature
+        state%pressure = self%fixed_pressure
         state%accepted = [self%fixed_temperature, self%fixed_pressure]
         state%older = state%accepted
-        if (self%temperature_component > 0) then
-            state%accepted(1) = self%temperature_scale*a(A_TEMPERATURE_OLD)
-            state%older(1) = self%temperature_scale*a(A_TEMPERATURE_OLDER)
-            state%temperature = self%temperature_scale*u(self%temperature_component)
-            state%temperature_unknown_gradient = u_x(:, self%temperature_component)
-        else
-            state%temperature = self%fixed_temperature
-            state%temperature_unknown_gradient = 0.0_real64
-        end if
-        if (self%pressure_component > 0) then
-            state%accepted(2) = self%pressure_scale*a(A_PRESSURE_OLD)
-            state%older(2) = self%pressure_scale*a(A_PRESSURE_OLDER)
-            state%pressure = self%pressure_scale*u(self%pressure_component)
-            state%pressure_unknown_gradient = u_x(:, self%pressure_component)
-        else
-            state%pressure = self%fixed_pressure
-            state%pressure_unknown_gradient = 0.0_real64
-        end if
-        state%flux_unknown = 0.0_real64
-        state%flux_unknown_divergence = 0.0_real64
-        if (self%flux_component > 0) then
-            state%flux_unknown = u(self%flux_component:self%flux_component + PLANE_DIMENSION - 1)
-            do d = 1, PLANE_DIMENSION
-                state%flux_unknown_divergence = state%flux_unknown_divergence + u_x(d, self%flux_component + d - 1)
-            end do
-        end if
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure))
+            if (heat%potential > 0) then
+                state%temperature = heat%potential_scale*u(heat%potential)
+                state%accepted(1) = heat%potential_scale*a(A_TEMPERATURE_OLD)
+                state%older(1) = heat%potential_scale*a(A_TEMPERATURE_OLDER)
+            end if
+            if (water%potential > 0) then
+                state%pressure = water%potential_scale*u(water%potential)
+                state%accepted(2) = water%potential_scale*a(A_PRESSURE_OLD)
+                state%older(2) = water%potential_scale*a(A_PRESSURE_OLDER)
+            end if
+        end associate
+        do law = 1, size(self%forms, kind=int32)
+            associate (form => self%forms(law))
+                if (form%potential == 0) cycle
+                if (form%flux == 0) then
+                    state%gradients(:, law) = form%potential_scale*u_x(:, form%potential)
+                    cycle
+                end if
+                state%fluxes(:, law) = form%flux_scale*u(form%flux:form%flux + PLANE_DIMENSION - 1)
+                do d = 1, PLANE_DIMENSION
+                    state%divergences(law) = state%divergences(law) + form%flux_scale*u_x(d, form%flux + d - 1)
+                end do
+                if (form%gradient == 0) cycle
+                state%drivers(:, law) = form%gradient_scale*u(form%gradient:form%gradient + PLANE_DIMENSION - 1)
+                if (law == tangent_temperature) state%gradients(:, law) = state%drivers(:, law)
+            end associate
+        end do
     end procedure read_point
 
     module procedure evaluate_point
@@ -224,13 +243,23 @@ contains
         ok = .false.
         call self%closure%evaluate(self%points(state%point, state%cell), state%slot, state%temperature, state%pressure, &
                                    self%point_parts, with_tangents, state%values, state%slopes, ok)
-        if (.not. ok) call self%fault%note(state%slot, state%temperature, state%pressure)
+        if (.not. ok) then
+            call self%fault%note(state%slot, state%temperature, state%pressure)
+            return
+        end if
+        ! The temperature of a mixed pair is discontinuous: its gradient is the one its flux conducts down.
+        associate (heat => self%forms(tangent_temperature))
+            if (heat%flux > 0 .and. heat%gradient == 0) then
+                state%gradients(:, tangent_temperature) = -state%fluxes(:, tangent_temperature)/state%values(CLOSURE_THERMAL)
+            end if
+        end associate
     end procedure evaluate_point
 
     ! ---- Volume integrands ----
 
     module procedure compute_point_residual
         type(type_point_state) :: state
+        integer(int32) :: law
 
         if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
         if (.not. allocated(self%points)) error stop "A point is evaluated before the points are allocated"
@@ -239,162 +268,25 @@ contains
                                self%history_parts, self%fault, ok)
         if (ok) call self%evaluate_point(state, .false., ok)
         if (.not. ok) return
-        call self%add_mixed_residual(state, f0, f1)
+        do law = 1, size(self%forms, kind=int32)
+            if (self%forms(law)%potential > 0) call self%compute_point_law_residual(law, state, f0, f1)
+        end do
         if (self%heat_advection) call self%add_advection_residual(state, f0)
-        if (self%flux_component == 0 .and. self%pressure_component > 0) call self%add_lagrange_residual(state, f0, f1)
     end procedure compute_point_residual
 
     module procedure compute_point_jacobian
         type(type_point_state) :: state
+        integer(int32) :: law
 
         if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
         call self%read_point(cell, point, u, u_x, a, state)
         call self%evaluate_point(state, .true., ok)
         if (.not. ok) return
-        call self%add_mixed_jacobian(state, u_x, g0, g1, g2, g3)
+        call self%compute_point_curvatures(state)
+        do law = 1, size(self%forms, kind=int32)
+            if (self%forms(law)%potential > 0) call self%compute_point_law_jacobian(law, state, g0, g1, g2, g3)
+        end do
         if (self%heat_advection) call self%add_advection_jacobian(state, g0, g1)
-        if (self%flux_component == 0 .and. self%pressure_component > 0) then
-            call self%add_lagrange_jacobian(state, g0, g2, g3)
-        end if
     end procedure compute_point_jacobian
-
-    !> The heat row, and the flux and conservation rows of a mixed water field.
-    !>
-    !> Heat storage \(f_0=\dot U/R_T\) and conduction \(f_1=\lambda T_s\nabla u_T/R_T\);
-    !> Darcy's law \(f_0=(\mathbf\Lambda^{-1}\mathbf q_l-\rho_l\mathbf g)/p_s\) with
-    !> its driver \(f_1=-p_l\mathbf I/p_s\), the liquid pressure and not the solved
-    !> \(p_w\); conservation \(f_0=(\dot W+\nabla\cdot\mathbf q_l-s)L/q_s\).
-    module procedure add_mixed_residual
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64) :: flux(PLANE_DIMENSION), resistance(PLANE_DIMENSION)
-        real(real64) :: rate, weight, driver
-        integer(int32) :: t, q, p, c
-
-        t = self%temperature_component
-        q = self%flux_component
-        p = self%pressure_component
-        if (t > 0) then
-            f0(t) = self%history%compute_rate(CLOSURE_ENTHALPY, state%values(CLOSURE_ENTHALPY), state%point, state%cell) &
-                    /self%thermal_scale
-            weight = state%values(CLOSURE_THERMAL)*self%temperature_scale/self%thermal_scale
-            f1(:, t) = weight*state%temperature_unknown_gradient
-        end if
-        if (q == 0) return
-
-        inverse_mobility = state%inverse_mobility/state%values(CLOSURE_CONDUCTIVITY)
-        flux = self%flux_scale*state%flux_unknown
-        resistance = resistance_of(inverse_mobility, flux)
-        do c = 1, PLANE_DIMENSION
-            f0(q + c - 1) = (resistance(c) - self%density*self%gravity(c))/self%pressure_scale
-        end do
-        driver = state%values(CLOSURE_LIQUID_PRESSURE)/self%pressure_scale
-        do c = 1, PLANE_DIMENSION
-            f1(c, q + c - 1) = -driver
-        end do
-
-        rate = 0.0_real64
-        if (state%transient) then
-            rate = self%history%compute_rate(CLOSURE_WATER, state%values(CLOSURE_WATER), state%point, state%cell)
-        end if
-        f0(p) = (rate + self%flux_scale*state%flux_unknown_divergence - state%source)*self%length_scale/self%flux_scale
-    end procedure add_mixed_residual
-
-    !> The Jacobian of `add_mixed_residual`, every block of it at one point.
-    module procedure add_mixed_jacobian
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64) :: flux(PLANE_DIMENSION), resistance(PLANE_DIMENSION)
-        real(real64) :: weight
-        integer(int32) :: t, q, p, c, d
-
-        t = self%temperature_component
-        q = self%flux_component
-        p = self%pressure_component
-        associate (slopes => state%slopes, values => state%values)
-            if (t > 0) then
-                ! \(\partial f_0^T/\partial T\) and \(\partial f_0^T/\partial p_w\): the storage.
-                if (state%transient) then
-                    g0(t, t) = slopes(tangent_temperature, CLOSURE_ENTHALPY)*self%temperature_scale*state%lead &
-                               /(state%dt*self%thermal_scale)
-                    if (p > 0) g0(t, p) = slopes(tangent_pressure, CLOSURE_ENTHALPY)*self%pressure_scale*state%lead &
-                                          /(state%dt*self%thermal_scale)
-                end if
-                ! \(\partial f_1^T/\partial T\), \(\partial f_1^T/\partial p_w\) and \(\partial f_1^T/\partial\nabla T\).
-                weight = slopes(tangent_temperature, CLOSURE_THERMAL)*self%temperature_scale**2/self%thermal_scale
-                g2(:, t, t) = weight*u_x(:, t)
-                if (p > 0) then
-                    weight = slopes(tangent_pressure, CLOSURE_THERMAL)*self%pressure_scale*self%temperature_scale/self%thermal_scale
-                    g2(:, t, p) = weight*u_x(:, t)
-                end if
-                weight = values(CLOSURE_THERMAL)*self%temperature_scale/self%thermal_scale
-                do c = 1, PLANE_DIMENSION
-                    g3(c, c, t, t) = weight
-                end do
-            end if
-            if (q == 0) return
-
-            ! \(\partial f_0^q/\partial\mathbf q=\mathbf\Lambda^{-1}q_s/p_s\).
-            weight = self%flux_scale/self%pressure_scale
-            inverse_mobility = state%inverse_mobility/values(CLOSURE_CONDUCTIVITY)
-            do c = 1, PLANE_DIMENSION
-                do d = 1, PLANE_DIMENSION
-                    g0(q + c - 1, q + d - 1) = inverse_mobility((c - 1)*PLANE_DIMENSION + d)*weight
-                end do
-            end do
-            flux = self%flux_scale*state%flux_unknown
-            resistance = resistance_of(inverse_mobility, flux)
-            ! \(\partial f_0^q/\partial p_w=-(\partial\ln k_r/\partial p_w)\mathbf\Lambda^{-1}\mathbf q\): the
-            ! row is divided by the pressure scale and the pressure is measured in it.
-            do c = 1, PLANE_DIMENSION
-                g0(q + c - 1, p) = -slopes(tangent_pressure, CLOSURE_CONDUCTIVITY)*resistance(c)
-            end do
-            ! \(\partial f_1^q/\partial p_w=-(\partial p_l/\partial p_w)\mathbf I\).
-            do c = 1, PLANE_DIMENSION
-                g2(c, q + c - 1, p) = -slopes(tangent_pressure, CLOSURE_LIQUID_PRESSURE)
-            end do
-            ! \(\partial f_0^p/\partial(\nabla\mathbf q)=L\,\mathbf I\).
-            do c = 1, PLANE_DIMENSION
-                g1(c, p, q + c - 1) = self%length_scale
-            end do
-            if (state%transient) then
-                g0(p, p) = slopes(tangent_pressure, CLOSURE_WATER)*self%pressure_scale*self%length_scale*state%lead &
-                           /(state%dt*self%flux_scale)
-            end if
-            if (t == 0) return
-
-            ! \(\partial f_0^q/\partial T=-(\partial\ln k_r/\partial T)T_s\mathbf\Lambda^{-1}\mathbf q/p_s\).
-            do c = 1, PLANE_DIMENSION
-                g0(q + c - 1, t) = -slopes(tangent_temperature, CLOSURE_CONDUCTIVITY)*self%temperature_scale*resistance(c) &
-                                   /self%pressure_scale
-            end do
-            ! \(\partial f_1^q/\partial T=-(\partial p_l/\partial T)T_s\mathbf I/p_s\): the cryosuction
-            ! block, the temperature gradient's whole effect on the water flux.
-            weight = slopes(tangent_temperature, CLOSURE_LIQUID_PRESSURE)*self%temperature_scale/self%pressure_scale
-            do c = 1, PLANE_DIMENSION
-                g2(c, q + c - 1, t) = -weight
-            end do
-            ! \(\partial f_0^p/\partial T\): small, the vapour term's temperature dependence.
-            if (state%transient) then
-                g0(p, t) = slopes(tangent_temperature, CLOSURE_WATER)*self%temperature_scale*self%length_scale*state%lead &
-                           /(state%dt*self%flux_scale)
-            end if
-        end associate
-    end procedure add_mixed_jacobian
-
-    !> \(\Lambda^{-1}\mathbf q\), with \(\Lambda^{-1}\) row major.
-    pure function resistance_of(inverse_mobility, flux) result(resistance)
-        implicit none (type, external)
-        real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64), intent(in) :: flux(PLANE_DIMENSION)
-        real(real64) :: resistance(PLANE_DIMENSION)
-
-        integer(int32) :: i, j
-
-        do i = 1, PLANE_DIMENSION
-            resistance(i) = 0.0_real64
-            do j = 1, PLANE_DIMENSION
-                resistance(i) = resistance(i) + inverse_mobility((i - 1)*PLANE_DIMENSION + j)*flux(j)
-            end do
-        end do
-    end function resistance_of
 
 end submodule weak_form_point

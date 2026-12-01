@@ -11,7 +11,7 @@ contains
     end procedure install_nodal_flux
 
     module procedure integrate_nodal_cell
-        call self%nodal%integrate_cell(cell, slot, nodes, mobility_of(inverse_mobility, 1.0_real64), &
+        call self%nodal%integrate_cell(cell, slot, nodes, mobility_of(inverse_mobility), &
                                        self%density*self%gravity, measures, gradients)
     end procedure integrate_nodal_cell
 
@@ -33,8 +33,8 @@ contains
 
         n = self%nodal%get_num_basis(cell)
         if (size(coefficients) /= 2*n) error stop "The nodal flux needs a temperature and a pressure at every node"
-        temperature(:n) = self%temperature_scale*coefficients(:n)
-        pressure(:n) = self%pressure_scale*coefficients(n + 1:)
+        temperature(:n) = self%forms(tangent_temperature)%potential_scale*coefficients(:n)
+        pressure(:n) = self%forms(tangent_pressure)%potential_scale*coefficients(n + 1:)
         call self%nodal%evaluate(self%closure, cell, temperature, pressure, with_tangents, conductivity, liquid, slopes, &
                                  self%fault, ok)
     end subroutine evaluate_cell_nodes
@@ -49,7 +49,7 @@ contains
         if (.not. ok) return
         n = self%nodal%get_num_basis(cell)
         rows = self%nodal%compute_rows(cell, liquid)
-        element(n + 1:2*n) = element(n + 1:2*n) + (conductivity*self%length_scale/self%flux_scale)*rows(:n)
+        element(n + 1:2*n) = element(n + 1:2*n) + (conductivity*self%forms(tangent_pressure)%row_scale)*rows(:n)
     end procedure add_cell_residual
 
     module procedure add_cell_jacobian
@@ -58,9 +58,10 @@ contains
         if (.not. allocated(self%nodal)) return
         call evaluate_cell_nodes(self, cell, coefficients, .true., conductivity, liquid, slopes, ok)
         if (.not. ok) return
-        call self%nodal%add_jacobian(cell, conductivity*self%length_scale/self%flux_scale, &
-                                     self%nodal%compute_rows(cell, liquid), slopes, self%temperature_scale, &
-                                     self%pressure_scale, element)
+        call self%nodal%add_jacobian(cell, conductivity*self%forms(tangent_pressure)%row_scale, &
+                                     self%nodal%compute_rows(cell, liquid), slopes, &
+                                     self%forms(tangent_temperature)%potential_scale, &
+                                     self%forms(tangent_pressure)%potential_scale, element)
     end procedure add_cell_jacobian
 
     !> \(\bar{\mathbf q}_l^K=-\bar k_r\mathbf M\,|K|^{-1}\int_K(\nabla\hat p_l-\rho_l\mathbf g)\),
@@ -83,7 +84,7 @@ contains
             end do
             mean = mean + measures(q)*driver
         end do
-        flux = -conductivity*matmul(mobility_of(inverse_mobility, 1.0_real64), mean/sum(measures))
+        flux = -conductivity*matmul(mobility_of(inverse_mobility), mean/sum(measures))
     end procedure compute_nodal_cell_flux
 
 end submodule weak_form_nodal

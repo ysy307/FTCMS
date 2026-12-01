@@ -17,8 +17,8 @@ submodule(app_ftcms) ftcms_setup
             AUX_TEMPERATURE_OLD, AUX_TEMPERATURE_OLDER, SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL, SLOT_INFLOW, &
             SLOT_POTENTIAL, SLOT_SEEPAGE
     use :: core_constants_ids, only: COEFFICIENT_EVALUATIONS_NODAL, COEFFICIENT_EVALUATIONS_QUADRATURE, COMP_TYPES_XZ_2D, &
-            FE_SPACES_LAGRANGE, FE_SPACES_MIXED, FLUX_SPACES_BREZZI_DOUGLAS_MARINI, HYDRAULIC_BC_TYPES_DIRICHLET, &
-            HYDRAULIC_BC_TYPES_FLUX, &
+            FE_SPACES_EXPANDED_MIXED, FE_SPACES_LAGRANGE, FE_SPACES_MIXED, FLUX_SPACES_BREZZI_DOUGLAS_MARINI, &
+            HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
             HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_UNIFORM, IC_TARGETS_HYDRAULIC, IC_TARGETS_POROSITY, IC_TARGETS_THERMAL, &
             PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_DIRICHLET, &
             THERMAL_BC_TYPES_FLUX
@@ -27,8 +27,8 @@ submodule(app_ftcms) ftcms_setup
     !> The options prefix of the nonlinear solver and everything inside it.
     character(len=*), parameter :: SOLVER_PREFIX = "ftcms_"
 
-    !> The label the closed default of a mixed field is built on.
-    character(len=*), parameter :: CLOSED_LABEL = "ftcms_closed_boundary"
+    !> What the label of an equation's closed default ends in.
+    character(len=*), parameter :: CLOSED_LABEL = "_closed_boundary"
 
     !> The role a condition plays: a prescribed potential, an inflow, or a switch between them.
     integer(int32), parameter :: CONDITION_POTENTIAL = 1
@@ -130,22 +130,28 @@ contains
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: id
 
-        logical :: lagrange, mixed, quadrature
+        logical :: lagrange
 
+        is_implemented = id == PHYSICS_TYPES_THERMAL .or. id == PHYSICS_TYPES_HYDRAULIC
+        if (.not. is_implemented) return
         lagrange = self%space(id) == FE_SPACES_LAGRANGE .and. self%degree(id) >= 1 .and. self%flux_space(id) == 0
-        mixed = self%space(id) == FE_SPACES_MIXED
-        quadrature = self%evaluation(id) == COEFFICIENT_EVALUATIONS_QUADRATURE
-        is_implemented = .false.
-        if (id == PHYSICS_TYPES_THERMAL) then
-            is_implemented = lagrange .and. quadrature
-        else if (id == PHYSICS_TYPES_HYDRAULIC) then
-            is_implemented = ((mixed .or. lagrange) .and. quadrature) &
-                             ! The nodal flux takes the nodal temperature with the pressure.
-                             .or. (lagrange .and. self%degree(id) == 1 &
-                                   .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
-                                   .and. self%is_active(PHYSICS_TYPES_THERMAL) .and. self%degree(PHYSICS_TYPES_THERMAL) == 1)
-        end if
+        is_implemented = lagrange .or. has_flux(self, id)
+        if (.not. is_implemented .or. self%evaluation(id) == COEFFICIENT_EVALUATIONS_QUADRATURE) return
+        ! The nodal flux takes the nodal temperature with the pressure.
+        is_implemented = id == PHYSICS_TYPES_HYDRAULIC .and. lagrange .and. self%degree(id) == 1 &
+                         .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
+                         .and. self%is_active(PHYSICS_TYPES_THERMAL) .and. self%degree(PHYSICS_TYPES_THERMAL) == 1 &
+                         .and. self%space(PHYSICS_TYPES_THERMAL) == FE_SPACES_LAGRANGE
     end function is_implemented
+
+    !> Whether the flux of equation `id` is an unknown.
+    pure logical function has_flux(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        has_flux = self%space(id) == FE_SPACES_MIXED .or. self%space(id) == FE_SPACES_EXPANDED_MIXED
+    end function has_flux
 
     !> One table entry per field, equations in `PHYSICS_TYPES` order.
     subroutine build_field_table(self)
@@ -157,7 +163,8 @@ contains
         self%num_fields = 0
         do id = 1, PHYSICS_TYPES_COUNT
             if (.not. self%is_active(id)) cycle
-            if (self%space(id) == FE_SPACES_MIXED) call add_field(self, id, ROLE_FLUX)
+            if (has_flux(self, id)) call add_field(self, id, ROLE_FLUX)
+            if (self%space(id) == FE_SPACES_EXPANDED_MIXED) call add_field(self, id, ROLE_GRADIENT)
             call add_field(self, id, ROLE_POTENTIAL)
         end do
         self%nodal_flux = self%is_active(PHYSICS_TYPES_HYDRAULIC) .and. &
@@ -175,15 +182,17 @@ contains
         name = field_name(id, role)
         self%num_fields = self%num_fields + 1
         self%fields(self%num_fields) = type_field_entry(id, role, name, self%num_fields - 1, element_of(self, id, role))
-        if (id == PHYSICS_TYPES_THERMAL .and. role == ROLE_POTENTIAL) self%temperature_field = self%num_fields - 1
-        if (id == PHYSICS_TYPES_HYDRAULIC .and. role == ROLE_POTENTIAL) self%pressure_field = self%num_fields - 1
-        if (id == PHYSICS_TYPES_HYDRAULIC .and. role == ROLE_FLUX) self%flux_field = self%num_fields - 1
+        self%field_numbers(role, id) = self%num_fields - 1
+        self%temperature_field = self%field_numbers(ROLE_POTENTIAL, PHYSICS_TYPES_THERMAL)
+        self%pressure_field = self%field_numbers(ROLE_POTENTIAL, PHYSICS_TYPES_HYDRAULIC)
     end subroutine add_field
 
     !> The element of one field of equation `id`.
     !>
-    !> A Lagrange potential is continuous. A mixed pair of degree k is RT_k, or
-    !> BDM_(k+1), with the discontinuous potential of degree k its divergence fills.
+    !> A Lagrange potential is continuous. A flux of degree k is RT_k, or BDM_(k+1),
+    !> with the discontinuous potential of degree k its divergence fills. A gradient
+    !> has the flux's element cell by cell: what conducts jumps between materials, so
+    !> its normal component does, and it has to hold whatever tests it.
     pure function element_of(self, id, role) result(element)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
@@ -191,14 +200,15 @@ contains
         integer(int32), intent(in) :: role
         type(type_element_description) :: element
 
-        if (role == ROLE_FLUX) then
-            if (self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) then
-                element = vector_element(ELEMENT_FLUX, self%degree(id) + 1_int32, PLANE_DIMENSION, trimmed=.false.)
-            else
-                element = vector_element(ELEMENT_FLUX, self%degree(id), PLANE_DIMENSION, trimmed=.true.)
-            end if
-        else
+        logical :: shared
+
+        shared = role == ROLE_FLUX
+        if (role == ROLE_POTENTIAL) then
             element = scalar_element(self%degree(id), continuous=self%space(id) == FE_SPACES_LAGRANGE)
+        else if (self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) then
+            element = vector_element(ELEMENT_FLUX, self%degree(id) + 1_int32, PLANE_DIMENSION, trimmed=.false., continuous=shared)
+        else
+            element = vector_element(ELEMENT_FLUX, self%degree(id), PLANE_DIMENSION, trimmed=.true., continuous=shared)
         end if
     end function element_of
 
@@ -209,10 +219,13 @@ contains
         integer(int32), intent(in) :: role
         character(len=32) :: name
 
+        character(len=*), parameter :: HEAT(NUM_ROLES) = [character(len=32) :: "temperature", "heat_flux", "temperature_gradient"]
+        character(len=*), parameter :: WATER(NUM_ROLES) = [character(len=32) :: "pressure", "water_flux", "pressure_gradient"]
+
         if (id == PHYSICS_TYPES_THERMAL) then
-            name = merge("temperature ", "heat_flux   ", role == ROLE_POTENTIAL)
+            name = HEAT(role)
         else if (id == PHYSICS_TYPES_HYDRAULIC) then
-            name = merge("pressure    ", "water_flux  ", role == ROLE_POTENTIAL)
+            name = WATER(role)
         else
             name = PHYSICS_TYPES%to_name(id)
         end if
@@ -271,8 +284,8 @@ contains
     !>
     !> Length: the largest extent of the mesh. Flux: the largest saturated
     !> conductivity. Pressure: the initial pore pressure, or the hydrostatic
-    !> head over the length when that is larger. The heat row is divided by
-    !> \(R_T=1/L^2\) so its conduction term is of the order of the conductivity.
+    !> head over the length when that is larger. Heat flux: one kelvin over the
+    !> length in a unit conductivity, so conduction is of the order of the conductivity.
     subroutine choose_scales(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
@@ -322,7 +335,7 @@ contains
 
         self%pressure_scale = max(abs(self%initial_pressure), self%density*gravity_acceleration*self%length_scale)
         self%temperature_scale = 1.0_real64
-        self%thermal_scale = 1.0_real64/self%length_scale**2
+        self%heat_flux_scale = self%temperature_scale/self%length_scale
     end subroutine choose_scales
 
     !> The uniform initial value `Conditions.json` states for an equation not solved.
@@ -390,9 +403,9 @@ contains
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        call self%physics%set_layout(int(self%temperature_field, int32), int(self%flux_field, int32), &
-                                     int(self%pressure_field, int32), self%input%is_heat_advection_enabled(), &
-                                     self%nodal_flux)
+        call self%physics%set_layout(self%field_numbers(:, PHYSICS_TYPES_THERMAL), &
+                                     self%field_numbers(:, PHYSICS_TYPES_HYDRAULIC), &
+                                     self%input%is_heat_advection_enabled(), self%nodal_flux)
     end subroutine set_physics_layout
 
     module subroutine store_constants(self, ierr)
@@ -400,8 +413,8 @@ contains
         class(type_ftcms), intent(inout) :: self
         PetscErrorCode, intent(inout) :: ierr
 
-        call self%physics%set_scales(self%flux_scale, self%pressure_scale, self%length_scale, self%temperature_scale, &
-                                     self%thermal_scale, self%density, self%gravity, self%fixed_temperature, &
+        call self%physics%set_scales(self%flux_scale, self%pressure_scale, self%heat_flux_scale, self%temperature_scale, &
+                                     self%length_scale, self%density, self%gravity, self%fixed_temperature, &
                                      self%fixed_pressure)
         call self%physics%set_step(self%dt, self%bdf_weights)
         ierr = 0
@@ -523,15 +536,15 @@ contains
     !> Register every condition of `Conditions.json` in the role its space gives it.
     !>
     !> Fails by `error stop` naming the condition when its role has no
-    !> implementation in that space: a state-dependent flux on a mixed field,
-    !> and seepage.
+    !> implementation in that space: a state-dependent flux, or seepage, of an
+    !> equation whose flux is an unknown.
     subroutine add_boundaries(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_config_bc), allocatable :: configs(:)
         integer(int32) :: id, condition, slot, boundary_id
-        logical :: mixed
+        logical :: holds_flux
         integer(int32) :: bc_kind
 
         do id = 1, PHYSICS_TYPES_COUNT
@@ -540,15 +553,15 @@ contains
             if (.not. allocated(configs)) allocate (configs(0))
             call self%physics%install_boundary_conditions(id, configs)
             call copy_boundary_label(self, id, configs)
-            mixed = self%space(id) == FE_SPACES_MIXED
-            if (mixed) call close_unlisted_boundary(self, configs)
+            holds_flux = has_flux(self, id)
+            if (holds_flux) call close_unlisted_boundary(self, id, configs)
 
             do condition = 1, size(configs)
                 call configs(condition)%get_values(boundary_id=boundary_id, bc_kind=bc_kind)
                 call report_boundary(self, id, boundary_id)
                 select case (role_of(bc_kind))
                 case (CONDITION_POTENTIAL)
-                    if (mixed) then
+                    if (holds_flux) then
                         ! The natural condition of the flux row, integrated by the face assembly.
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_POTENTIAL, boundary_id)
                     else
@@ -557,7 +570,7 @@ contains
                                            boundary_label(id), boundary_id)
                     end if
                 case (CONDITION_FLUX)
-                    if (mixed) then
+                    if (holds_flux) then
                         if (.not. is_constant_flux(bc_kind)) call refuse(id, boundary_id)
                         slot = add_slot(self, id, condition, ROLE_FLUX, SLOT_ESSENTIAL_FLUX, boundary_id)
                         call add_essential(self, slot, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), &
@@ -568,7 +581,7 @@ contains
                 case (CONDITION_SWITCHING)
                     ! A seepage face of a Lagrange pressure: its flux enters naturally
                     ! and the variable bounds of the solve switch it to a pressure.
-                    if (mixed .or. id /= PHYSICS_TYPES_HYDRAULIC) call refuse(id, boundary_id)
+                    if (holds_flux .or. id /= PHYSICS_TYPES_HYDRAULIC) call refuse(id, boundary_id)
                     slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_SEEPAGE, boundary_id)
                     self%num_seepage = self%num_seepage + 1
                     self%seepage_slots(self%num_seepage) = slot
@@ -640,15 +653,8 @@ contains
         integer(int32), intent(in) :: id, role
         integer(int32) :: number
 
-        integer(int32) :: f
-
-        do f = 1, self%num_fields
-            if (self%fields(f)%physics_id == id .and. self%fields(f)%role == role) then
-                number = self%fields(f)%number
-                return
-            end if
-        end do
-        error stop "The field table has no such field"
+        number = self%field_numbers(role, id)
+        if (number < 0) error stop "The field table has no such field"
     end function field_of
 
     !> Register a condition's slot with the scales of the field it reads and the row it enters.
@@ -664,29 +670,33 @@ contains
 
         real(real64) :: unknown_scale, row_scale
 
+        real(real64) :: flux_scale
+
         if (id == PHYSICS_TYPES_THERMAL) then
             unknown_scale = self%temperature_scale
-            row_scale = 1.0_real64/self%thermal_scale
-        else if (role == ROLE_FLUX) then
-            unknown_scale = self%flux_scale
-            row_scale = 1.0_real64
+            flux_scale = self%heat_flux_scale
         else
             unknown_scale = self%pressure_scale
-            row_scale = self%length_scale/self%flux_scale
+            flux_scale = self%flux_scale
         end if
+        row_scale = self%length_scale/flux_scale
+        if (role == ROLE_FLUX) unknown_scale = flux_scale
         slot = self%physics%add_boundary_slot(kind, id, condition, field_of(self, id, role), unknown_scale, row_scale, &
                                               boundary_label(id), boundary_id)
     end function add_slot
 
-    !> Close to flow every boundary facet no condition of a mixed equation names.
+    !> Close every boundary facet no condition of an equation with a flux names.
     !>
-    !> In a mixed space the natural condition is a zero potential, not a zero
+    !> With the flux an unknown the natural condition is a zero potential, not a zero
     !> flux, so the boundary a project leaves unstated would otherwise drain.
     !> This keeps an unstated boundary closed, as it is for a `lagrange` field.
-    subroutine close_unlisted_boundary(self, configs)
+    subroutine close_unlisted_boundary(self, id, configs)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
+        integer(int32), intent(in) :: id
         type(type_config_bc), intent(in) :: configs(:)
+
+        character(len=:), allocatable :: label
 
         DMLabel :: closed
         IS :: listed
@@ -696,8 +706,9 @@ contains
         integer(int32) :: condition
         integer(int32) :: boundary_id
 
-        call DMCreateLabel(self%dm, CLOSED_LABEL, ierr)
-        if (ierr == 0) call DMGetLabel(self%dm, CLOSED_LABEL, closed, ierr)
+        label = trim(PHYSICS_TYPES%to_name(id))//CLOSED_LABEL
+        call DMCreateLabel(self%dm, label, ierr)
+        if (ierr == 0) call DMGetLabel(self%dm, label, closed, ierr)
         if (ierr == 0) call DMPlexMarkBoundaryFaces(self%dm, 1, closed, ierr)
         if (ierr /= 0) error stop "PETSc could not mark the boundary"
         do condition = 1, size(configs)
@@ -712,7 +723,7 @@ contains
             call ISRestoreIndices(listed, points, ierr)
             call ISDestroy(listed, ierr)
         end do
-        call add_essential(self, 0_int32, SLOT_ESSENTIAL_FLUX, int(self%flux_field, int32), CLOSED_LABEL, 1_int32)
+        call add_essential(self, 0_int32, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), label, 1_int32)
     end subroutine close_unlisted_boundary
 
     !> The boundary label of one equation: a copy of "Face Sets" for its conditions.

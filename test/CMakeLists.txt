@@ -139,11 +139,47 @@ set(FTCMS_VERIFICATION_CASES
     cells_jacobian_nodal
     cells_freezing_mixed
     cells_freezing_nodal
+    order_heat_lagrange
+    order_heat_lagrange_2
+    order_heat_mixed
+    order_heat_mixed_1
+    order_heat_expanded
+    order_heat_expanded_1
+    order_water_lagrange
+    order_water_lagrange_2
+    order_water_mixed
+    order_water_mixed_1
+    order_water_expanded
+    order_water_expanded_1
+    jacobian_lagrange_expanded
+    jacobian_mixed_lagrange
+    jacobian_mixed_mixed
+    jacobian_mixed_expanded
+    jacobian_expanded_lagrange
+    jacobian_expanded_mixed
+    jacobian_expanded_expanded
+    jacobian_onset
+    jacobian_onset_carried
+    jacobian_carried_mixed
+    jacobian_carried_expanded
+    layers_expanded
+    cells_expanded_0
+    cells_expanded_1
+    triangles_expanded_bdm_1
+    carried_forms
+    frozen_lowest
+    frozen_first
+    frozen_face
+    deep_forms
+    heated_forms
     field_file_points
     field_file_cells
+    field_file_heat
     refuse_bdm_quadrilaterals
     refuse_flux_space_lagrange
-    refuse_mixed_heat
+    refuse_nodal_mixed_heat
+    refuse_mixed_heat_robin
+    refuse_expanded_seepage
     refuse_nodal_isothermal
     refuse_vapour
     refuse_segregation
@@ -170,7 +206,8 @@ if(ENABLE_MPI)
 
     # Three ranks, so that one holds cells of one shape alone and one no face of a condition.
     foreach(case IN ITEMS cells_heat_1 cells_lagrange_1 cells_lagrange_2 cells_mixed_1 cells_mixed_2 cells_freezing_mixed
-                          cells_freezing_nodal refined_mixed_1 field_file_points field_file_cells)
+                          cells_freezing_nodal refined_mixed_1 field_file_points field_file_cells field_file_heat
+                          order_heat_mixed_1 order_water_expanded cells_expanded_1 carried_forms frozen_lowest frozen_face)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>
