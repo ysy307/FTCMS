@@ -7,7 +7,7 @@ contains
     module procedure install_nodal_flux
         if (allocated(self%nodal)) deallocate (self%nodal)
         allocate (self%nodal)
-        call self%nodal%initialize(num_basis, num_cells, num_nodes)
+        call self%nodal%initialize(num_cells, num_nodes)
     end procedure install_nodal_flux
 
     module procedure integrate_nodal_cell
@@ -31,7 +31,7 @@ contains
         real(real64) :: temperature(MAX_NODES), pressure(MAX_NODES)
         integer(int32) :: n
 
-        n = self%nodal%get_num_basis()
+        n = self%nodal%get_num_basis(cell)
         if (size(coefficients) /= 2*n) error stop "The nodal flux needs a temperature and a pressure at every node"
         temperature(:n) = self%temperature_scale*coefficients(:n)
         pressure(:n) = self%pressure_scale*coefficients(n + 1:)
@@ -47,7 +47,7 @@ contains
         if (.not. allocated(self%nodal)) return
         call evaluate_cell_nodes(self, cell, coefficients, .false., conductivity, liquid, slopes, ok)
         if (.not. ok) return
-        n = self%nodal%get_num_basis()
+        n = self%nodal%get_num_basis(cell)
         rows = self%nodal%compute_rows(cell, liquid)
         element(n + 1:2*n) = element(n + 1:2*n) + (conductivity*self%length_scale/self%flux_scale)*rows(:n)
     end procedure add_cell_residual
@@ -76,14 +76,14 @@ contains
         call evaluate_cell_nodes(self, cell, coefficients, .false., conductivity, liquid, slopes, ok)
         if (.not. ok) return
         mean = 0.0_real64
-        do q = 1, size(weights, kind=int32)
+        do q = 1, size(measures, kind=int32)
             driver = -self%density*self%gravity
-            do i = 1, self%nodal%get_num_basis()
+            do i = 1, self%nodal%get_num_basis(cell)
                 driver = driver + liquid(i)*gradients(:, i, q)
             end do
-            mean = mean + weights(q)*driver
+            mean = mean + measures(q)*driver
         end do
-        flux = -conductivity*matmul(mobility_of(inverse_mobility, 1.0_real64), mean/sum(weights))
+        flux = -conductivity*matmul(mobility_of(inverse_mobility, 1.0_real64), mean/sum(measures))
     end procedure compute_nodal_cell_flux
 
 end submodule weak_form_nodal

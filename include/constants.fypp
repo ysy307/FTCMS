@@ -721,6 +721,20 @@
         'id_range' : [1, 2] &
     }
 
+    #:set FLUX_SPACES = { &
+        'type_name'  : 'type_flux_spaces', &
+        'obj_name'   : 'FLUX_SPACES', &
+        'category'   : 'FLUX_SPACE', &
+        'suffix'     : 'flux_space', &
+        'description': 'The space of the flux of a mixed governing equation', &
+        'items'      : [ &
+            ('RAVIART_THOMAS',          1, 'raviart_thomas'), &
+            ('BREZZI_DOUGLAS_MARINI',   2, 'brezzi_douglas_marini') &
+        ], &
+        'num' : 2, &
+        'id_range' : [1, 2] &
+    }
+
     #:set constant_id_groups = [ &
         MATRIX_TYPES, &
         COUPLING_MODES, &
@@ -761,7 +775,8 @@
         PROFILER_TYPES, &
         BC_DATA_PROVIDER_TYPES, &
         FE_SPACES, &
-        COEFFICIENT_EVALUATIONS &
+        COEFFICIENT_EVALUATIONS, &
+        FLUX_SPACES &
     ]
 
 

@@ -12,19 +12,17 @@ submodule(app_ftcms) ftcms_setup
     use :: core_physical_constants, only:gravity_acceleration, reference_water_density
     use :: module_input, only:input_translator
     use :: core_interop_petscds, only: type_petscdm_hooks
+    use :: core_interop_petscfe_space, only: ELEMENT_FLUX, scalar_element, vector_element
     use :: module_weak_form, only: AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, AUX_SOURCE, &
             AUX_TEMPERATURE_OLD, AUX_TEMPERATURE_OLDER, SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL, SLOT_INFLOW, &
             SLOT_POTENTIAL, SLOT_SEEPAGE
     use :: core_constants_ids, only: COEFFICIENT_EVALUATIONS_NODAL, COEFFICIENT_EVALUATIONS_QUADRATURE, COMP_TYPES_XZ_2D, &
-            FE_SPACES_LAGRANGE, FE_SPACES_MIXED, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
+            FE_SPACES_LAGRANGE, FE_SPACES_MIXED, FLUX_SPACES_BREZZI_DOUGLAS_MARINI, HYDRAULIC_BC_TYPES_DIRICHLET, &
+            HYDRAULIC_BC_TYPES_FLUX, &
             HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_UNIFORM, IC_TARGETS_HYDRAULIC, IC_TARGETS_POROSITY, IC_TARGETS_THERMAL, &
             PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_DIRICHLET, &
             THERMAL_BC_TYPES_FLUX
     implicit none (type, external)
-
-    !> The quadrature every field and auxiliary field shares: the RT mass
-    !> integral needs order two on an affine cell.
-    PetscInt, parameter :: QUADRATURE_ORDER = 2
 
     !> The options prefix of the nonlinear solver and everything inside it.
     character(len=*), parameter :: SOLVER_PREFIX = "ftcms_"
@@ -36,25 +34,6 @@ submodule(app_ftcms) ftcms_setup
     integer(int32), parameter :: CONDITION_POTENTIAL = 1
     integer(int32), parameter :: CONDITION_FLUX = 2
     integer(int32), parameter :: CONDITION_SWITCHING = 3
-
-    ! PetscFPTrapPush/Pop have no Fortran module interface; these are the C
-    ! stubs every PETSc Fortran call goes through. Building the trimmed (RT)
-    ! dual space touches an inert floating point exception inside PETSc, which
-    ! a build that unmasks traps would turn fatal.
-    integer(c_int), parameter :: PETSC_FP_TRAP_OFF_LOCAL = 0_c_int
-    interface
-        subroutine petscfptrappush_(trap, trap_ierr) bind(c, name="petscfptrappush_")
-            import :: c_int
-            implicit none (type, external)
-            integer(c_int), intent(in) :: trap
-            integer(c_int), intent(inout) :: trap_ierr
-        end subroutine petscfptrappush_
-        subroutine petscfptrappop_(trap_ierr) bind(c, name="petscfptrappop_")
-            import :: c_int
-            implicit none (type, external)
-            integer(c_int), intent(inout) :: trap_ierr
-        end subroutine petscfptrappop_
-    end interface
 
 contains
 
@@ -89,6 +68,7 @@ contains
         call store_constants(self, ierr)
         call build_auxiliary(self)
         call add_boundaries(self)
+        call build_section(self)
         call read_time_controls(self)
         call set_initial_state(self)
         call build_solver(self)
@@ -114,7 +94,7 @@ contains
         do id = 1, PHYSICS_TYPES_COUNT
             self%is_active(id) = self%input%is_active(id)
         end do
-        call self%input%get_discretization(self%space, self%degree, self%evaluation, is_given)
+        call self%input%get_discretization(self%space, self%degree, self%evaluation, self%flux_space, is_given)
         if (.not. is_given) then
             call global_logger%log_information("discretization_settings absent: every equation is lagrange, "// &
                                                "degree 1, quadrature")
@@ -150,19 +130,20 @@ contains
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: id
 
-        logical :: lagrange_one, quadrature
+        logical :: lagrange, mixed, quadrature
 
-        lagrange_one = self%space(id) == FE_SPACES_LAGRANGE .and. self%degree(id) == 1
+        lagrange = self%space(id) == FE_SPACES_LAGRANGE .and. self%degree(id) >= 1 .and. self%flux_space(id) == 0
+        mixed = self%space(id) == FE_SPACES_MIXED
         quadrature = self%evaluation(id) == COEFFICIENT_EVALUATIONS_QUADRATURE
         is_implemented = .false.
         if (id == PHYSICS_TYPES_THERMAL) then
-            is_implemented = lagrange_one .and. quadrature
+            is_implemented = lagrange .and. quadrature
         else if (id == PHYSICS_TYPES_HYDRAULIC) then
-            is_implemented = (self%space(id) == FE_SPACES_MIXED .and. self%degree(id) == 0 .and. quadrature) &
-                             .or. (lagrange_one .and. quadrature) &
+            is_implemented = ((mixed .or. lagrange) .and. quadrature) &
                              ! The nodal flux takes the nodal temperature with the pressure.
-                             .or. (lagrange_one .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
-                                   .and. self%is_active(PHYSICS_TYPES_THERMAL))
+                             .or. (lagrange .and. self%degree(id) == 1 &
+                                   .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
+                                   .and. self%is_active(PHYSICS_TYPES_THERMAL) .and. self%degree(PHYSICS_TYPES_THERMAL) == 1)
         end if
     end function is_implemented
 
@@ -193,11 +174,33 @@ contains
 
         name = field_name(id, role)
         self%num_fields = self%num_fields + 1
-        self%fields(self%num_fields) = type_field_entry(id, role, name, self%num_fields - 1)
+        self%fields(self%num_fields) = type_field_entry(id, role, name, self%num_fields - 1, element_of(self, id, role))
         if (id == PHYSICS_TYPES_THERMAL .and. role == ROLE_POTENTIAL) self%temperature_field = self%num_fields - 1
         if (id == PHYSICS_TYPES_HYDRAULIC .and. role == ROLE_POTENTIAL) self%pressure_field = self%num_fields - 1
         if (id == PHYSICS_TYPES_HYDRAULIC .and. role == ROLE_FLUX) self%flux_field = self%num_fields - 1
     end subroutine add_field
+
+    !> The element of one field of equation `id`.
+    !>
+    !> A Lagrange potential is continuous. A mixed pair of degree k is RT_k, or
+    !> BDM_(k+1), with the discontinuous potential of degree k its divergence fills.
+    pure function element_of(self, id, role) result(element)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+        integer(int32), intent(in) :: role
+        type(type_element_description) :: element
+
+        if (role == ROLE_FLUX) then
+            if (self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) then
+                element = vector_element(ELEMENT_FLUX, self%degree(id) + 1_int32, PLANE_DIMENSION, trimmed=.false.)
+            else
+                element = vector_element(ELEMENT_FLUX, self%degree(id), PLANE_DIMENSION, trimmed=.true.)
+            end if
+        else
+            element = scalar_element(self%degree(id), continuous=self%space(id) == FE_SPACES_LAGRANGE)
+        end if
+    end function element_of
 
     !> The name of a field, which is also its options prefix and output name.
     pure function field_name(id, role) result(name)
@@ -346,148 +349,37 @@ contains
         if (method /= IC_METHODS%to_name(IC_METHODS_UNIFORM)) error stop "A held potential must be uniform"
     end function stated_initial_value
 
-    !> Create one PetscFE per table entry and attach it to the DM.
+    !> Give the DM the element of every table entry, on every cell shape of the mesh.
+    !>
+    !> The quadrature they share integrates the square of the largest polynomials
+    !> exactly on an affine cell, which the mass of the flux needs.
     subroutine build_fields(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        PetscFE :: fe, first
-        PetscBool :: is_simplex
-        PetscErrorCode :: ierr
-        integer(int32) :: f
-        integer(c_int) :: cerr
+        integer(int32) :: f, degree
+        integer(c_int) :: ierr
 
-        call DMPlexIsSimplex(self%dm, is_simplex, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the cell shape"
-        if ((is_simplex .neqv. PETSC_TRUE) .and. self%flux_field >= 0) call verify_rectangular_cells(self%dm)
-
+        ierr = 0
+        call self%elements%initialize(transfer(self%dm%v, c_null_ptr), ierr)
+        if (ierr /= 0) error stop "The mesh has cells of more shapes than triangles and quadrilaterals"
+        ! On a quadrilateral PETSc's full vector space is [Q_k]^2, which is not BDM: its
+        ! divergence leaves the potential's space and the pair loses its accuracy.
+        if (any(self%flux_space == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) .and. self%elements%has_tensor_cells()) then
+            write (*, '(a)') "Not implemented: brezzi_douglas_marini on quadrilaterals; use raviart_thomas"
+            error stop "The flux space has no element on a cell shape of the mesh"
+        end if
+        degree = 1
         do f = 1, self%num_fields
             associate (entry => self%fields(f))
-                call petscfptrappush_(PETSC_FP_TRAP_OFF_LOCAL, cerr)
-                if (entry%role == ROLE_FLUX) then
-                    call set_flux_space_options(trim(entry%name)//"_", is_simplex)
-                    call PetscFECreateDefault(PETSC_COMM_WORLD, PLANE_DIMENSION, &
-                                              PLANE_DIMENSION, is_simplex, &
-                                              trim(entry%name)//"_", QUADRATURE_ORDER, fe, ierr)
-                else
-                    call PetscFECreateLagrange(PETSC_COMM_WORLD, PLANE_DIMENSION, &
-                                               1, is_simplex, &
-                                               self%degree(entry%physics_id), &
-                                               QUADRATURE_ORDER, fe, ierr)
-                end if
-                call petscfptrappop_(cerr)
-                if (ierr /= 0) error stop "PETSc could not build the basis of a field"
-                if (f == 1) then
-                    first = fe
-                else
-                    call PetscFECopyQuadrature(first, fe, ierr)
-                    if (ierr /= 0) error stop "PETSc could not share the quadrature between fields"
-                end if
-                call PetscObjectSetName(PetscObjectCast(fe), trim(entry%name), ierr)
-                if (ierr == 0) call DMSetField(self%dm, entry%number, PETSC_NULL_DMLABEL, PetscObjectCast(fe), ierr)
-                if (ierr /= 0) error stop "PETSc could not attach a field"
-                if (f > 1) call PetscFEDestroy(fe, ierr)
+                call self%elements%add_field(trim(entry%name), entry%element)
+                degree = max(degree, entry%element%get_polynomial_degree())
             end associate
         end do
-        call PetscFEDestroy(first, ierr)
-
-        call DMCreateDS(self%dm, ierr)
-        if (ierr /= 0) error stop "PETSc could not build the discrete system"
+        self%quadrature_order = 2*degree
+        call self%elements%attach(self%quadrature_order, ierr)
+        if (ierr /= 0) error stop "PETSc could not build the elements of the fields"
     end subroutine build_fields
-
-    !> The options of a lowest-order Raviart-Thomas space under `prefix`.
-    !>
-    !> PETSc's `snes/tutorials/ex24.c` spaces: the trimmed polynomial space on
-    !> a simplex, and the sum of two tensor-product spaces on a quadrilateral.
-    !> Each is set only when the run has not named it, so a command line can
-    !> still change it.
-    subroutine set_flux_space_options(prefix, is_simplex)
-        implicit none (type, external)
-        character(len=*), intent(in) :: prefix
-        PetscBool, intent(in) :: is_simplex
-
-        if (is_simplex .eqv. PETSC_TRUE) then
-            call set_default_option("-"//prefix//"petscspace_type", "ptrimmed")
-            call set_default_option("-"//prefix//"petscspace_degree", "0")
-            call set_default_option("-"//prefix//"petscspace_components", "2")
-            call set_default_option("-"//prefix//"petscspace_ptrimmed_form_degree", "-1")
-        else
-            call set_default_option("-"//prefix//"petscspace_type", "sum")
-            call set_default_option("-"//prefix//"petscspace_degree", "1")
-            call set_default_option("-"//prefix//"petscspace_variables", "2")
-            call set_default_option("-"//prefix//"petscspace_components", "2")
-            call set_default_option("-"//prefix//"petscspace_sum_spaces", "2")
-            call set_default_option("-"//prefix//"petscspace_sum_concatenate", "true")
-            ! The first component: degree one in x, zero in z; the second the reverse.
-            call set_default_option("-"//prefix//"sumcomp_0_petscspace_variables", "2")
-            call set_default_option("-"//prefix//"sumcomp_0_petscspace_type", "tensor")
-            call set_default_option("-"//prefix//"sumcomp_0_petscspace_tensor_spaces", "2")
-            call set_default_option("-"//prefix//"sumcomp_0_petscspace_tensor_uniform", "false")
-            call set_default_option("-"//prefix//"sumcomp_0_tensorcomp_0_petscspace_degree", "1")
-            call set_default_option("-"//prefix//"sumcomp_0_tensorcomp_1_petscspace_degree", "0")
-            call set_default_option("-"//prefix//"sumcomp_1_petscspace_variables", "2")
-            call set_default_option("-"//prefix//"sumcomp_1_petscspace_type", "tensor")
-            call set_default_option("-"//prefix//"sumcomp_1_petscspace_tensor_spaces", "2")
-            call set_default_option("-"//prefix//"sumcomp_1_petscspace_tensor_uniform", "false")
-            call set_default_option("-"//prefix//"sumcomp_1_tensorcomp_0_petscspace_degree", "0")
-            call set_default_option("-"//prefix//"sumcomp_1_tensorcomp_1_petscspace_degree", "1")
-        end if
-        call set_default_option("-"//prefix//"petscdualspace_type", "lagrange")
-        call set_default_option("-"//prefix//"petscdualspace_order", "1")
-        call set_default_option("-"//prefix//"petscdualspace_form_degree", "-1")
-        call set_default_option("-"//prefix//"petscdualspace_lagrange_trimmed", "true")
-        call set_default_option("-"//prefix//"petscdualspace_lagrange_continuity", "true")
-    end subroutine set_flux_space_options
-
-    !> Refuse any cell that is not an axis-aligned rectangle of positive area.
-    !>
-    !> The facet-flux reconstruction and the RT pushforward assume one affine
-    !> map per cell with a diagonal Jacobian; a warped quadrilateral has none.
-    subroutine verify_rectangular_cells(dm)
-        implicit none (type, external)
-        DM, intent(in) :: dm
-
-        PetscScalar, pointer :: cell_coordinates(:)
-        PetscSection :: coordinate_section
-        Vec :: coordinates
-        DM :: coordinate_dm
-        PetscInt :: cell, c_start, c_end, closure_size
-        PetscErrorCode :: ierr
-        real(real64) :: corners(PLANE_DIMENSION, 4), edge_a(PLANE_DIMENSION), edge_b(PLANE_DIMENSION)
-        real(real64) :: tolerance
-        integer(int32) :: v
-
-        call DMPlexGetHeightStratum(dm, 0, c_start, c_end, ierr)
-        if (ierr == 0) call DMGetCoordinateDM(dm, coordinate_dm, ierr)
-        if (ierr == 0) call DMGetCoordinatesLocal(dm, coordinates, ierr)
-        if (ierr == 0) call DMGetCoordinateSection(dm, coordinate_section, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the cell coordinates"
-
-        do cell = c_start, c_end - 1
-            nullify (cell_coordinates)
-            closure_size = 0
-            call DMPlexVecGetClosure(coordinate_dm, coordinate_section, coordinates, cell, &
-                                     closure_size, cell_coordinates, ierr)
-            if (ierr /= 0 .or. closure_size /= 4*PLANE_DIMENSION) then
-                error stop "A mixed field on quadrilaterals needs cells of four vertices"
-            end if
-            do v = 1, 4
-                corners(:, v) = cell_coordinates((v - 1)*PLANE_DIMENSION + 1:v*PLANE_DIMENSION)
-            end do
-            call DMPlexVecRestoreClosure(coordinate_dm, coordinate_section, coordinates, cell, &
-                                         closure_size, cell_coordinates, ierr)
-            edge_a = corners(:, 2) - corners(:, 1)
-            edge_b = corners(:, 4) - corners(:, 1)
-            ! A geometric tolerance: mesh files carry coordinates rounded near 1e-14.
-            tolerance = 1.0e-9_real64*max(norm2(edge_a), norm2(edge_b))
-            if (maxval(abs(corners(:, 3) - (corners(:, 1) + edge_a + edge_b))) > tolerance &
-                .or. edge_a(1)*edge_b(2) - edge_a(2)*edge_b(1) <= 0.0_real64 &
-                .or. .not. ((abs(edge_a(2)) <= tolerance .and. abs(edge_b(1)) <= tolerance) .or. &
-                            (abs(edge_a(1)) <= tolerance .and. abs(edge_b(2)) <= tolerance))) then
-                error stop "A mixed field on quadrilaterals needs axis-aligned rectangles"
-            end if
-        end do
-    end subroutine verify_rectangular_cells
 
     !> Tell the physics which components of a point are which field.
     !>
@@ -520,35 +412,49 @@ contains
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        PetscFE :: first
-        PetscObject :: discretisation
+        type(type_petscfe_space) :: space
+        type(type_element_description) :: temperature, pressure
         PetscErrorCode :: ierr
-        PetscInt :: temperature_order, pressure_order
+        integer(c_int) :: cerr
+        integer(int32) :: field
 
-        call DMGetField(self%dm, 0, PETSC_NULL_DMLABEL, discretisation, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the first field"
-        first%v = discretisation%v
-
-        temperature_order = 0
-        if (self%temperature_field >= 0) temperature_order = self%degree(PHYSICS_TYPES_THERMAL)
-        pressure_order = 0
-        if (self%pressure_field >= 0 .and. self%flux_field < 0) then
-            pressure_order = self%degree(PHYSICS_TYPES_HYDRAULIC)
-        end if
+        ! A history field takes its solution field's unknowns as they are.
+        temperature = scalar_element(0_int32)
+        pressure = scalar_element(0_int32)
+        do field = 1, self%num_fields
+            if (self%fields(field)%number == self%temperature_field) temperature = self%fields(field)%element
+            if (self%fields(field)%number == self%pressure_field) pressure = self%fields(field)%element
+        end do
 
         call DMClone(self%dm, self%aux_dm, ierr)
         if (ierr /= 0) error stop "PETSc could not clone the mesh for the auxiliary fields"
-        call add_aux_field(self%aux_dm, AUX_INVERSE_MOBILITY, "inverse_mobility", PLANE_DIMENSION**2, &
-                           0, first)
-        call add_aux_field(self%aux_dm, AUX_MATERIAL, "material", 1, 0, first)
-        call add_aux_field(self%aux_dm, AUX_SOURCE, "source", 1, 0, first)
-        call add_aux_field(self%aux_dm, AUX_TEMPERATURE_OLD, "temperature_old", 1, temperature_order, first)
-        call add_aux_field(self%aux_dm, AUX_PRESSURE_OLD, "pressure_old", 1, pressure_order, first)
-        call add_aux_field(self%aux_dm, AUX_TEMPERATURE_OLDER, "temperature_older", 1, temperature_order, first)
-        call add_aux_field(self%aux_dm, AUX_PRESSURE_OLDER, "pressure_older", 1, pressure_order, first)
-
-        call DMCreateDS(self%aux_dm, ierr)
-        if (ierr == 0) call DMCreateLocalVector(self%aux_dm, self%auxiliary, ierr)
+        cerr = 0
+        call space%initialize(transfer(self%aux_dm%v, c_null_ptr), cerr)
+        if (cerr /= 0) error stop "PETSc could not read the cell shapes of the auxiliary mesh"
+        do field = 1, AUX_PRESSURE_OLDER
+            select case (field)
+            case (AUX_INVERSE_MOBILITY)
+                call space%add_field("inverse_mobility", scalar_element(0_int32, components=PLANE_DIMENSION**2))
+            case (AUX_MATERIAL)
+                call space%add_field("material", scalar_element(0_int32))
+            case (AUX_SOURCE)
+                call space%add_field("source", scalar_element(0_int32))
+            case (AUX_TEMPERATURE_OLD)
+                call space%add_field("temperature_old", temperature)
+            case (AUX_PRESSURE_OLD)
+                call space%add_field("pressure_old", pressure)
+            case (AUX_TEMPERATURE_OLDER)
+                call space%add_field("temperature_older", temperature)
+            case (AUX_PRESSURE_OLDER)
+                call space%add_field("pressure_older", pressure)
+            case default
+                error stop "An auxiliary field has no element"
+            end select
+        end do
+        call space%attach(self%quadrature_order, cerr)
+        if (cerr == 0) call space%build_section(cerr)
+        if (cerr /= 0) error stop "PETSc could not build the auxiliary fields"
+        call DMCreateLocalVector(self%aux_dm, self%auxiliary, ierr)
         if (ierr == 0) call VecSet(self%auxiliary, 0.0_real64, ierr)
         if (ierr == 0) call DMSetAuxiliaryVec(self%dm, PETSC_NULL_DMLABEL, 0, 0, &
                                               self%auxiliary, ierr)
@@ -560,32 +466,6 @@ contains
         if (ierr == 0) call VecCopy(self%auxiliary, self%accepted_auxiliary, ierr)
         if (ierr /= 0) error stop "PETSc could not copy the auxiliary vector"
     end subroutine build_auxiliary
-
-    subroutine add_aux_field(dm, field, name, num_components, order, first)
-        implicit none (type, external)
-        DM, intent(inout) :: dm
-        integer(int32), intent(in) :: field
-        character(len=*), intent(in) :: name
-        integer(int32), intent(in) :: num_components
-        PetscInt, intent(in) :: order
-        PetscFE, intent(in) :: first
-
-        PetscFE :: fe
-        PetscBool :: is_simplex
-        PetscErrorCode :: ierr
-        integer(c_int) :: cerr
-
-        call DMPlexIsSimplex(dm, is_simplex, ierr)
-        call petscfptrappush_(PETSC_FP_TRAP_OFF_LOCAL, cerr)
-        call PetscFECreateLagrange(PETSC_COMM_WORLD, PLANE_DIMENSION, &
-                                   num_components, is_simplex, order, QUADRATURE_ORDER, fe, ierr)
-        call petscfptrappop_(cerr)
-        if (ierr == 0) call PetscFECopyQuadrature(first, fe, ierr)
-        if (ierr == 0) call PetscObjectSetName(PetscObjectCast(fe), name, ierr)
-        if (ierr == 0) call DMSetField(dm, field - 1, PETSC_NULL_DMLABEL, PetscObjectCast(fe), ierr)
-        if (ierr /= 0) error stop "PETSc could not build an auxiliary field"
-        call PetscFEDestroy(fe, ierr)
-    end subroutine add_aux_field
 
     !> Write each cell's closure slot and saturated inverse mobility.
     subroutine store_materials(self)
@@ -647,7 +527,7 @@ contains
     !> and seepage.
     subroutine add_boundaries(self)
         implicit none (type, external)
-        class(type_ftcms), intent(inout), target :: self
+        class(type_ftcms), intent(inout) :: self
 
         type(type_config_bc), allocatable :: configs(:)
         integer(int32) :: id, condition, slot, boundary_id
@@ -673,16 +553,15 @@ contains
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_POTENTIAL, boundary_id)
                     else
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_ESSENTIAL_POTENTIAL, boundary_id)
-                        call register_essential(self, slot, SLOT_ESSENTIAL_POTENTIAL, field_of(self, id, ROLE_POTENTIAL), &
-                                                boundary_label(id), boundary_id)
+                        call add_essential(self, slot, SLOT_ESSENTIAL_POTENTIAL, field_of(self, id, ROLE_POTENTIAL), &
+                                           boundary_label(id), boundary_id)
                     end if
                 case (CONDITION_FLUX)
                     if (mixed) then
                         if (.not. is_constant_flux(bc_kind)) call refuse(id, boundary_id)
                         slot = add_slot(self, id, condition, ROLE_FLUX, SLOT_ESSENTIAL_FLUX, boundary_id)
-                        call record_facet_normals(self, boundary_id, slot)
-                        call register_essential(self, slot, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), &
-                                                boundary_label(id), boundary_id)
+                        call add_essential(self, slot, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), &
+                                           boundary_label(id), boundary_id)
                     else
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_INFLOW, boundary_id)
                     end if
@@ -799,67 +678,6 @@ contains
                                               boundary_label(id), boundary_id)
     end function add_slot
 
-    !> Hand the registry the end points and outward unit normals of a boundary's local facets.
-    !>
-    !> The outward side is the one away from the facet's single cell.
-    subroutine record_facet_normals(self, boundary_id, slot)
-        implicit none (type, external)
-        class(type_ftcms), intent(inout) :: self
-        integer(int32), intent(in) :: boundary_id, slot
-
-        IS :: facets
-        Vec :: coordinates
-        PetscSection :: coordinate_section
-        PetscScalar, pointer :: xyz(:)
-        PetscInt, pointer :: points(:), cone(:), support(:)
-        PetscInt :: k, offset
-        PetscReal :: volume, centroid(3), normal(3)
-        PetscErrorCode :: ierr
-        real(real64), allocatable :: starts(:, :), ends(:, :), normals(:, :)
-        real(real64) :: tangent(PLANE_DIMENSION), outward(PLANE_DIMENSION)
-        integer(int32) :: count
-
-        allocate (starts(PLANE_DIMENSION, 0), ends(PLANE_DIMENSION, 0), normals(PLANE_DIMENSION, 0))
-        if (.not. stratum_is_empty(self%dm, boundary_id)) then
-            call DMGetStratumIS(self%dm, "Face Sets", boundary_id, facets, ierr)
-            if (ierr /= 0) error stop "PETSc could not read a boundary"
-            call DMGetCoordinatesLocal(self%dm, coordinates, ierr)
-            call DMGetCoordinateSection(self%dm, coordinate_section, ierr)
-            call VecGetArrayRead(coordinates, xyz, ierr)
-            call ISGetIndices(facets, points, ierr)
-            deallocate (starts, ends, normals)
-            allocate (starts(PLANE_DIMENSION, size(points)), ends(PLANE_DIMENSION, size(points)), &
-                      normals(PLANE_DIMENSION, size(points)))
-            count = 0
-            do k = 1, size(points)
-                call DMPlexGetSupport(self%dm, points(k), support, ierr)
-                if (size(support) /= 1) cycle
-                count = count + 1
-                call DMPlexGetCone(self%dm, points(k), cone, ierr)
-                call PetscSectionGetOffset(coordinate_section, cone(1), offset, ierr)
-                starts(:, count) = xyz(offset + 1:offset + PLANE_DIMENSION)
-                call PetscSectionGetOffset(coordinate_section, cone(2), offset, ierr)
-                ends(:, count) = xyz(offset + 1:offset + PLANE_DIMENSION)
-                call DMPlexComputeCellGeometryFVM(self%dm, support(1), volume, centroid, normal, ierr)
-                call DMPlexRestoreCone(self%dm, points(k), cone, ierr)
-                call DMPlexRestoreSupport(self%dm, points(k), support, ierr)
-                tangent = ends(:, count) - starts(:, count)
-                outward = [tangent(2), -tangent(1)]/norm2(tangent)
-                if (dot_product(outward, starts(:, count) - centroid(1:PLANE_DIMENSION)) < 0.0_real64) then
-                    outward = -outward
-                end if
-                normals(:, count) = outward
-            end do
-            call ISRestoreIndices(facets, points, ierr)
-            call ISDestroy(facets, ierr)
-            call VecRestoreArrayRead(coordinates, xyz, ierr)
-            starts = starts(:, :count)
-            ends = ends(:, :count)
-            normals = normals(:, :count)
-        end if
-        call self%physics%set_facets(slot, starts, ends, normals)
-    end subroutine record_facet_normals
-
     !> Close to flow every boundary facet no condition of a mixed equation names.
     !>
     !> In a mixed space the natural condition is a zero potential, not a zero
@@ -894,7 +712,7 @@ contains
             call ISRestoreIndices(listed, points, ierr)
             call ISDestroy(listed, ierr)
         end do
-        call register_closed_boundary(self, CLOSED_LABEL, 1_int32)
+        call add_essential(self, 0_int32, SLOT_ESSENTIAL_FLUX, int(self%flux_field, int32), CLOSED_LABEL, 1_int32)
     end subroutine close_unlisted_boundary
 
     !> The boundary label of one equation: a copy of "Face Sets" for its conditions.
@@ -1157,19 +975,10 @@ contains
     module procedure insert_essential
         type(type_ftcms), pointer :: engine
         Vec :: local
-        PetscScalar, pointer :: raw(:)
-        integer(int32) :: k
 
         call c_f_pointer(context, engine)
-        ierr = 0
-        if (size(engine%essential_dofs) == 0) return
         local%v = transfer(local_x, local%v)
-        call VecGetArray(local, raw, ierr)
-        if (ierr /= 0) return
-        do k = 1, size(engine%essential_dofs, kind=int32)
-            raw(engine%essential_dofs(k)) = engine%essential_values(k)
-        end do
-        call VecRestoreArray(local, raw, ierr)
+        call insert_essential_values(engine, local, ierr)
     end procedure insert_essential
 
     module procedure assemble_residual

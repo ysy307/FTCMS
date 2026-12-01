@@ -8,21 +8,63 @@
  * (contravariant Piola) are mapped exactly as PETSc's pointwise assembly maps
  * them, and the closure carries PETSc's orientation flips.
  */
-#include <petscfe.h>
-#include <petscds.h>
-#include <petscdmplex.h>
+#include "petscfe_space.h"
 
 /* The largest number of components one field may have: a 3 x 3 tensor. */
 #define FTCMS_ASSEMBLY_MAX_COMPONENTS 9
 
 /*
- * The sizes of the assembly of a DM's DS.
+ * The cell shapes the DM has elements for, one block of an assembly each. On
+ * entry count is the capacity of shapes.
+ */
+PetscErrorCode ftcms_assembly_shapes(DM dm, PetscInt *count, PetscInt shapes[])
+{
+  PetscInt num_ds, s;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetNumDS(dm, &num_ds));
+  PetscCheck(num_ds <= *count, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ, "The DM has elements for %" PetscInt_FMT " cell shapes", num_ds);
+  for (s = 0; s < num_ds; ++s) {
+    PetscDS        ds;
+    PetscFE        fe;
+    PetscDualSpace dual;
+    DM             cell;
+    DMPolytopeType shape;
+
+    PetscCall(DMGetRegionNumDS(dm, s, NULL, NULL, &ds, NULL));
+    PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&fe));
+    PetscCall(PetscFEGetDualSpace(fe, &dual));
+    PetscCall(PetscDualSpaceGetDM(dual, &cell));
+    PetscCall(DMPlexGetCellType(cell, 0, &shape));
+    shapes[s] = shape;
+  }
+  *count = num_ds;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The shape of every given cell. */
+PetscErrorCode ftcms_assembly_cell_shapes(DM dm, PetscInt num_cells, const PetscInt cells[], PetscInt shapes[])
+{
+  PetscInt c;
+
+  PetscFunctionBegin;
+  for (c = 0; c < num_cells; ++c) {
+    DMPolytopeType shape;
+
+    PetscCall(DMPlexGetCellType(dm, cells[c], &shape));
+    shapes[c] = shape;
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The sizes of the assembly on cells of one shape.
  *
  * Every field must be a PetscFE holding the same quadrature object, which is
  * what PetscFECopyQuadrature arranges, and the cells must have intrinsic
  * coordinates.
  */
-PetscErrorCode ftcms_assembly_sizes(DM dm, PetscInt *dim, PetscInt *num_points, PetscInt *num_dofs,
+PetscErrorCode ftcms_assembly_sizes(DM dm, PetscInt shape, PetscInt *dim, PetscInt *num_points, PetscInt *num_dofs,
                                     PetscInt *num_components, PetscInt *max_components)
 {
   PetscDS         ds;
@@ -34,7 +76,7 @@ PetscErrorCode ftcms_assembly_sizes(DM dm, PetscInt *dim, PetscInt *num_points, 
   PetscCall(DMGetCoordinateDim(dm, &cdim));
   PetscCheck(*dim == cdim, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP,
              "The assembly needs intrinsic coordinates: dim %" PetscInt_FMT " but coordinate dim %" PetscInt_FMT, *dim, cdim);
-  PetscCall(DMGetDS(dm, &ds));
+  PetscCall(ftcms_shape_ds(dm, (DMPolytopeType)shape, &ds));
   PetscCall(PetscDSGetNumFields(ds, &num_fields));
   *num_dofs       = 0;
   *num_components = 0;
@@ -72,13 +114,13 @@ PetscErrorCode ftcms_assembly_sizes(DM dm, PetscInt *dim, PetscInt *num_points, 
  * number of components. A closure is field-major and a field's dofs follow
  * its basis order.
  */
-PetscErrorCode ftcms_assembly_dofs(DM dm, PetscInt num_dofs, PetscInt dof_offset[], PetscInt dof_components[])
+PetscErrorCode ftcms_assembly_dofs(DM dm, PetscInt shape, PetscInt num_dofs, PetscInt dof_offset[], PetscInt dof_components[])
 {
   PetscDS  ds;
   PetscInt num_fields, f, b, k = 0, offset = 0;
 
   PetscFunctionBegin;
-  PetscCall(DMGetDS(dm, &ds));
+  PetscCall(ftcms_shape_ds(dm, (DMPolytopeType)shape, &ds));
   PetscCall(PetscDSGetNumFields(ds, &num_fields));
   for (f = 0; f < num_fields; ++f) {
     PetscFE  fe;
@@ -269,7 +311,7 @@ PetscErrorCode ftcms_assembly_cell_basis(DM dm, PetscInt cell, PetscInt num_poin
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
-  PetscCall(DMGetDS(dm, &ds));
+  PetscCall(ftcms_cell_ds(dm, cell, &ds));
   PetscCall(PetscDSGetNumFields(ds, &num_fields));
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetQuadrature(first, &quadrature));
@@ -299,15 +341,15 @@ PetscErrorCode ftcms_assembly_cell_basis(DM dm, PetscInt cell, PetscInt num_poin
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* The points of the face quadrature, which every field shares through PetscFECopyQuadrature. */
-PetscErrorCode ftcms_assembly_face_sizes(DM dm, PetscInt *num_points)
+/* The points of the face quadrature of cells of one shape, which every field shares through PetscFECopyQuadrature. */
+PetscErrorCode ftcms_assembly_face_sizes(DM dm, PetscInt shape, PetscInt *num_points)
 {
   PetscDS         ds;
   PetscFE         first;
   PetscQuadrature quadrature;
 
   PetscFunctionBegin;
-  PetscCall(DMGetDS(dm, &ds));
+  PetscCall(ftcms_shape_ds(dm, (DMPolytopeType)shape, &ds));
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetFaceQuadrature(first, &quadrature));
   PetscCall(PetscQuadratureGetData(quadrature, NULL, NULL, num_points, NULL, NULL));
@@ -394,7 +436,7 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
   PetscCheck(dim == 2, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "The face assembly is two-dimensional, not %" PetscInt_FMT "-dimensional", dim);
-  PetscCall(DMGetDS(dm, &ds));
+  PetscCall(ftcms_cell_ds(dm, cell, &ds));
   PetscCall(PetscDSGetNumFields(ds, &num_fields));
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetFaceQuadrature(first, &face_quadrature));

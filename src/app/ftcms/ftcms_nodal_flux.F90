@@ -5,120 +5,91 @@
 !>
 !> The weak form is handed each cell once with its physical basis gradients, and
 !> numbers no vertex itself: every (material, vertex) pair the local cells hold
-!> is one node.
+!> is one node. A cell has as many nodes as it has vertices.
 submodule(app_ftcms) ftcms_nodal_flux
-    use :: petscdmplex, only: DMPlexComputeCellGeometryAffineFEM, DMPlexGetDepthStratum
-    use :: core_interop_petscfe, only: type_petscfe_basis, type_petscfe_probe
+    use :: petscdmplex, only: DMPlexGetConeSize, DMPlexGetDepthStratum
+    use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
     implicit none (type, external)
 
-    !> The largest number of quadrature points of a cell.
-    integer(int32), parameter :: MAX_QUADRATURE_POINTS = 32
+    !> The largest number of nodes of a cell.
+    integer(int32), parameter :: MAX_CELL_NODES = 4
 
 contains
 
     module procedure install_nodal_flux
         PetscSection :: section
-        PetscInt, allocatable :: vertices(:, :)
+        PetscInt :: vertices(MAX_CELL_NODES)
         PetscInt :: cell, c_start, c_end, v_start, v_end
-        integer(int32), allocatable :: slots(:), nodes(:, :), node_of(:, :)
-        real(real64), allocatable :: inverse_mobility(:, :), gradients(:, :, :)
-        real(real64) :: measure
-        integer(int32) :: e, i, num_cells, num_basis, count
+        integer(int32), allocatable :: slots(:), nodes(:, :), counts(:), node_of(:, :)
+        real(real64), allocatable :: measures(:), gradients(:, :, :)
+        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        integer(int32) :: e, i, num_cells, count
 
-        call tabulate_basis(self, ierr)
-        if (ierr == 0) call DMGetLocalSection(self%dm, section, ierr)
+        call DMGetLocalSection(self%dm, section, ierr)
         if (ierr == 0) call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         if (ierr == 0) call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
         if (ierr /= 0) return
-        self%nodal%first_cell = int(c_start, int32)
         num_cells = int(c_end - c_start, int32)
-        num_basis = size(self%nodal%gradients, 2, kind=int32)
-        allocate (vertices(num_basis, num_cells), slots(num_cells), nodes(num_basis, num_cells))
-        allocate (inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION, num_cells))
+        allocate (slots(num_cells), counts(num_cells), nodes(MAX_CELL_NODES, num_cells))
         allocate (node_of(size(self%material_ids), v_start:v_end - 1), source=0_int32)
         count = 0
         do e = 1, num_cells
             cell = c_start + e - 1
-            call cell_coefficients(self, cell, slots(e), inverse_mobility(:, e))
-            call read_cell_vertices(self%dm, section, cell, num_basis, vertices(:, e), ierr)
+            call cell_coefficients(self, cell, slots(e), inverse_mobility)
+            call read_cell_vertices(self%dm, section, cell, counts(e), vertices, ierr)
             if (ierr /= 0) return
             if (slots(e) < 1 .or. slots(e) > size(node_of, 1)) error stop "A cell names a material the closure lacks"
-            do i = 1, num_basis
-                if (node_of(slots(e), vertices(i, e)) == 0) then
+            do i = 1, counts(e)
+                if (node_of(slots(e), vertices(i)) == 0) then
                     count = count + 1
-                    node_of(slots(e), vertices(i, e)) = count
+                    node_of(slots(e), vertices(i)) = count
                 end if
-                nodes(i, e) = node_of(slots(e), vertices(i, e))
+                nodes(i, e) = node_of(slots(e), vertices(i))
             end do
         end do
-        call self%physics%install_nodal_flux(num_basis, num_cells, count)
-        allocate (gradients, mold=self%nodal%gradients)
+        call self%physics%install_nodal_flux(num_cells, count)
         do e = 1, num_cells
             cell = c_start + e - 1
-            call read_gradients(self, cell, gradients, measure, ierr)
+            call cell_coefficients(self, cell, slots(e), inverse_mobility)
+            call read_gradients(self, cell, counts(e), measures, gradients, ierr)
             if (ierr /= 0) return
-            call self%physics%integrate_nodal_cell(e, slots(e), nodes(:, e), inverse_mobility(:, e), &
-                                                   self%nodal%weights*measure, gradients)
+            call self%physics%integrate_nodal_cell(e, slots(e), nodes(:counts(e), e), inverse_mobility, measures, gradients)
         end do
     end procedure install_nodal_flux
 
-    !> Keep the weights and the reference gradients of the first field's basis.
-    subroutine tabulate_basis(self, ierr)
-        implicit none (type, external)
-        class(type_ftcms), intent(inout) :: self
-        PetscErrorCode, intent(inout) :: ierr
-
-        PetscObject :: discretisation
-        real(c_double) :: points(PLANE_DIMENSION, MAX_QUADRATURE_POINTS), weights(MAX_QUADRATURE_POINTS)
-        real(c_double), allocatable :: values(:, :)
-        type(c_ptr) :: fe_handle
-        integer(c_int) :: count, order, num_basis, num_components, cerr
-        type(type_petscfe_probe) :: probe
-        type(type_petscfe_basis) :: basis
-
-        call probe%initialize(transfer(self%dm%v, c_null_ptr))
-        cerr = 0
-        call probe%get_field_size(0_c_int, num_basis, num_components, cerr)
-        if (cerr == 0) call probe%compute_quadrature(0_c_int, points, weights, count, order, cerr)
-        ierr = cerr
-        if (ierr == 0 .and. count > MAX_QUADRATURE_POINTS) error stop "The nodal flux holds at most 32 quadrature points"
-        if (ierr == 0) call DMGetField(self%dm, 0, PETSC_NULL_DMLABEL, discretisation, ierr)
-        if (ierr /= 0) return
-        fe_handle = transfer(discretisation%v, fe_handle)
-        self%nodal%weights = weights(:count)
-        allocate (values(num_basis, count), self%nodal%gradients(PLANE_DIMENSION, num_basis, count))
-        call basis%initialize(fe_handle)
-        call basis%compute_tabulation(points(:, :count), values, self%nodal%gradients, cerr)
-        ierr = cerr
-    end subroutine tabulate_basis
-
-    !> The physical basis gradients of one cell at every quadrature point, and \(|\det J|\).
-    subroutine read_gradients(self, cell, gradients, measure, ierr)
+    !> The measure and the basis gradients of one cell at every quadrature point.
+    subroutine read_gradients(self, cell, num_nodes, measures, gradients, ierr)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         PetscInt, intent(in) :: cell
-        !> \(\partial\phi_i/\partial x_d\) at (d, i, q).
-        real(real64), intent(inout) :: gradients(:, :, :)
-        real(real64), intent(inout) :: measure
+        integer(int32), intent(in) :: num_nodes
+        !> \(w_q|\det J|\), and \(\partial\phi_i/\partial x_d\) at (d, i, q); reallocated.
+        real(real64), allocatable, intent(inout) :: measures(:)
+        real(real64), allocatable, intent(inout) :: gradients(:, :, :)
         PetscErrorCode, intent(inout) :: ierr
 
-        PetscReal :: v0(PLANE_DIMENSION), jac(PLANE_DIMENSION*PLANE_DIMENSION)
-        PetscReal :: inverse_jac(PLANE_DIMENSION*PLANE_DIMENSION), determinant
-        integer(int32) :: q, i, d, e
+        type(c_ptr) :: dm
+        integer(c_int) :: shapes(1), dim, num_points, num_dofs, num_components, max_components, cerr
+        real(c_double), allocatable :: coordinates(:, :), values(:, :, :), every_gradient(:, :, :, :)
+        integer(int32) :: i, q
 
-        call DMPlexComputeCellGeometryAffineFEM(self%dm, cell, v0, jac, inverse_jac, determinant, ierr)
+        dm = transfer(self%dm%v, c_null_ptr)
+        call PETSCFE_ASSEMBLY%get_cell_shapes(dm, [int(cell, c_int)], shapes, cerr)
+        if (cerr == 0) call PETSCFE_ASSEMBLY%get_sizes(dm, shapes(1), dim, num_points, num_dofs, num_components, &
+                                                       max_components, cerr)
+        ierr = cerr
         if (ierr /= 0) return
-        measure = abs(determinant)
-        ! Physical gradient: d(phi)/dx_d = sum_e d(phi)/d(xi_e) invJ(e, d), invJ row major.
-        gradients = 0.0_real64
-        do q = 1, size(gradients, 3, kind=int32)
-            do i = 1, size(gradients, 2, kind=int32)
-                do d = 1, PLANE_DIMENSION
-                    do e = 1, PLANE_DIMENSION
-                        gradients(d, i, q) = gradients(d, i, q) &
-                                             + self%nodal%gradients(e, i, q)*inverse_jac((e - 1)*PLANE_DIMENSION + d)
-                    end do
-                end do
+        if (allocated(measures)) deallocate (measures)
+        if (allocated(gradients)) deallocate (gradients)
+        allocate (measures(num_points), gradients(PLANE_DIMENSION, num_nodes, num_points))
+        allocate (coordinates(dim, num_points), values(max_components, num_dofs, num_points))
+        allocate (every_gradient(dim, max_components, num_dofs, num_points))
+        call PETSCFE_ASSEMBLY%get_basis(dm, int(cell, c_int), coordinates, measures, values, every_gradient, cerr)
+        ierr = cerr
+        ! The closure is field-major: the nodes of the first field come first.
+        do q = 1, num_points
+            do i = 1, num_nodes
+                gradients(:, i, q) = every_gradient(:, 1, i, q)
             end do
         end do
     end subroutine read_gradients
@@ -126,22 +97,22 @@ contains
     module procedure compute_nodal_cell_flux
         PetscSection :: section
         PetscErrorCode :: ierr
-        PetscInt :: closure_size
+        PetscInt :: closure_size, c_start, c_end
         PetscScalar, pointer :: closure(:)
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION), measure
-        real(real64), allocatable :: gradients(:, :, :)
+        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        real(real64), allocatable :: measures(:), gradients(:, :, :)
         integer(int32) :: slot
 
         nullify (closure)
         closure_size = 0
-        allocate (gradients, mold=self%nodal%gradients)
         call cell_coefficients(self, cell, slot, inverse_mobility)
-        call read_gradients(self, cell, gradients, measure, ierr)
+        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         if (ierr == 0) call DMGetLocalSection(self%dm, section, ierr)
         if (ierr == 0) call DMPlexVecGetClosure(self%dm, section, self%local_solution, cell, closure_size, closure, ierr)
+        if (ierr == 0) call read_gradients(self, cell, int(closure_size, int32)/2, measures, gradients, ierr)
         if (ierr /= 0) error stop "PETSc could not read the nodes of a cell"
-        call self%physics%compute_nodal_cell_flux(int(cell, int32) - self%nodal%first_cell + 1, closure(:closure_size), &
-                                                  inverse_mobility, self%nodal%weights, gradients, flux, ok)
+        call self%physics%compute_nodal_cell_flux(int(cell - c_start, int32) + 1, closure(:closure_size), &
+                                                  inverse_mobility, measures, gradients, flux, ok)
         call DMPlexVecRestoreClosure(self%dm, section, self%local_solution, cell, closure_size, closure, ierr)
         if (ierr /= 0) error stop "PETSc could not read the nodes of a cell"
     end procedure compute_nodal_cell_flux
@@ -155,25 +126,30 @@ contains
         DM, intent(in) :: dm
         PetscSection, intent(in) :: section
         PetscInt, intent(in) :: cell
-        integer(int32), intent(in) :: num_nodes
-        PetscInt, intent(inout) :: vertices(num_nodes)
+        !> How many nodes the cell has: as many as it has sides.
+        integer(int32), intent(inout) :: num_nodes
+        PetscInt, intent(inout) :: vertices(MAX_CELL_NODES)
         PetscErrorCode, intent(inout) :: ierr
 
         PetscInt, pointer :: points(:)
-        PetscInt :: closure_size, num_dofs, k
+        PetscInt :: closure_size, num_dofs, num_sides, k
         integer(int32) :: found
 
         nullify (points)
         vertices = -1
         found = 0
-        call DMPlexGetTransitiveClosure(dm, cell, PETSC_TRUE, closure_size, points, ierr)
+        call DMPlexGetConeSize(dm, cell, num_sides, ierr)
+        if (ierr == 0) call DMPlexGetTransitiveClosure(dm, cell, PETSC_TRUE, closure_size, points, ierr)
         if (ierr /= 0) return
+        num_nodes = int(num_sides, int32)
         do k = 1, closure_size
             call PetscSectionGetFieldDof(section, points(2*k - 1), 0, num_dofs, ierr)
             if (ierr /= 0) return
             if (num_dofs == 0) cycle
             found = found + 1
-            if (num_dofs /= 1 .or. found > num_nodes) error stop "The nodal flux needs one unknown per vertex"
+            if (num_dofs /= 1 .or. found > min(num_nodes, MAX_CELL_NODES)) then
+                error stop "The nodal flux needs one unknown per vertex"
+            end if
             vertices(found) = points(2*k - 1)
         end do
         if (found /= num_nodes) error stop "The nodal flux needs one unknown per vertex"

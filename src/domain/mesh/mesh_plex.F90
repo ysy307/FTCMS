@@ -6,17 +6,18 @@
 !> read, converted once to the analysis plane and distributed.
 module domain_mesh_plex
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use, intrinsic :: iso_c_binding, only: c_bool, c_double, c_int32_t
+    use, intrinsic :: iso_c_binding, only: c_bool, c_double, c_int, c_int32_t, c_null_ptr, c_ptr
     use petscdmplex, only: DMCreateLabel, DMDestroy, DMGetCoordinateDim, DMGetCoordinateSection, DMGetCoordinatesLocal, &
-            DMGetDimension, DMGetLabelValue, DMHasLabel, DMPlexCreateFromCellListPetsc, DMPlexCreateFromFile, DMPlexDistribute, &
+            DMGetDimension, DMGetLabelValue, DMHasLabel, DMPlexCreateFromFile, DMPlexDistribute, &
             DMPlexGetCone, DMPlexGetConeSize, DMPlexGetDepthStratum, DMPlexGetHeightStratum, DMPlexGetJoin, &
-            DMPlexGetPartitioner, DMPlexRestoreCone, DMPlexRestoreJoin, DMPlexSetRefinementUniform, DMRefine, DMSetLabelValue, &
+            DMPlexGetPartitioner, DMPlexRestoreCone, DMPlexRestoreJoin, DMSetLabelValue, &
             PETSC_COMM_WORLD, PETSC_FALSE, PETSC_NULL_CHARACTER, PETSC_NULL_DM, PETSC_NULL_OPTIONS, &
             PETSC_NULL_SF, PETSC_TRUE, PetscInitialize, PetscInitialized, PetscOptionsClearValue, PetscOptionsGetInt, &
             PetscOptionsHasName, PetscOptionsSetValue, PETSCPARTITIONERPARMETIS, PetscPartitionerSetFromOptions, &
             PetscPartitionerSetType, PetscSectionGetDof, PetscSectionGetOffset, tDM, tPetscPartitioner, tPetscSection, tVec, &
             VecGetArrayRead, VecRestoreArrayRead
     use :: core_parallel_mpi, only: type_communicator
+    use :: core_interop_petscplex, only: create_plex_from_cells, refine_plex
     use :: module_core, only:COMP_TYPES
     use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XZ_2D
     implicit none (type, external)
@@ -52,7 +53,9 @@ contains
         integer(int32), intent(in) :: computation_type
 
         PetscErrorCode :: ierr
-        DM :: distributed, refined
+        DM :: distributed
+        type(c_ptr) :: handle
+        integer(c_int) :: cerr
         type(type_communicator) :: world
         PetscBool :: ready, refine_found, spacedim_given
         PetscInt :: raw_dimension, refine_levels, level, p_start, p_end
@@ -102,13 +105,12 @@ contains
                                 refine_levels, refine_found, ierr)
         if (ierr /= 0) error stop "PETSc could not read -ftcms_refine"
         if (refine_levels > 0) then
-            call DMPlexSetRefinementUniform(self%dm, PETSC_TRUE, ierr)
+            handle = transfer(self%dm%v, c_null_ptr)
             do level = 1, refine_levels
-                call DMRefine(self%dm, PETSC_COMM_WORLD, refined, ierr)
-                if (ierr /= 0) error stop "DMPlex could not refine the mesh"
-                call DMDestroy(self%dm, ierr)
-                self%dm = refined
+                call refine_plex(handle, cerr)
+                if (cerr /= 0) error stop "DMPlex could not refine the mesh"
             end do
+            self%dm%v = transfer(handle, self%dm%v)
         end if
 
         call world%initialize(PETSC_COMM_WORLD)
@@ -159,8 +161,8 @@ contains
     !> so the cell list is built on the rank that read the file.
     !>
     !> Leaves a 3D analysis and an already planar mesh untouched. Fails by
-    !> `error stop` on vertices off the plane, mixed cell shapes, a cell of no
-    !> area, or a failing PETSc call.
+    !> `error stop` on vertices off the plane, a cell that is neither a triangle nor
+    !> a quadrilateral, a cell of no area, or a failing PETSc call.
     subroutine convert_to_plane(self, computation_type)
         implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
@@ -172,16 +174,18 @@ contains
         PetscSection :: coordinate_section
         PetscScalar, pointer :: xyz(:)
         PetscInt, pointer :: cone(:), edge(:), join(:)
-        PetscInt, allocatable :: cell_vertices(:)
+        PetscInt, allocatable :: cell_vertices(:), corners(:), numbers(:)
         PetscReal, allocatable :: points(:)
         PetscInt :: dimension, coordinate_dimension, c_start, c_end, v_start, v_end, f_start, f_end
-        PetscInt :: new_v_start, new_v_end, point, offset, cone_size, join_size, value, corners, ends(2)
+        PetscInt :: new_v_start, new_v_end, point, offset, cone_size, join_size, value, ends(2)
         PetscBool :: has_label
         PetscErrorCode :: ierr
-        integer(int32) :: axes(2), dropped, k, found, listed(4), num_cells, num_vertices, l, labelled
+        integer(int32) :: axes(2), dropped, k, found, listed(4), num_cells, num_vertices, l, labelled, filled, placed, sides
         integer(int32) :: edge_vertices(2, 4)
         logical :: used(4)
         real(real64) :: area, reference, extent
+        type(c_ptr) :: plane_handle
+        integer(c_int) :: cerr
         type(type_communicator) :: world
 
         call DMGetDimension(self%dm, dimension, ierr)
@@ -231,69 +235,74 @@ contains
         end do
         call VecRestoreArrayRead(coordinates, xyz, ierr)
 
-        corners = 0
-        allocate (cell_vertices(max(1, 4*num_cells)))
-        do point = c_start, c_end - 1
-            ! Chain the cell's edges through their shared vertices, so the
-            ! vertices come out in cyclic order without relying on how the
-            ! closure or the edge orientations are ordered.
-            call DMPlexGetConeSize(self%dm, point, cone_size, ierr)
-            call DMPlexGetCone(self%dm, point, cone, ierr)
-            if (ierr /= 0) error stop "PETSc could not read a cell cone"
-            found = cone_size
-            if (found /= 3 .and. found /= 4) error stop "The mesh has cells of neither three nor four edges"
-            do k = 1, found
-                call DMPlexGetCone(self%dm, cone(k), edge, ierr)
-                edge_vertices(:, k) = edge(1:2) - v_start
-                call DMPlexRestoreCone(self%dm, cone(k), edge, ierr)
-            end do
-            call DMPlexRestoreCone(self%dm, point, cone, ierr)
-            used = .false.
-            used(1) = .true.
-            listed(1:2) = edge_vertices(:, 1)
-            do k = 3, found
-                do l = 2, found
-                    if (used(l)) cycle
-                    if (edge_vertices(1, l) == listed(k - 1)) then
-                        listed(k) = edge_vertices(2, l)
-                    else if (edge_vertices(2, l) == listed(k - 1)) then
-                        listed(k) = edge_vertices(1, l)
-                    else
-                        cycle
-                    end if
-                    used(l) = .true.
-                    exit
+        filled = 0
+        placed = 0
+        allocate (cell_vertices(max(1, 4*num_cells)), corners(num_cells), numbers(c_start:c_end - 1))
+        ! Cells of one shape follow each other, in the file's order.
+        do sides = 3, 4
+            do point = c_start, c_end - 1
+                ! Chain the cell's edges through their shared vertices, so the
+                ! vertices come out in cyclic order without relying on how the
+                ! closure or the edge orientations are ordered.
+                call DMPlexGetConeSize(self%dm, point, cone_size, ierr)
+                call DMPlexGetCone(self%dm, point, cone, ierr)
+                if (ierr /= 0) error stop "PETSc could not read a cell cone"
+                found = cone_size
+                if (found /= 3 .and. found /= 4) error stop "The mesh has cells of neither three nor four edges"
+                if (found /= sides) then
+                    call DMPlexRestoreCone(self%dm, point, cone, ierr)
+                    cycle
+                end if
+                do k = 1, found
+                    call DMPlexGetCone(self%dm, cone(k), edge, ierr)
+                    edge_vertices(:, k) = edge(1:2) - v_start
+                    call DMPlexRestoreCone(self%dm, cone(k), edge, ierr)
                 end do
+                call DMPlexRestoreCone(self%dm, point, cone, ierr)
+                used = .false.
+                used(1) = .true.
+                listed(1:2) = edge_vertices(:, 1)
+                do k = 3, found
+                    do l = 2, found
+                        if (used(l)) cycle
+                        if (edge_vertices(1, l) == listed(k - 1)) then
+                            listed(k) = edge_vertices(2, l)
+                        else if (edge_vertices(2, l) == listed(k - 1)) then
+                            listed(k) = edge_vertices(1, l)
+                        else
+                            cycle
+                        end if
+                        used(l) = .true.
+                        exit
+                    end do
+                end do
+                area = 0.0_real64
+                do k = 1, found
+                    l = mod(k, found) + 1
+                    area = area + points(2*listed(k) + 1)*points(2*listed(l) + 2) &
+                           - points(2*listed(l) + 1)*points(2*listed(k) + 2)
+                end do
+                if (area == 0.0_real64) error stop "The mesh has a cell of no area in its plane"
+                if (area < 0.0_real64) listed(2:found) = listed(found:2:-1)
+                numbers(point) = placed
+                placed = placed + 1
+                corners(placed) = found
+                cell_vertices(filled + 1:filled + found) = listed(1:found)
+                filled = filled + found
             end do
-            if (corners == 0) corners = found
-            if (found /= corners .or. (found /= 3 .and. found /= 4)) then
-                error stop "The mesh mixes cell shapes or has cells of neither three nor four vertices"
-            end if
-            area = 0.0_real64
-            do k = 1, found
-                l = mod(k, found) + 1
-                area = area + points(2*listed(k) + 1)*points(2*listed(l) + 2) &
-                       - points(2*listed(l) + 1)*points(2*listed(k) + 2)
-            end do
-            if (area == 0.0_real64) error stop "The mesh has a cell of no area in its plane"
-            if (area < 0.0_real64) listed(2:found) = listed(found:2:-1)
-            cell_vertices(corners*(point - c_start) + 1:corners*(point - c_start + 1)) = listed(1:found)
         end do
 
-        ! Only the rank that read the file has cells; the others must still
-        ! agree on the cell shape and on which labels exist.
-        call world%initialize(PETSC_COMM_WORLD)
-        call world%compute_global_max(corners, ierr)
-        if (ierr /= 0) error stop "MPI could not agree on the cell shape"
-        call DMPlexCreateFromCellListPetsc(PETSC_COMM_WORLD, 2, num_cells, &
-                                           num_vertices, corners, PETSC_TRUE, &
-                                           cell_vertices, 2, points, plane, ierr)
-        if (ierr /= 0) error stop "PETSc could not rebuild the mesh in its plane"
+        call create_plex_from_cells(2_c_int, corners, cell_vertices(:filled), 2_c_int, int(num_vertices, c_int), points, &
+                                    plane_handle, cerr)
+        if (cerr /= 0) error stop "PETSc could not rebuild the mesh in its plane"
+        plane%v = transfer(plane_handle, plane%v)
         call DMPlexGetDepthStratum(plane, 0, new_v_start, new_v_end, ierr)
         if (ierr /= 0 .or. new_v_end - new_v_start /= v_end - v_start) then
             error stop "The rebuilt mesh does not have the file's vertices"
         end if
 
+        ! Only the rank that read the file has labels; the others must still agree on which exist.
+        call world%initialize(PETSC_COMM_WORLD)
         do l = 1, size(LABELS)
             call DMHasLabel(self%dm, trim(LABELS(l)), has_label, ierr)
             if (ierr /= 0) error stop "PETSc could not query a mesh label"
@@ -307,7 +316,7 @@ contains
             case (1)
                 do point = c_start, c_end - 1
                     call DMGetLabelValue(self%dm, trim(LABELS(l)), point, value, ierr)
-                    if (value >= 0) call DMSetLabelValue(plane, trim(LABELS(l)), point - c_start, value, ierr)
+                    if (value >= 0) call DMSetLabelValue(plane, trim(LABELS(l)), numbers(point), value, ierr)
                 end do
             case (2)
                 do point = f_start, f_end - 1

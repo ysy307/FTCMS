@@ -173,7 +173,6 @@ module physics_governing_weak_form
         procedure, public, pass(self) :: set_step
         procedure, public, pass(self) :: set_time
         procedure, public, pass(self) :: add_boundary_slot
-        procedure, public, pass(self) :: set_facets
         procedure, public, pass(self) :: shift_storage_history
         procedure, public, pass(self) :: clear_fault
         ! ---- Algorithm / Operation ----
@@ -513,14 +512,6 @@ module physics_governing_weak_form
             integer(int32) :: slot
         end function add_boundary_slot
 
-        !> Keep the facets of one slot: their end points and outward unit normals.
-        module subroutine set_facets(self, slot, starts, ends, normals)
-            implicit none (type, external)
-            class(type_weak_form), intent(inout) :: self
-            integer(int32), intent(in) :: slot
-            real(real64), intent(in) :: starts(:, :), ends(:, :), normals(:, :)
-        end subroutine set_facets
-
         !> Set the time every condition is evaluated at, s.
         module subroutine set_time(self, time)
             implicit none (type, external)
@@ -553,14 +544,12 @@ module physics_governing_weak_form
             real(real64), intent(inout) :: value
         end subroutine compute_essential_potential
 
-        !> The prescribed normal flux of an essential slot at a point, in the unit of its unknown.
-        module subroutine compute_essential_flux(self, slot, x, flux)
+        !> The prescribed outward normal flux of an essential slot, in the unit of its unknown.
+        module subroutine compute_essential_flux(self, slot, flux)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             integer(int32), intent(in) :: slot
-            !> The point, m.
-            real(real64), intent(in) :: x(PLANE_DIMENSION)
-            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            real(real64), intent(inout) :: flux
         end subroutine compute_essential_flux
 
         !> The boundary residual integrand of slot `boundary` at one face point.
@@ -616,13 +605,11 @@ module physics_governing_weak_form
         ! ---- weak_form_nodal: the nodal Darcy term ----
 
         !> Size the nodal Darcy term to the mesh. \(O(N_K n_K^2)\) memory.
-        !>
-        !> Fails by `error stop` on a cell of more nodes than the term holds.
-        module subroutine install_nodal_flux(self, num_basis, num_cells, num_nodes)
+        module subroutine install_nodal_flux(self, num_cells, num_nodes)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
-            !> Nodes per cell, and local cells.
-            integer(int32), intent(in) :: num_basis, num_cells
+            !> Local cells.
+            integer(int32), intent(in) :: num_cells
             !> How many (material slot, vertex) pairs the local cells hold.
             integer(int32), intent(in) :: num_nodes
         end subroutine install_nodal_flux
@@ -664,7 +651,7 @@ module physics_governing_weak_form
         end subroutine add_cell_jacobian
 
         !> The cell-average liquid flux of the nodal form, m/s.
-        module subroutine compute_nodal_cell_flux(self, cell, coefficients, inverse_mobility, weights, gradients, flux, ok)
+        module subroutine compute_nodal_cell_flux(self, cell, coefficients, inverse_mobility, measures, gradients, flux, ok)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             !> Ordinal of the cell among the local ones, from 1.
@@ -673,8 +660,8 @@ module physics_governing_weak_form
             real(real64), intent(in) :: coefficients(:)
             !> Saturated inverse mobility, row major.
             real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-            !> Quadrature weights, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
-            real(real64), intent(in) :: weights(:)
+            !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
+            real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)
             real(real64), intent(inout) :: flux(PLANE_DIMENSION)
             logical, intent(inout) :: ok

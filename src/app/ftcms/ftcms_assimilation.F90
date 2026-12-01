@@ -92,8 +92,9 @@ contains
 
         call DMGlobalToLocalBegin(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
         call DMGlobalToLocalEnd(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
-        call DMPlexInsertBoundaryValues(self%dm, PETSC_TRUE, self%local_solution, self%time, &
-                                        PETSC_NULL_VEC, PETSC_NULL_VEC, PETSC_NULL_VEC, ierr)
+        call hold_essential_values(self)
+        if (ierr == 0) call insert_essential_values(self, self%local_solution, ierr)
+        if (ierr /= 0) error stop "PETSc could not read the accepted state"
         dm = transfer(self%dm%v, dm)
         call probe%initialize(dm)
         solution = transfer(self%local_solution%v, solution)

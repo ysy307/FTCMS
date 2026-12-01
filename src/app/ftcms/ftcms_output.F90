@@ -11,6 +11,8 @@ submodule(app_ftcms) ftcms_output
     use :: module_core, only: TIME_UNITS
     use :: core_constants_ids, only: COMP_TYPES_XZ_2D
     use :: core_interop_petscfe, only: type_petscfe_probe
+    use :: core_interop_petscfe_space, only: scalar_element
+    use :: petscdmplex, only: DMPlexGetConeSize
     use :: module_output, only: NUM_SAMPLES, SAMPLE_FLUX, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_ICE, &
             SAMPLE_PRESSURE, SAMPLE_TEMPERATURE, SAMPLE_THERMAL_CONDUCTIVITY, SAMPLE_VAPOR, SAMPLE_WATER, &
             type_output_directory, type_output_quantity
@@ -67,28 +69,26 @@ contains
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        PetscFE :: fe
-        PetscBool :: is_simplex
-        PetscErrorCode :: ierr
+        type(type_petscfe_space) :: space
         type(type_output_quantity), allocatable :: quantities(:)
-        integer(int32) :: v, order
+        PetscErrorCode :: ierr
+        integer(int32) :: v, degree
+        integer(c_int) :: cerr
 
         call DMClone(self%dm, self%output_dm, ierr)
-        if (ierr == 0) call DMPlexIsSimplex(self%dm, is_simplex, ierr)
         if (ierr /= 0) error stop "PETSc could not clone the mesh for output"
+        cerr = 0
+        call space%initialize(transfer(self%output_dm%v, c_null_ptr), cerr)
+        if (cerr /= 0) error stop "PETSc could not read the cell shapes of the output mesh"
         quantities = self%field_writer%get_quantities()
         do v = 1, size(quantities, kind=int32)
-            order = 0
-            if (is_point_field(self, quantities(v))) order = 1
-            call PetscFECreateLagrange(PETSC_COMM_WORLD, PLANE_DIMENSION, quantities(v)%get_width(), is_simplex, order, 1, fe, &
-                                       ierr)
-            if (ierr == 0) call PetscObjectSetName(PetscObjectCast(fe), quantities(v)%get_name(), ierr)
-            if (ierr == 0) call DMSetField(self%output_dm, v - 1, PETSC_NULL_DMLABEL, PetscObjectCast(fe), ierr)
-            if (ierr /= 0) error stop "PETSc could not build an output field"
-            call PetscFEDestroy(fe, ierr)
+            degree = 0
+            if (is_point_field(self, quantities(v))) degree = 1
+            call space%add_field(quantities(v)%get_name(), scalar_element(degree, components=quantities(v)%get_width()))
         end do
-        call DMCreateDS(self%output_dm, ierr)
-        if (ierr /= 0) error stop "PETSc could not build the output fields"
+        call space%attach(1_int32, cerr)
+        if (cerr == 0) call space%build_section(cerr)
+        if (cerr /= 0) error stop "PETSc could not build the output fields"
         self%has_output_dm = .true.
     end subroutine build_output_dm
 
@@ -176,8 +176,8 @@ contains
 
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         if (ierr /= 0) error stop "PETSc could not count the cells"
-        reference = reference_centroid(self)
         do cell = c_start, c_end - 1
+            reference = reference_centroid(self, cell)
             call sample_state(self, cell, reference, sample, ok)
             if (.not. ok) sample = ieee_nan()
             do v = 1, size(quantities, kind=int32)
@@ -229,19 +229,31 @@ contains
         value = ieee_value(1.0_real64, ieee_quiet_nan)
     end function ieee_nan
 
-    !> The centroid of the reference cell PETSc maps every cell from.
-    function reference_centroid(self) result(reference)
+    !> The centroid of the reference cell PETSc maps a cell from.
+    function reference_centroid(self, cell) result(reference)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
+        PetscInt, intent(in) :: cell
         real(real64) :: reference(PLANE_DIMENSION)
 
-        PetscBool :: is_simplex
+        reference = 0.0_real64
+        if (is_triangle(self, cell)) reference = -1.0_real64/3.0_real64
+    end function reference_centroid
+
+    !> Whether a cell has three sides; a plane cell has three or four.
+    function is_triangle(self, cell) result(triangle)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        PetscInt, intent(in) :: cell
+        logical :: triangle
+
+        PetscInt :: num_sides
         PetscErrorCode :: ierr
 
-        call DMPlexIsSimplex(self%dm, is_simplex, ierr)
-        reference = 0.0_real64
-        if (is_simplex .eqv. PETSC_TRUE) reference = -1.0_real64/3.0_real64
-    end function reference_centroid
+        call DMPlexGetConeSize(self%dm, cell, num_sides, ierr)
+        if (ierr /= 0) error stop "PETSc could not read a cell"
+        triangle = num_sides == 3
+    end function is_triangle
 
     !> The accepted state as a local vector with its boundary values.
     subroutine refresh_local_solution(self)
@@ -252,9 +264,8 @@ contains
 
         call DMGlobalToLocalBegin(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
         if (ierr == 0) call DMGlobalToLocalEnd(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
-        if (ierr == 0) call DMPlexInsertBoundaryValues(self%dm, PETSC_TRUE, self%local_solution, &
-                                                       self%time, PETSC_NULL_VEC, &
-                                                       PETSC_NULL_VEC, PETSC_NULL_VEC, ierr)
+        call hold_essential_values(self)
+        if (ierr == 0) call insert_essential_values(self, self%local_solution, ierr)
         if (ierr /= 0) error stop "PETSc could not read the accepted state"
     end subroutine refresh_local_solution
 
@@ -331,7 +342,7 @@ contains
 
     !> The local cell holding `plane`, or -1.
     !>
-    !> A brute-force test of every local cell against its affine map; the
+    !> A brute-force test of every local cell against its map; the
     !> observation points are few and located once.
     function locate_cell(self, plane) result(found)
         implicit none (type, external)
@@ -341,21 +352,19 @@ contains
 
         type(type_petscfe_probe) :: probe
         PetscInt :: cell, c_start, c_end
-        PetscBool :: is_simplex
         PetscErrorCode :: ierr
         real(c_double) :: points(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1)
         integer(c_int) :: cerr
         real(real64), parameter :: SLACK = 1.0e-10_real64
 
         found = -1
-        call DMPlexIsSimplex(self%dm, is_simplex, ierr)
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         points(:, 1) = plane
         call probe%initialize(transfer(self%dm%v, c_null_ptr))
         do cell = c_start, c_end - 1
             call probe%compute_reference_coordinates(int(cell, c_int), points, reference, cerr)
             if (cerr /= 0) cycle
-            if (is_simplex .eqv. PETSC_TRUE) then
+            if (is_triangle(self, cell)) then
                 if (all(reference(:, 1) >= -1.0_real64 - SLACK) .and. &
                     sum(reference(:, 1)) <= SLACK) found = cell
             else

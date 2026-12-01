@@ -8,14 +8,16 @@ submodule(io_input) input_basic_discretization_settings
     character(*), parameter :: space = "space"
     character(*), parameter :: degree = "degree"
     character(*), parameter :: coefficient_evaluation = "coefficient_evaluation"
+    character(*), parameter :: flux_space = "flux_space"
     character(*), parameter :: space_strings(2) = [character(len=16) :: "lagrange", "mixed"]
     character(*), parameter :: evaluation_strings(2) = [character(len=16) :: "quadrature", "nodal"]
+    character(*), parameter :: flux_space_strings(2) = [character(len=24) :: "raviart_thomas", "brezzi_douglas_marini"]
     !!------------------------------------------------------------------------------------------------------------------------------
 contains
-    !> Read `discretization_settings.<physics>.{space, degree, coefficient_evaluation}`.
+    !> Read `discretization_settings.<physics>.{space, degree, coefficient_evaluation, flux_space}`.
     !>
     !> One block per active governing equation, keyed by its `PHYSICS_TYPES`
-    !> name, with the same three keys for every equation. A missing block or key
+    !> name, with the same keys for every equation. A missing block or key
     !> keeps the default of `type_discretization_settings`: a degree-one
     !> Lagrange space with the laws evaluated at the quadrature points. Only the
     !> names and the range are checked here; whether the engine implements a
@@ -54,6 +56,14 @@ contains
                                     default_value="quadrature", valid_list=evaluation_strings)
                 settings%is_given = settings%is_given .or. found
                 settings%coefficient_evaluation(id) = COEFFICIENT_EVALUATIONS%to_id(name)
+
+                ! The key has no default: it belongs to a mixed equation only.
+                settings%flux_space(id) = 0
+                buffer(3) = flux_space
+                call json%get_value(json%join(buffer), name, found=found, is_required=.false., &
+                                    default_value="raviart_thomas", valid_list=flux_space_strings)
+                if (found) settings%flux_space(id) = FLUX_SPACES%to_id(name)
+                settings%is_given = settings%is_given .or. found
             end do
         end associate
     end subroutine read_discretization_settings

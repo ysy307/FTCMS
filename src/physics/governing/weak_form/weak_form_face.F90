@@ -25,10 +25,6 @@ contains
         slot = self%boundary%add_slot(kind, physics_id, condition, component, unknown_scale, row_scale, label, label_value)
     end procedure add_boundary_slot
 
-    module procedure set_facets
-        call self%boundary%set_facets(slot, starts, ends, normals)
-    end procedure set_facets
-
     module procedure set_time
         call self%boundary%set_time(time)
     end procedure set_time
@@ -46,7 +42,7 @@ contains
     end procedure compute_essential_potential
 
     module procedure compute_essential_flux
-        call self%boundary%compute_essential_flux(slot, x, flux)
+        call self%boundary%compute_essential_flux(slot, flux)
     end procedure compute_essential_flux
 
     ! ---- Boundary integrands ----

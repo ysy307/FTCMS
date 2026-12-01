@@ -92,11 +92,15 @@ target_sources(SOLVER_CORE PRIVATE
     # --- PETSc ---
     interop/petscfe/petscfe_shim.c
     interop/petscfe/petscfe_wrapper.F90
+    interop/petscfe/petscfe_space.c
+    interop/petscfe/petscfe_space.F90
     interop/petscfe/petscfe_assembly.c
     interop/petscfe/petscfe_assembly.F90
     interop/petscfe/petscfe_volume.F90
     interop/petscds/petscds_shim.c
     interop/petscds/petscds_wrapper.F90
+    interop/petscplex/petscplex_shim.c
+    interop/petscplex/petscplex_wrapper.F90
     interop/petscviewer/petscviewer_shim.c
     interop/petscviewer/petscviewer_wrapper.F90
 

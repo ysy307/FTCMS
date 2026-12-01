@@ -51,8 +51,8 @@ module physics_governing_weak_form_nodal
     !> The Darcy term of a nodal Lagrange pressure, as the mesh and the materials decide it.
     type :: type_nodal_flux
         private
-        !> Nodes per cell.
-        integer(int32) :: num_basis = 0
+        !> Nodes of each cell: as many as it has vertices.
+        integer(int32), allocatable :: num_basis(:)
         !> Material slot of each cell, and the closure point of each of its nodes at (i, cell).
         integer(int32), allocatable :: slot(:)
         integer(int32), allocatable :: node(:, :)
@@ -76,26 +76,25 @@ module physics_governing_weak_form_nodal
 contains
 
     !> Size the term to the mesh, with nothing integrated. \(O(N_K n_K^2)\) memory.
-    !>
-    !> Fails by `error stop` on a cell of more nodes than the term holds.
-    subroutine initialize_nodal_flux(self, num_basis, num_cells, num_nodes)
+    subroutine initialize_nodal_flux(self, num_cells, num_nodes)
         implicit none (type, external)
         class(type_nodal_flux), intent(inout) :: self
-        !> Nodes per cell, and local cells.
-        integer(int32), intent(in) :: num_basis, num_cells
+        !> Local cells.
+        integer(int32), intent(in) :: num_cells
         !> How many (material slot, vertex) pairs the local cells hold.
         integer(int32), intent(in) :: num_nodes
 
-        if (num_basis > MAX_NODES) error stop "The nodal flux holds cells of at most four nodes"
-        self%num_basis = num_basis
+        allocate (self%num_basis(num_cells), source=0_int32)
         allocate (self%slot(num_cells), source=0_int32)
-        allocate (self%node(num_basis, num_cells), source=0_int32)
-        allocate (self%matrix(num_basis, num_basis, num_cells), source=0.0_real64)
-        allocate (self%load(num_basis, num_cells), source=0.0_real64)
+        allocate (self%node(MAX_NODES, num_cells), source=0_int32)
+        allocate (self%matrix(MAX_NODES, MAX_NODES, num_cells), source=0.0_real64)
+        allocate (self%load(MAX_NODES, num_cells), source=0.0_real64)
         allocate (self%nodes(num_nodes))
     end subroutine initialize_nodal_flux
 
     !> Integrate \(K_{ji}\) and \(b_j\) of one cell from its geometry. Costs \(O(N_q n_K^2)\).
+    !>
+    !> Fails by `error stop` on a cell of more nodes than the term holds.
     subroutine integrate_cell(self, cell, slot, nodes, mobility, body_force, measures, gradients)
         implicit none (type, external)
         class(type_nodal_flux), intent(inout) :: self
@@ -112,14 +111,17 @@ contains
         real(real64), intent(in) :: gradients(:, :, :)
 
         real(real64) :: driven(PLANE_DIMENSION)
-        integer(int32) :: i, j, q
+        integer(int32) :: i, j, n, q
 
+        n = size(nodes, kind=int32)
+        if (n > MAX_NODES) error stop "The nodal flux holds cells of at most four nodes"
+        self%num_basis(cell) = n
         self%slot(cell) = slot
-        self%node(:, cell) = nodes
+        self%node(:n, cell) = nodes
         do q = 1, size(measures, kind=int32)
-            do i = 1, self%num_basis
+            do i = 1, n
                 driven = measures(q)*matmul(mobility, gradients(:, i, q))
-                do j = 1, self%num_basis
+                do j = 1, n
                     self%matrix(j, i, cell) = self%matrix(j, i, cell) + dot_product(gradients(:, j, q), driven)
                 end do
                 self%load(i, cell) = self%load(i, cell) + dot_product(driven, body_force)
@@ -156,7 +158,7 @@ contains
         flow = .false.
         flow(CLOSURE_CONDUCTIVITY) = .true.
         log_mean = 0.0_real64
-        do i = 1, self%num_basis
+        do i = 1, self%num_basis(cell)
             call closure%evaluate(self%nodes(self%node(i, cell)), self%slot(cell), temperature(i), pressure(i), flow, &
                                   with_tangents, values, slopes(:, :, i), ok)
             if (.not. ok) then
@@ -166,7 +168,7 @@ contains
             liquid(i) = values(CLOSURE_LIQUID_PRESSURE)
             log_mean = log_mean + log(values(CLOSURE_CONDUCTIVITY))
         end do
-        conductivity = exp(log_mean/real(self%num_basis, real64))
+        conductivity = exp(log_mean/real(self%num_basis(cell), real64))
     end subroutine evaluate_nodes
 
     !> \(\sum_iK_{ji}p_{l,i}-b_j\) of every node \(j\) of one cell. Costs \(O(n_K^2)\).
@@ -179,12 +181,12 @@ contains
 
         integer(int32) :: i, n
 
-        n = self%num_basis
+        n = self%num_basis(cell)
         rows = 0.0_real64
         do i = 1, n
-            rows(:n) = rows(:n) + self%matrix(:, i, cell)*liquid(i)
+            rows(:n) = rows(:n) + self%matrix(:n, i, cell)*liquid(i)
         end do
-        rows(:n) = rows(:n) - self%load(:, cell)
+        rows(:n) = rows(:n) - self%load(:n, cell)
     end function compute_rows
 
     !> The exact derivative of \(s\,(\sum_iK_{ji}p_{l,i}-b_j)\), \(s\propto\bar k_r^K\), in the nodal unknowns,
@@ -211,7 +213,7 @@ contains
         real(real64) :: share
         integer(int32) :: i, j, n, row
 
-        n = self%num_basis
+        n = self%num_basis(cell)
         share = scale/real(n, real64)
         do j = 1, n
             row = (n + j - 1)*2*n
@@ -226,13 +228,14 @@ contains
         end do
     end subroutine add_row_slopes
 
-    !> Nodes per cell.
-    pure function get_num_basis(self) result(count)
+    !> Nodes of one cell.
+    pure function get_num_basis(self, cell) result(count)
         implicit none (type, external)
         class(type_nodal_flux), intent(in) :: self
+        integer(int32), intent(in) :: cell
         integer(int32) :: count
 
-        count = self%num_basis
+        count = self%num_basis(cell)
     end function get_num_basis
 
 end module physics_governing_weak_form_nodal

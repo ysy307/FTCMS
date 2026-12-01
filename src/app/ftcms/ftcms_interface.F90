@@ -33,32 +33,27 @@
 !> `initialize` and `destroy`.
 module app_ftcms
     use, intrinsic :: iso_c_binding, only: c_double, c_int, c_int32_t, c_null_ptr, c_ptr
-    use :: petscsnes, only: dmclone, dmcreateds, dmcreateglobalvector, dmcreatelabel, dmcreatelocalvector, dmdestroy, &
-            dmgetboundingbox, dmgetcoordinatedim, dmgetcoordinatedm, dmgetcoordinatesection, dmgetcoordinateslocal, &
-            dmgetdimension, dmgetfield, dmgetglobalvector, dmgetlabel, dmgetlabelvalue, dmgetlocalsection, &
+    use :: petscsnes, only: dmclone, dmcreateglobalvector, dmcreatelabel, dmcreatelocalvector, dmdestroy, dmgetboundingbox, &
+            dmgetcoordinatedim, dmgetdimension, dmgetglobalvector, dmgetlabel, dmgetlabelvalue, dmgetlocalsection, &
             dmgetlocalvector, DMGetStratumIS, DMGetStratumSize, dmglobaltolocalbegin, dmglobaltolocalend, dmlabelclearvalue, &
             dmlocaltoglobalbegin, dmlocaltoglobalend, dmrestoreglobalvector, dmrestorelocalvector, dmsetauxiliaryvec, &
-            dmsetfield, dmsetlabelvalue, eSNESConvergedReason, insert_values, &
-            isdestroy, isgetindices, isrestoreindices, kspreset, matzeroentries, norm_2, &
-            norm_infinity, petsc_comm_world, petsc_false, petsc_infinity, petsc_ninfinity, petsc_null_character, &
-            petsc_null_dmlabel, petsc_null_integer, petsc_null_options, petsc_null_vec, petsc_true, &
-            petscfecopyquadrature, petscfecreatedefault, petscfecreatelagrange, petscfedestroy, &
+            dmsetlabelvalue, eSNESConvergedReason, insert_values, isdestroy, isgetindices, isrestoreindices, kspreset, &
+            matzeroentries, norm_2, norm_infinity, petsc_comm_world, petsc_false, petsc_infinity, petsc_ninfinity, &
+            petsc_null_character, petsc_null_dmlabel, petsc_null_integer, petsc_null_options, petsc_null_vec, petsc_true, &
             petscobjectcast, petscobjectsetname, petscoptionshasname, petscoptionssetvalue, petscsectiongetchart, &
-            petscsectiongetfielddof, petscsectiongetfieldoffset, petscsectiongetoffset, &
-            snes_diverged_linear_solve, snescreate, &
-            snesdestroy, snesgetconvergedreason, snesgetiterationnumber, snesgetksp, snessetdm, snessetfromoptions, &
-            snessetoptionsprefix, snessolve, snesvisetvariablebounds, tDM, tDMLabel, tIS, tKSP, tMat, tPetscFE, &
-            tPetscObject, tPetscSection, tSNES, tVec, vecabs, vecaypx, veccopy, vecdestroy, vecduplicate, &
-            vecgetarray, vecgetarrayread, vecnorm, vecpointwisedivide, vecpointwisemax, vecpointwisemult, vecrestorearray, &
-            vecrestorearrayread, vecscale, vecset, vecsum, vecwaxpy, veczeroentries
-    use :: petscdmplex, only: dmplexcomputecellgeometryfvm, dmplexgetcone, dmplexgetheightstratum, dmplexgetpointglobal, &
-            dmplexgetsupport, dmplexgettransitiveclosure, dmplexinsertboundaryvalues, dmplexissimplex, dmplexmarkboundaryfaces, &
-            dmplexrestorecone, dmplexrestoresupport, dmplexrestoretransitiveclosure, dmplexvecgetclosure, &
-            dmplexvecrestoreclosure
+            petscsectiongetfielddof, petscsectiongetfieldoffset, snes_diverged_linear_solve, snescreate, snesdestroy, &
+            snesgetconvergedreason, snesgetiterationnumber, snesgetksp, snessetdm, snessetfromoptions, snessetoptionsprefix, &
+            snessolve, snesvisetvariablebounds, tDM, tDMLabel, tIS, tKSP, tMat, tPetscSection, tSNES, tVec, vecabs, vecaypx, &
+            veccopy, vecdestroy, vecduplicate, vecgetarray, vecgetarrayread, vecnorm, vecpointwisedivide, vecpointwisemax, &
+            vecpointwisemult, vecrestorearray, vecrestorearrayread, vecscale, vecset, vecsum, vecwaxpy, veczeroentries
+    use :: petscdmplex, only: dmplexcomputecellgeometryfvm, dmplexgetheightstratum, dmplexgetpointglobal, dmplexgetsupport, &
+            dmplexgettransitiveclosure, dmplexmarkboundaryfaces, dmplexrestoresupport, dmplexrestoretransitiveclosure, &
+            dmplexvecgetclosure, dmplexvecrestoreclosure
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only:PHYSICS_TYPES
     use :: core_parallel_mpi, only: type_communicator
     use :: module_input, only:type_input
+    use :: core_interop_petscfe_space, only: type_element_description, type_petscfe_space
     use :: core_interop_petscfe_volume, only:type_face_assembler, type_volume_assembler
     use :: module_output, only: type_field_writer, type_history_writer
     use :: module_weak_form, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION, type_weak_form
@@ -76,6 +71,9 @@ module app_ftcms
     !> How many fields one table may hold: a flux and a potential per equation.
     integer(int32), parameter :: MAX_FIELDS = 2*4
 
+    !> How many conditions may hold one run's unknowns: the slots and the closed default.
+    integer(int32), parameter :: MAX_ESSENTIAL = MAX_BOUNDARY_SLOTS + 1
+
     !> One field of the system.
     type :: type_field_entry
         private
@@ -87,6 +85,8 @@ module app_ftcms
         character(len=32) :: name = ""
         !> Zero-based field number in the DM.
         PetscInt :: number = -1
+        !> Its element, on whatever shape of cell.
+        type(type_element_description) :: element
     end type type_field_entry
 
     !> How the length of the next step is chosen.
@@ -129,23 +129,28 @@ module app_ftcms
         type(c_ptr) :: auxiliary = c_null_ptr
     end type type_assembly_handles
 
-    !> What an essential callback of PETSc is called with.
-    type :: type_essential_context
+    !> One essential condition: the slot that holds its value and what it does, a slot of 0 being zero.
+    type :: type_essential_condition
         private
-        !> The engine that registered the condition, and the condition's slot.
-        type(c_ptr) :: engine = c_null_ptr
         integer(int32) :: slot = 0
-    end type type_essential_context
+        !> `SLOT_ESSENTIAL_POTENTIAL` or `SLOT_ESSENTIAL_FLUX`.
+        integer(int32) :: kind = 0
+    end type type_essential_condition
 
-    !> The reference quadrature the nodal Darcy term is integrated with.
-    type :: type_nodal_quadrature
+    !> The constrained unknowns of a local state and what decides them.
+    type :: type_essential_unknowns
         private
-        !> PETSc's number of the first local cell.
-        integer(int32) :: first_cell = 0
-        !> Weights, and reference basis gradients at (e, i, q).
+        !> The conditions, in the order they were registered.
+        type(type_essential_condition) :: conditions(MAX_ESSENTIAL)
+        integer(int32) :: num_conditions = 0
+        !> Position in a local vector, condition and weight of each unknown: what it
+        !> is for a unit value of its condition.
+        integer(int32), allocatable :: dofs(:)
+        integer(int32), allocatable :: numbers(:)
         real(real64), allocatable :: weights(:)
-        real(real64), allocatable :: gradients(:, :, :)
-    end type type_nodal_quadrature
+        !> The values the step being solved holds the unknowns at.
+        real(real64), allocatable :: values(:)
+    end type type_essential_unknowns
 
     type :: type_ftcms
         private
@@ -159,11 +164,16 @@ module app_ftcms
         integer(int32) :: space(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: evaluation(PHYSICS_TYPES_COUNT) = 0
+        !> The flux space of a mixed equation, 0 where the input states none.
+        integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
         !> `COMP_TYPES` id of the analysis.
         integer(int32) :: computation_type = 0
         !> The field table.
         type(type_field_entry) :: fields(MAX_FIELDS)
         integer(int32) :: num_fields = 0
+        !> The elements of the fields on every cell shape of the mesh, and their quadrature's order.
+        type(type_petscfe_space) :: elements
+        integer(int32) :: quadrature_order = 0
         !> Zero-based field numbers the kernels read, -1 for an absent field.
         PetscInt :: temperature_field = -1
         PetscInt :: flux_field = -1
@@ -200,10 +210,7 @@ module app_ftcms
         Vec :: local_solution
         Vec :: auxiliary
         Vec :: accepted_auxiliary
-        !> The constrained entries of a local state and the essential values the
-        !> step being solved holds them at.
-        integer(int32), allocatable :: essential_dofs(:)
-        real(real64), allocatable :: essential_values(:)
+        type(type_essential_unknowns) :: essential
         SNES :: snes
         !> Seepage faces: their slots and "Face Sets" values, and the variable
         !> bounds the solve holds their pressure between.
@@ -213,9 +220,6 @@ module app_ftcms
         Vec :: lower_bound
         Vec :: upper_bound
         logical :: nodal_flux = .false.
-        type(type_nodal_quadrature) :: nodal
-        !> The contexts of the essential conditions, by slot.
-        type(type_essential_context) :: essential(MAX_BOUNDARY_SLOTS)
 
         ! ---- Time ----
         !> Time of the accepted state, s.
@@ -333,10 +337,11 @@ module app_ftcms
 
         ! ---- ftcms_boundary_registry ----
 
-        !> Register an essential slot of the weak form with PETSc.
-        module subroutine register_essential(self, slot, kind, field, label, label_value)
+        !> Hold a field's unknowns on the faces of one label value by an essential condition.
+        module subroutine add_essential(self, slot, kind, field, label, label_value)
             implicit none (type, external)
-            class(type_ftcms), intent(inout), target :: self
+            class(type_ftcms), intent(inout) :: self
+            !> The slot that holds the condition's value, 0 for a zero.
             integer(int32), intent(in) :: slot
             !> `SLOT_ESSENTIAL_POTENTIAL` or `SLOT_ESSENTIAL_FLUX`.
             integer(int32), intent(in) :: kind
@@ -345,57 +350,27 @@ module app_ftcms
             !> The label and value of the condition's faces.
             character(len=*), intent(in) :: label
             integer(int32), intent(in) :: label_value
-        end subroutine register_essential
+        end subroutine add_essential
 
-        !> Hold every component of the flux field at zero on the faces of one label value.
-        module subroutine register_closed_boundary(self, label, label_value)
+        !> Build the section of the fields and list the unknowns the conditions hold.
+        module subroutine build_section(self)
             implicit none (type, external)
             class(type_ftcms), intent(inout) :: self
-            character(len=*), intent(in) :: label
-            integer(int32), intent(in) :: label_value
-        end subroutine register_closed_boundary
+        end subroutine build_section
 
-        !> Essential value of a potential: the prescribed value in units of the unknown.
-        module function essential_potential(dim, time, x, num_components, u, ctx) &
-            bind(C, name="ftcms_bc_essential_potential") result(ierr)
+        !> Evaluate the essential values at the time the physics stands at.
+        module subroutine hold_essential_values(self)
             implicit none (type, external)
-            PetscInt, value :: dim
-            PetscReal, value :: time
-            PetscReal, intent(in) :: x(*)
-            PetscInt, value :: num_components
-            PetscScalar, intent(inout) :: u(*)
-            type(c_ptr), value :: ctx
-            PetscErrorCode :: ierr
-        end function essential_potential
+            class(type_ftcms), intent(inout) :: self
+        end subroutine hold_essential_values
 
-        !> Essential normal flux of an H(div) field, \(\mathbf q=-q_\mathrm{in}\,\mathbf n\).
-        !>
-        !> Only the normal component reaches the facet degrees of freedom, so the
-        !> tangential part of the value is irrelevant.
-        module function essential_normal_flux(dim, time, x, num_components, u, ctx) &
-            bind(C, name="ftcms_bc_essential_normal_flux") result(ierr)
+        !> Write the held essential values into a local state.
+        module subroutine insert_essential_values(self, local, ierr)
             implicit none (type, external)
-            PetscInt, value :: dim
-            PetscReal, value :: time
-            PetscReal, intent(in) :: x(*)
-            PetscInt, value :: num_components
-            PetscScalar, intent(inout) :: u(*)
-            type(c_ptr), value :: ctx
-            PetscErrorCode :: ierr
-        end function essential_normal_flux
-
-        !> Essential zero of every component: the closed default of a mixed field.
-        module function essential_zero(dim, time, x, num_components, u, ctx) &
-            bind(C, name="ftcms_bc_essential_zero") result(ierr)
-            implicit none (type, external)
-            PetscInt, value :: dim
-            PetscReal, value :: time
-            PetscReal, intent(in) :: x(*)
-            PetscInt, value :: num_components
-            PetscScalar, intent(inout) :: u(*)
-            type(c_ptr), value :: ctx
-            PetscErrorCode :: ierr
-        end function essential_zero
+            class(type_ftcms), intent(in) :: self
+            Vec, intent(inout) :: local
+            PetscErrorCode, intent(inout) :: ierr
+        end subroutine insert_essential_values
 
         ! ---- ftcms_nodal_flux ----
 

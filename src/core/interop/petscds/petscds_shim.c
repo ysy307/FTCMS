@@ -36,21 +36,6 @@ PetscErrorCode ftcms_ds_set_jacobian(PetscDS ds, PetscInt f, PetscInt g, PetscPo
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Essential (Dirichlet) condition on the points of `label_name` carrying
- * `value`. The label is looked up here so Fortran never has to hold a DMLabel;
- * "Face Sets" is the name PETSc gives a Gmsh physical group of codimension 1.
- * `comps` may be NULL, which constrains every component. */
-PetscErrorCode ftcms_dm_add_boundary_essential(DM dm, const char name[], const char label_name[], PetscInt value, PetscInt field, PetscInt Nc, const PetscInt comps[], void (*func)(void), void *ctx, PetscInt *bd)
-{
-  DMLabel label;
-
-  PetscFunctionBegin;
-  PetscCall(DMGetLabel(dm, label_name, &label));
-  PetscCheck(label, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG, "The mesh carries no label \"%s\"", label_name);
-  PetscCall(DMAddBoundary(dm, DM_BC_ESSENTIAL, name, label, 1, &value, field, Nc, comps, func, NULL, ctx, bd));
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
 /* Natural (flux, Robin) condition on the points of `label_name` carrying
  * `value`, together with the kernels that evaluate it there.
  *

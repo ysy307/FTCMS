@@ -45,7 +45,6 @@ module core_interop_petscds
         ! ---- Lifecycle ----
         procedure, public, pass(self) :: initialize => initialize_type_petscdm_hooks
         ! ---- Mutator ----
-        procedure, public, pass(self) :: add_boundary_essential => add_boundary_essential_petscdm_hooks
         procedure, public, pass(self) :: add_boundary_natural => add_boundary_natural_petscdm_hooks
         procedure, public, pass(self) :: set_snes_local_boundary => set_snes_local_boundary_petscdm_hooks
         procedure, public, pass(self) :: set_snes_local_residual => set_snes_local_residual_petscdm_hooks
@@ -80,24 +79,6 @@ module core_interop_petscds
             type(c_funptr), value :: g3
             integer(c_int) :: ierr
         end function ftcms_ds_set_jacobian
-
-        function ftcms_dm_add_boundary_essential(dm, name, label_name, value, field, &
-                                                 num_components, components, func, ctx, bd) &
-            bind(c, name="ftcms_dm_add_boundary_essential") result(ierr)
-            import :: c_int, c_ptr, c_funptr, c_char
-            implicit none (type, external)
-            type(c_ptr), value :: dm
-            character(kind=c_char), intent(in) :: name(*)
-            character(kind=c_char), intent(in) :: label_name(*)
-            integer(c_int), value :: value
-            integer(c_int), value :: field
-            integer(c_int), value :: num_components
-            type(c_ptr), value :: components
-            type(c_funptr), value :: func
-            type(c_ptr), value :: ctx
-            integer(c_int), intent(inout) :: bd
-            integer(c_int) :: ierr
-        end function ftcms_dm_add_boundary_essential
 
         function ftcms_dm_add_boundary_natural(dm, name, label_name, value, field, f0, g0, bd) &
             bind(c, name="ftcms_dm_add_boundary_natural") result(ierr)
@@ -232,28 +213,6 @@ contains
 
         ierr = ftcms_ds_set_jacobian(self%ds, field, field_col, g0, g1, g2, g3)
     end subroutine set_jacobian_petscds_weak_form
-
-    !> Constrain `field` on the points of `label_name` that carry `value`.
-    !> `func` evaluates the prescribed value at a point; every component is
-    !> constrained. `ctx` is handed back to `func` unchanged, which is how one
-    !> callback can serve several boundaries.
-    subroutine add_boundary_essential_petscdm_hooks(self, name, label_name, value, field, func, ctx, bd, ierr)
-        implicit none (type, external)
-        class(type_petscdm_hooks), intent(in) :: self
-        character(len=*), intent(in) :: name
-        character(len=*), intent(in) :: label_name
-        integer(c_int), intent(in) :: value
-        integer(c_int), intent(in) :: field
-        type(c_funptr), intent(in) :: func
-        type(c_ptr), intent(in) :: ctx
-        integer(c_int), intent(inout) :: bd
-        integer(c_int), intent(inout) :: ierr
-
-        ierr = ftcms_dm_add_boundary_essential(self%dm, trim(name)//c_null_char, &
-                                               trim(label_name)//c_null_char, &
-                                               value, field, 0_c_int, c_null_ptr, &
-                                               func, ctx, bd)
-    end subroutine add_boundary_essential_petscdm_hooks
 
     !> Mark the points of `label_name` carrying `value` as a natural boundary
     !> for `field`, and give PETSc the kernels that evaluate it there.

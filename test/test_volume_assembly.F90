@@ -17,6 +17,12 @@
 !> The boundary terms are checked the same way, against a natural boundary of
 !> PETSc on one side of the mesh whose integrand depends on the state, on the
 !> normal and on the point.
+!>
+!> The elements themselves are checked on meshes of triangles, of quadrilaterals
+!> and of both: whatever the unknowns, the trace an element shares between cells is
+!> the same from either side of every face, unknowns held by a condition give the
+!> trace of that condition, and the L2 projection onto an element of degree k is
+!> exact for the polynomials of degree k and not for those of degree k + 1.
 module test_volume_assembly_suite
     use, intrinsic :: iso_fortran_env, only: int32, real64, output_unit
     use, intrinsic :: iso_c_binding, only: c_bool, c_int, c_int32_t, c_double, c_ptr, c_funloc, c_null_funptr, &
@@ -25,15 +31,20 @@ module test_volume_assembly_suite
     use :: petscdmplex, only: DM_BOUNDARY_NONE, NORM_FROBENIUS, NORM_INFINITY, PETSC_COMM_WORLD, PETSC_FALSE, &
                               PETSC_NULL_DMLABEL, PETSC_NULL_OPTIONS, PETSC_TRUE, SAME_NONZERO_PATTERN, DMCreateDS, &
                               DMCreateLocalVector, DMCreateMatrix, DMDestroy, DMGetCoordinatesLocal, DMGetDS, &
-                              DMPLEXREFINETOSIMPLEX, DMPlexCreateBoxMesh, DMPlexGetHeightStratum, &
+                              DMPLEXREFINETOSIMPLEX, DMCreateLabel, DMGetLabel, DMPlexCreateBoxMesh, DMPlexGetHeightStratum, &
+                              DMPlexGetSupport, DMPlexMarkBoundaryFaces, DMPlexOrientPoint, DMPlexRestoreSupport, &
                               DMPlexTransformApply, DMPlexTransformCreate, DMPlexTransformDestroy, &
                               DMPlexTransformSetDM, DMPlexTransformSetType, DMPlexTransformSetUp, &
                               DMSetCoordinatesLocal, DMSetField, MatAXPY, &
                               MatDestroy, MatNorm, PetscFECopyQuadrature, PetscFECreateDefault, PetscFECreateLagrange, &
                               PetscFEDestroy, PetscObjectCast, PetscOptionsSetValue, VecAXPY, VecDestroy, VecDuplicate, &
-                              VecGetArray, VecNorm, VecRestoreArray, VecZeroEntries, tDM, tDMPlexTransform, tMat, &
+                              VecGetArray, VecNorm, VecRestoreArray, VecZeroEntries, tDM, tDMLabel, tDMPlexTransform, tMat, &
                               tPetscDS, tPetscFE, tVec
     use :: core_interop_petscds, only: type_petscdm_hooks, type_petscds_weak_form
+    use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
+    use :: core_interop_petscfe_space, only: ELEMENT_CIRCULATION, ELEMENT_FLUX, facet_element, scalar_element, &
+                                             type_element_description, type_petscfe_space, vector_element
+    use :: core_interop_petscplex, only: create_plex_from_cells
     use :: core_interop_petscfe_volume, only: abst_point_physics, type_face_assembler, type_volume_assembler
     implicit none (type, external)
     private
@@ -87,6 +98,21 @@ module test_volume_assembly_suite
     character(*), parameter :: BOUNDARY_LABEL = "Face Sets"
     integer(int32), parameter :: BOUNDARY_VALUE = 1, BOUNDARY_KEY = 7
 
+    !> The cells of the element meshes: triangles, quadrilaterals, and both.
+    integer(int32), parameter :: TRIANGLES = 1, QUADRILATERALS = 2, BOTH_SHAPES = 3
+    character(*), parameter :: SHAPE_NAMES(3) = [character(24) :: "triangles", "quadrilaterals", "triangles and quads"]
+    !> What cells share of an element's trace, beside `ELEMENT_FLUX` and `ELEMENT_CIRCULATION`.
+    integer(int32), parameter :: TRACE_NONE = 0, TRACE_VALUE = -1, TRACE_MEAN = -2
+    !> Squares along each side of the meshes traces are compared on, and of those that are projected on.
+    integer(int32), parameter :: TRACE_SQUARES = 4, PROJECTION_SQUARES = 2
+    !> Relative error an exact projection may have, and the least an inexact one must have.
+    real(real64), parameter :: EXACT_PROJECTION = 1.0e-9_real64, INEXACT_PROJECTION = 1.0e-5_real64
+    !> The label and value the boundary of the element meshes is held on.
+    character(*), parameter :: HELD_LABEL = "held"
+    integer(int32), parameter :: HELD_VALUE = 1
+    !> What a trace may differ by across a face, for unknowns of order one and the normals of small cells.
+    real(real64), parameter :: TRACE_TOLERANCE = 1.0e-10_real64
+
     !> Every integrand of the test form at one point.
     type :: type_test_point
         private
@@ -137,6 +163,9 @@ module test_volume_assembly_suite
         procedure, private, pass(self) :: check_jacobian
         procedure, private, pass(self) :: check_refusal
         procedure, private, pass(self) :: check_boundary
+        procedure, private, pass(self) :: check_elements
+        procedure, private, pass(self) :: check_element
+        procedure, private, pass(self) :: check_projection
         procedure, private, pass(self) :: check_true
     end type type_volume_assembly_test_suite
 
@@ -157,6 +186,7 @@ contains
             call self%check_mesh(.true., form, .true.)
             call self%check_mesh(.false., form, .true.)
         end do
+        call self%check_elements()
         if (self%failures > 0) then
             write (output_unit, '(a, i0, a)') "volume assembly: ", self%failures, " check(s) failed"
             error stop 1
@@ -428,6 +458,403 @@ contains
         call VecDestroy(assembled, ierr)
         call require(ierr, "destroy the assembled residual")
     end subroutine check_boundary
+
+    !> Every family of elements on every mesh of cell shapes.
+    subroutine check_elements(self)
+        implicit none (type, external)
+        class(type_volume_assembly_test_suite), intent(inout) :: self
+
+        integer(int32) :: shape, degree
+
+        do shape = TRIANGLES, BOTH_SHAPES
+            do degree = 0, 3
+                call self%check_element(shape, scalar_element(degree, continuous=.false.), degree, TRACE_NONE, "discontinuous")
+                call self%check_element(shape, scalar_element(degree, continuous=.false., tensor=.false.), degree, TRACE_NONE, &
+                                        "discontinuous P_k")
+                call self%check_element(shape, vector_element(ELEMENT_FLUX, degree, NDIM, trimmed=.true.), degree, &
+                                        ELEMENT_FLUX, "Raviart-Thomas")
+                call self%check_element(shape, vector_element(ELEMENT_FLUX, degree, NDIM, trimmed=.true., continuous=.false.), &
+                                        degree, TRACE_NONE, "discontinuous Raviart-Thomas")
+                call self%check_element(shape, vector_element(ELEMENT_CIRCULATION, degree, NDIM, trimmed=.true.), degree, &
+                                        ELEMENT_CIRCULATION, "first Nedelec")
+                if (degree == 0) cycle
+                call self%check_element(shape, scalar_element(degree), degree, TRACE_VALUE, "Lagrange")
+                call self%check_element(shape, vector_element(ELEMENT_FLUX, degree, NDIM, trimmed=.false.), degree, &
+                                        ELEMENT_FLUX, "full H(div)")
+                call self%check_element(shape, vector_element(ELEMENT_CIRCULATION, degree, NDIM, trimmed=.false.), degree, &
+                                        ELEMENT_CIRCULATION, "second Nedelec")
+            end do
+        end do
+        call self%check_element(TRIANGLES, facet_element(), 1_int32, TRACE_MEAN, "Crouzeix-Raviart")
+    end subroutine check_elements
+
+    !> One element on one mesh: its closures, the trace it shares, and the trace of a condition.
+    subroutine check_element(self, shape, element, degree, shared, family)
+        implicit none (type, external)
+        class(type_volume_assembly_test_suite), intent(inout) :: self
+        !> `TRIANGLES`, `QUADRILATERALS` or `BOTH_SHAPES`.
+        integer(int32), intent(in) :: shape
+        type(type_element_description), intent(in) :: element
+        !> The degree of the polynomials it holds all of.
+        integer(int32), intent(in) :: degree
+        !> The trace cells share: `TRACE_*`, or `ELEMENT_FLUX` for the normal and
+        !> `ELEMENT_CIRCULATION` for the tangential component.
+        integer(int32), intent(in) :: shared
+        character(*), intent(in) :: family
+
+        type(type_petscfe_space) :: space
+        integer(int32), allocatable :: held(:), numbers(:)
+        real(real64), allocatable :: weights(:), unknowns(:)
+        real(real64) :: jump, gap
+        DM :: dm
+        DMLabel :: label
+        PetscInt, pointer :: cells(:)
+        PetscInt :: face, f_start, f_end
+        PetscErrorCode :: ierr
+        integer(c_int) :: cerr
+        integer(int32) :: k
+        logical :: conditioned
+        character(48) :: name
+
+        name = family//" on "//SHAPE_NAMES(shape)
+        conditioned = any(shared == [TRACE_VALUE, TRACE_MEAN, ELEMENT_FLUX])
+        call build_element_mesh(shape, TRACE_SQUARES, 1.0_real64, dm)
+        call turn_boundary_faces(dm)
+        call DMCreateLabel(dm, HELD_LABEL, ierr)
+        if (ierr == 0) call DMGetLabel(dm, HELD_LABEL, label, ierr)
+        if (ierr == 0) call DMPlexMarkBoundaryFaces(dm, HELD_VALUE, label, ierr)
+        call require(ierr, "mark the boundary")
+        cerr = 0
+        call space%initialize(transfer(dm%v, c_null_ptr), cerr)
+        call space%add_field("u", element)
+        if (cerr == 0) call space%attach(2*(element%get_polynomial_degree() + 1), cerr)
+        if (cerr == 0 .and. conditioned) call space%constrain(0_int32, HELD_LABEL, HELD_VALUE, 1_int32, cerr)
+        if (cerr == 0) call space%build_section(cerr)
+        if (cerr == 0) call space%get_constrained(0_int32, held, numbers, weights, cerr)
+        call require(cerr, "build "//name)
+        call self%check_true((size(held) > 0) .eqv. conditioned, "a condition holds unknowns", name)
+
+        ! Unknowns of no pattern, those of a condition of value one excepted.
+        unknowns = [(sin(real(7*k*k + 3*k, real64)), k=1, count_unknowns(dm))]
+        unknowns(held) = weights
+        jump = 0.0_real64
+        gap = 0.0_real64
+        call DMPlexGetHeightStratum(dm, 1, f_start, f_end, ierr)
+        call require(ierr, "count the faces")
+        do face = f_start, f_end - 1
+            call DMPlexGetSupport(dm, face, cells, ierr)
+            call require(ierr, "read the cells of a face")
+            if (size(cells) == 2 .and. shared /= TRACE_NONE) then
+                jump = max(jump, trace_jump(dm, int(face, c_int), int(cells, c_int), shared, unknowns))
+            else if (size(cells) == 1 .and. conditioned) then
+                gap = max(gap, condition_gap(dm, int(face, c_int), int(cells(1), c_int), shared, unknowns))
+            end if
+            call DMPlexRestoreSupport(dm, face, cells, ierr)
+            call require(ierr, "release the cells of a face")
+        end do
+        call self%check_true(jump <= TRACE_TOLERANCE, "cells share their trace", name)
+        call self%check_true(gap <= TRACE_TOLERANCE, "held unknowns give the condition's trace", name)
+        call DMDestroy(dm, ierr)
+        call require(ierr, "destroy the mesh")
+        call self%check_projection(shape, element, degree, name)
+    end subroutine check_element
+
+    !> The L2 projection is exact for the element's own degree and for no more.
+    subroutine check_projection(self, shape, element, degree, name)
+        implicit none (type, external)
+        class(type_volume_assembly_test_suite), intent(inout) :: self
+        integer(int32), intent(in) :: shape
+        type(type_element_description), intent(in) :: element
+        integer(int32), intent(in) :: degree
+        character(*), intent(in) :: name
+
+        type(type_petscfe_space) :: space
+        DM :: dm
+        PetscErrorCode :: ierr
+        integer(c_int) :: cerr
+
+        call build_element_mesh(shape, PROJECTION_SQUARES, 0.0_real64, dm)
+        cerr = 0
+        call space%initialize(transfer(dm%v, c_null_ptr), cerr)
+        call space%add_field("u", element)
+        if (cerr == 0) call space%attach(2*(element%get_polynomial_degree() + 1), cerr)
+        if (cerr == 0) call space%build_section(cerr)
+        call require(cerr, "build "//name)
+        call self%check_true(projection_error(dm, degree) <= EXACT_PROJECTION, "polynomials of its degree are held", name)
+        call self%check_true(projection_error(dm, degree + 1_int32) >= INEXACT_PROJECTION, "no more than its degree is held", &
+                             name)
+        call DMDestroy(dm, ierr)
+        call require(ierr, "destroy the mesh")
+    end subroutine check_projection
+
+    !> The relative L2 error of projecting the power `degree` of a line, the same in every component.
+    function projection_error(dm, degree) result(error)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        integer(int32), intent(in) :: degree
+        real(real64) :: error
+
+        type(c_ptr) :: handle
+        integer(c_int) :: shapes(1), dim, num_points, num_dofs, num_components, max_components, cell, c_start, c_end, cerr
+        integer(c_int), allocatable :: dofs(:, :)
+        real(c_double), allocatable :: signs(:, :), x(:, :), measure(:), values(:, :, :), gradients(:, :, :, :)
+        ! The basis, the weight and the value of the function at every point and component.
+        real(real64), allocatable :: samples(:, :), weights(:), targets(:)
+        real(real64), allocatable :: mass(:, :), load(:), basis(:), solution(:)
+        real(real64) :: value
+        integer(int32) :: n, c, k, q
+
+        handle = transfer(dm%v, c_null_ptr)
+        n = count_unknowns(dm)
+        allocate (mass(n, n), load(n), source=0.0_real64)
+        allocate (basis(n), samples(n, 0), weights(0), targets(0))
+        cerr = 0
+        call PETSCFE_ASSEMBLY%get_cells(handle, c_start, c_end, cerr)
+        call require(cerr, "count the cells")
+        do cell = c_start, c_end - 1
+            call PETSCFE_ASSEMBLY%get_cell_shapes(handle, [cell], shapes, cerr)
+            if (cerr == 0) call PETSCFE_ASSEMBLY%get_sizes(handle, shapes(1), dim, num_points, num_dofs, num_components, &
+                                                           max_components, cerr)
+            call require(cerr, "size a cell")
+            allocate (dofs(num_dofs, 1), signs(num_dofs, 1), x(dim, num_points), measure(num_points))
+            allocate (values(max_components, num_dofs, num_points), gradients(dim, max_components, num_dofs, num_points))
+            call PETSCFE_ASSEMBLY%get_closure_map(handle, [cell], dofs, signs, cerr)
+            if (cerr == 0) call PETSCFE_ASSEMBLY%get_basis(handle, cell, x, measure, values, gradients, cerr)
+            call require(cerr, "evaluate a cell")
+            do q = 1, num_points
+                value = (x(1, q) + 2.0_real64*x(2, q) - 1.5_real64)**degree
+                do c = 1, num_components
+                    basis = 0.0_real64
+                    do k = 1, num_dofs
+                        basis(dofs(k, 1)) = signs(k, 1)*values(c, k, q)
+                    end do
+                    do k = 1, num_dofs
+                        mass(:, dofs(k, 1)) = mass(:, dofs(k, 1)) + measure(q)*basis(dofs(k, 1))*basis
+                    end do
+                    load = load + measure(q)*value*basis
+                    samples = reshape([samples, basis], [n, size(weights, kind=int32) + 1_int32])
+                    weights = [weights, measure(q)]
+                    targets = [targets, value]
+                end do
+            end do
+            deallocate (dofs, signs, x, measure, values, gradients)
+        end do
+        ! Measured point by point: the difference of the squares would lose half the digits.
+        solution = solve_mass(mass, load)
+        error = sqrt(sum(weights*(matmul(solution, samples) - targets)**2)/sum(weights*targets**2))
+    end function projection_error
+
+    !> The solution of a symmetric positive definite system by Jacobi-preconditioned conjugate gradients.
+    function solve_mass(mass, load) result(solution)
+        implicit none (type, external)
+        real(real64), intent(in) :: mass(:, :)
+        real(real64), intent(in) :: load(:)
+        real(real64) :: solution(size(load))
+
+        real(real64) :: residual(size(load)), direction(size(load)), scaled(size(load)), image(size(load)), diagonal(size(load))
+        real(real64) :: energy, next, step
+        integer(int32) :: k
+
+        do k = 1, size(load, kind=int32)
+            diagonal(k) = mass(k, k)
+        end do
+        solution = 0.0_real64
+        residual = load
+        direction = residual/diagonal
+        energy = dot_product(residual, direction)
+        next = energy
+        do k = 1, 20*size(load, kind=int32)
+            if (next <= epsilon(1.0_real64)**2*energy .or. next <= 0.0_real64) exit
+            image = matmul(mass, direction)
+            step = next/dot_product(direction, image)
+            solution = solution + step*direction
+            residual = residual - step*image
+            scaled = residual/diagonal
+            step = dot_product(residual, scaled)
+            direction = scaled + (step/next)*direction
+            next = step
+        end do
+    end function solve_mass
+
+    !> A distorted square grid: every cell a pair of triangles, a quadrilateral, or either in turn.
+    subroutine build_element_mesh(shape, squares, distortion, dm)
+        implicit none (type, external)
+        integer(int32), intent(in) :: shape
+        !> Squares along each side, and how far their inner corners are moved, zero for not at all.
+        integer(int32), intent(in) :: squares
+        real(real64), intent(in) :: distortion
+        DM, intent(inout) :: dm
+
+        integer(c_int), allocatable :: corners(:), cells(:)
+        real(c_double) :: coordinates(NDIM*(squares + 1)**2)
+        type(c_ptr) :: handle
+        integer(c_int) :: v(4), cerr
+        integer(int32) :: i, j, k
+        real(real64) :: x, z, bulge
+
+        do j = 0, squares
+            do i = 0, squares
+                x = real(i, real64)/squares
+                z = real(j, real64)/squares
+                bulge = distortion*8.0_real64*x*(1.0_real64 - x)*z*(1.0_real64 - z)/squares
+                k = j*(squares + 1) + i
+                coordinates(2*k + 1) = x + bulge*sin(real(3*i + 5*j, real64))
+                coordinates(2*k + 2) = z + bulge*cos(real(2*i + 7*j, real64))
+            end do
+        end do
+        allocate (corners(0), cells(0))
+        do j = 0, squares - 1
+            do i = 0, squares - 1
+                v = int([0, 1, squares + 2, squares + 1] + j*(squares + 1) + i, c_int)
+                ! Every corner comes first somewhere, so faces meet in both orientations.
+                v = cshift(v, modulo(i + 2*j, 4))
+                if (shape == QUADRILATERALS .or. (shape == BOTH_SHAPES .and. modulo(i + 3*j, 2) == 0)) then
+                    corners = [corners, 4_c_int]
+                    cells = [cells, v]
+                else
+                    corners = [corners, 3_c_int, 3_c_int]
+                    cells = [cells, v(1:3), v(3:4), v(1)]
+                end if
+            end do
+        end do
+        cerr = 0
+        call create_plex_from_cells(int(NDIM, c_int), corners, cells, int(NDIM, c_int), int((squares + 1)**2, c_int), &
+                                    coordinates, handle, cerr)
+        call require(cerr, "build the element mesh")
+        dm%v = transfer(handle, dm%v)
+    end subroutine build_element_mesh
+
+    !> Turn every other boundary face, so that some run against their cell as they do in a refined mesh.
+    subroutine turn_boundary_faces(dm)
+        implicit none (type, external)
+        DM, intent(inout) :: dm
+
+        PetscInt, pointer :: cells(:)
+        PetscInt :: face, f_start, f_end
+        PetscErrorCode :: ierr
+        integer(int32) :: sides
+
+        call DMPlexGetHeightStratum(dm, 1, f_start, f_end, ierr)
+        call require(ierr, "count the faces")
+        do face = f_start, f_end - 1, 2
+            call DMPlexGetSupport(dm, face, cells, ierr)
+            call require(ierr, "read the cells of a face")
+            sides = size(cells, kind=int32)
+            call DMPlexRestoreSupport(dm, face, cells, ierr)
+            call require(ierr, "release the cells of a face")
+            if (sides /= 1) cycle
+            call DMPlexOrientPoint(dm, face, -1, ierr)
+            call require(ierr, "turn a face")
+        end do
+    end subroutine turn_boundary_faces
+
+    !> How many unknowns a local vector of the DM holds.
+    function count_unknowns(dm) result(count)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        integer(int32) :: count
+
+        Vec :: local
+        PetscScalar, pointer :: raw(:)
+        PetscErrorCode :: ierr
+
+        call DMCreateLocalVector(dm, local, ierr)
+        if (ierr == 0) call VecGetArray(local, raw, ierr)
+        call require(ierr, "read the size of a local vector")
+        count = size(raw, kind=int32)
+        call VecRestoreArray(local, raw, ierr)
+        if (ierr == 0) call VecDestroy(local, ierr)
+        call require(ierr, "destroy a local vector")
+    end function count_unknowns
+
+    !> The largest difference of the shared trace of the two cells of a face, at its quadrature points.
+    function trace_jump(dm, face, cells, shared, unknowns) result(jump)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        integer(c_int), intent(in) :: face, cells(2)
+        integer(int32), intent(in) :: shared
+        real(real64), intent(in) :: unknowns(:)
+        real(real64) :: jump
+
+        real(real64), allocatable :: first(:), second(:), x_first(:, :), x_second(:, :)
+        integer(int32) :: q, r
+
+        call face_trace(dm, face, cells(1), shared, unknowns, first, x_first)
+        call face_trace(dm, face, cells(2), shared, unknowns, second, x_second)
+        jump = 0.0_real64
+        do q = 1, size(first, kind=int32)
+            ! The cells run through the points of the face in their own order, with opposite normals.
+            r = minloc(norm2(x_second - spread(x_first(:, q), 2, size(second)), dim=1), dim=1)
+            jump = max(jump, abs(first(q) - merge(1.0_real64, -1.0_real64, shared < 0)*second(r)))
+        end do
+    end function trace_jump
+
+    !> The largest difference of the trace on a face from one.
+    function condition_gap(dm, face, cell, shared, unknowns) result(gap)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        integer(c_int), intent(in) :: face, cell
+        integer(int32), intent(in) :: shared
+        real(real64), intent(in) :: unknowns(:)
+        real(real64) :: gap
+
+        real(real64), allocatable :: trace(:), x(:, :)
+
+        call face_trace(dm, face, cell, shared, unknowns, trace, x)
+        gap = maxval(abs(trace - 1.0_real64))
+    end function condition_gap
+
+    !> The value, or the normal or tangential component, on a face from one of its cells.
+    subroutine face_trace(dm, face, cell, shared, unknowns, trace, x)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        integer(c_int), intent(in) :: face, cell
+        integer(int32), intent(in) :: shared
+        real(real64), intent(in) :: unknowns(:)
+        !> The trace at, and the coordinates of, the points of the face; reallocated.
+        real(real64), allocatable, intent(inout) :: trace(:), x(:, :)
+
+        type(c_ptr) :: handle
+        integer(c_int) :: shapes(1), dim, num_points, num_dofs, num_components, max_components, cerr
+        integer(c_int), allocatable :: dofs(:, :)
+        real(c_double), allocatable :: signs(:, :), normals(:, :), measure(:), values(:, :, :), gradients(:, :, :, :)
+        real(real64) :: field(NDIM)
+        integer(int32) :: k, q
+
+        handle = transfer(dm%v, c_null_ptr)
+        cerr = 0
+        call PETSCFE_ASSEMBLY%get_cell_shapes(handle, [cell], shapes, cerr)
+        if (cerr == 0) call PETSCFE_ASSEMBLY%get_sizes(handle, shapes(1), dim, num_points, num_dofs, num_components, &
+                                                       max_components, cerr)
+        if (cerr == 0) call PETSCFE_ASSEMBLY%get_face_sizes(handle, shapes(1), num_points, cerr)
+        call require(cerr, "size a face")
+        if (allocated(trace)) deallocate (trace)
+        if (allocated(x)) deallocate (x)
+        allocate (trace(num_points), x(dim, num_points), dofs(num_dofs, 1), signs(num_dofs, 1))
+        allocate (normals(dim, num_points), measure(num_points), values(max_components, num_dofs, num_points))
+        allocate (gradients(dim, max_components, num_dofs, num_points))
+        call PETSCFE_ASSEMBLY%get_closure_map(handle, [cell], dofs, signs, cerr)
+        if (cerr == 0) call PETSCFE_ASSEMBLY%get_face_basis(handle, face, cell, x, normals, measure, values, gradients, cerr)
+        call require(cerr, "evaluate a face")
+        do q = 1, num_points
+            field = 0.0_real64
+            do k = 1, num_dofs
+                field(1:num_components) = field(1:num_components) &
+                                          + signs(k, 1)*unknowns(dofs(k, 1))*values(1:num_components, k, q)
+            end do
+            if (shared == ELEMENT_FLUX) then
+                trace(q) = dot_product(field, normals(:, q))
+            else if (shared == ELEMENT_CIRCULATION) then
+                trace(q) = field(1)*normals(2, q) - field(2)*normals(1, q)
+            else
+                trace(q) = field(1)
+            end if
+        end do
+        if (shared == TRACE_MEAN) then
+            trace = [dot_product(measure, trace)/sum(measure)]
+            x = x(:, 1:1)
+        end if
+    end subroutine face_trace
 
     !> A refused point reports failure and poisons its cell's rows, and only those.
     subroutine check_refusal(self, dm, state, assembler, physics, label)

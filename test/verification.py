@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Verification cases of the FTCMS engine, one per ctest entry.
 
-Each case is a project, the changes it makes to it, and one statement about
-the result: a quantity, its expected value and a tolerance, or the refusal the
+Each case is a project, the changes it makes to it, the mesh it replaces the
+project's by, if any, and one statement about the result: a quantity, its expected value and a tolerance, or the refusal the
 input must meet. A case copies its project into a fresh directory, applies its
 changes, runs FTCMS there and checks the observation files. A failure prints
 the case, the expected value and the actual value.
@@ -34,6 +34,46 @@ def condition(boundary: int, thermal: dict, hydraulic: dict) -> dict:
 
 def discretization(space: str, degree: int, evaluation: str) -> dict:
     return {"space": space, "degree": degree, "coefficient_evaluation": evaluation}
+
+
+WIDTH, HEIGHT = 0.08, 0.2
+# What the cells of a replaced mesh are, how far its inner vertices are moved, in cells, and how often it is halved.
+# `halves` has triangles below and quadrilaterals above, so some rank of a partition holds one shape alone.
+MESHES = {"mixed": ("mixed", 0.0, 0), "distorted": ("mixed", 0.25, 0), "halves": ("halves", 0.0, 0),
+          "quadrilaterals": ("quadrilaterals", 0.25, 0), "refined": ("mixed", 0.25, 2)}
+
+
+def write_mesh(path: Path, cells: str, distortion: float, upper: int, nx: int = 4, nz: int = 10) -> None:
+    """The column as a Gmsh 2.2 file; material 1, and `upper` in its upper half, whose bottom stays a straight line."""
+    def number(i: int, j: int) -> int:
+        return j * (nx + 1) + i + 1
+
+    lines = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$Nodes", str((nx + 1) * (nz + 1))]
+    for j in range(nz + 1):
+        for i in range(nx + 1):
+            x, z = WIDTH * i / nx, HEIGHT * j / nz
+            if 0 < i < nx:
+                x += distortion * WIDTH / nx * math.sin(2.3 * j + 1.7 * i)
+            if 0 < j < nz and 2 * j != nz:
+                z += distortion * HEIGHT / nz * math.cos(1.9 * j - 2.1 * i)
+            lines.append(f"{number(i, j)} {x:.17g} 0 {z:.17g}")
+    elements = []
+    for i in range(nx):
+        elements += [(1, 3, [number(i, 0), number(i + 1, 0)]), (1, 5, [number(i, nz), number(i + 1, nz)])]
+    for j in range(nz):
+        elements += [(1, 2, [number(0, j), number(0, j + 1)]), (1, 4, [number(nx, j), number(nx, j + 1)])]
+        for i in range(nx):
+            material = upper if 2 * j >= nz else 1
+            corners = [number(i, j), number(i + 1, j), number(i + 1, j + 1), number(i, j + 1)]
+            turned = corners[(i + j) % 4:] + corners[:(i + j) % 4]
+            if (cells == "mixed" and (i + 2 * j) % 3 == 0) or (cells == "halves" and 2 * j < nz):
+                elements += [(2, material, turned[:3]), (2, material, [turned[0], turned[2], turned[3]])]
+            else:
+                elements.append((3, material, turned))
+    lines += ["$EndNodes", "$Elements", str(len(elements))]
+    lines += [f"{k} {kind} 2 {group} {group} " + " ".join(map(str, nodes))
+              for k, (kind, group, nodes) in enumerate(elements, 1)]
+    path.write_text("\n".join(lines + ["$EndElements", ""]))
 
 
 def isothermal(space: str, degree: int, evaluation: str, top: dict, days: float) -> dict:
@@ -78,6 +118,15 @@ def layers(space: str, degree: int, evaluation: str) -> dict:
     return case
 
 
+def layers_flux(space: str, degree: int, flux_space: str | None = None) -> dict:
+    """The two-layer flow, whose flux is the same everywhere, so every space of any degree holds it exactly."""
+    case = layers(space, degree, "quadrature")
+    if flux_space is not None:
+        case["Basic.json"]["discretization_settings.hydraulic"]["flux_space"] = flux_space
+    case["Output.json"]["history_output.variables"] = ["pressure", "water_flux"]
+    return case
+
+
 def conduction() -> dict:
     """Heat alone between 10 C at the top and 2 C at the bottom, the water held still."""
     return {
@@ -94,6 +143,13 @@ def conduction() -> dict:
         "Output.json": {"history_output.output_interval": {"unit": "day", "value": 10.0},
                         "field_output.output_interval": {"unit": "day", "value": 10.0}},
     }
+
+
+def heat(degree: int) -> dict:
+    """The heat conduction in a Lagrange space of any degree."""
+    case = conduction()
+    case["Basic.json"]["discretization_settings.thermal"] = discretization("lagrange", degree, "quadrature")
+    return case
 
 
 def freezing(hydraulic: dict) -> dict:
@@ -133,8 +189,10 @@ def radiation() -> dict:
 
 INFLOW = {"type": "flux", "value_type": "constant", "values": [1.0e-8]}
 
-# name: (project, changes, check)
-CASES: dict[str, tuple[str, list[dict], str]] = {
+RAVIART_THOMAS, BREZZI_DOUGLAS_MARINI = "raviart_thomas", "brezzi_douglas_marini"
+
+# name: (project, changes, check), or (project, changes, check, mesh of MESHES)
+CASES: dict[str, tuple] = {
     "conduction": ("soil-column", [conduction()], "linear_temperature"),
     "radiation": ("soil-column", [radiation()], "radiation_balance"),
     "hydrostatic_mixed": ("soil-column", [isothermal("mixed", 0, "quadrature", ZERO_FLUX, 60.0)], "hydrostatic"),
@@ -155,6 +213,25 @@ CASES: dict[str, tuple[str, list[dict], str]] = {
     "jacobian_no_advection": ("soil-column", [no_advection(jacobian(discretization("mixed", 0, "quadrature")))],
                               "jacobian"),
     "atmosphere_surface": ("atmosphere-surface", [{}], "finite"),
+    # Triangles and quadrilaterals in one mesh, cells that are no parallelograms, and degrees above the lowest.
+    "cells_heat_1": ("soil-column", [heat(1)], "exact_temperature", "distorted"),
+    "cells_heat_3": ("soil-column", [heat(3)], "exact_temperature", "distorted"),
+    "cells_lagrange_1": ("soil-layers", [layers_flux("lagrange", 1)], "exact_flux", "distorted"),
+    "cells_lagrange_2": ("soil-layers", [layers_flux("lagrange", 2)], "exact_flux", "halves"),
+    "cells_mixed_0": ("soil-layers", [layers_flux("mixed", 0)], "exact_flux", "distorted"),
+    "cells_mixed_1": ("soil-layers", [layers_flux("mixed", 1, RAVIART_THOMAS)], "exact_flux", "distorted"),
+    "cells_mixed_2": ("soil-layers", [layers_flux("mixed", 2)], "exact_flux", "halves"),
+    "refined_lagrange_2": ("soil-layers", [layers_flux("lagrange", 2)], "exact_flux", "refined"),
+    "refined_mixed_1": ("soil-layers", [layers_flux("mixed", 1)], "exact_flux", "refined"),
+    "cells_mixed_quadrilaterals": ("soil-layers", [layers_flux("mixed", 1)], "exact_flux", "quadrilaterals"),
+    "triangles_bdm_1": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "exact_flux"),
+    "triangles_bdm_2": ("soil-layers", [layers_flux("mixed", 1, BREZZI_DOUGLAS_MARINI)], "exact_flux"),
+    "cells_jacobian_mixed": ("soil-column", [jacobian(discretization("mixed", 1, "quadrature"))], "jacobian", "distorted"),
+    "cells_jacobian_nodal": ("soil-column", [jacobian(discretization("lagrange", 1, "nodal"))], "jacobian", "distorted"),
+    "cells_freezing_mixed": ("soil-column", [freezing(discretization("mixed", 0, "quadrature"))], "freezing", "distorted"),
+    "cells_freezing_nodal": ("soil-column", [freezing(discretization("lagrange", 1, "nodal"))], "freezing", "distorted"),
+    "refuse_bdm_quadrilaterals": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "refused", "mixed"),
+    "refuse_flux_space_lagrange": ("soil-layers", [layers_flux("lagrange", 1, RAVIART_THOMAS)], "refused"),
     "refuse_mixed_heat": ("soil-column", [{"Basic.json": {"discretization_settings.thermal":
                                                           discretization("mixed", 0, "quadrature")}}],
                           "refused"),
@@ -190,9 +267,11 @@ def prepare(project: str, changes: dict, directory: Path) -> Path:
     return directory
 
 
-def run(directory: Path, arguments: argparse.Namespace) -> subprocess.CompletedProcess:
+def run(directory: Path, arguments: argparse.Namespace, refinements: int = 0) -> subprocess.CompletedProcess:
     command = [arguments.mpirun, "-n", str(arguments.ranks), str(arguments.ftcms.resolve())]
     environment = dict(os.environ, FTCMS_PROJECT_PATH=str(directory))
+    if refinements > 0:
+        environment["PETSC_OPTIONS"] = f"-ftcms_refine {refinements}"
     with open(directory / "run.log", "w") as log:
         return subprocess.run(command, cwd=directory, env=environment, stdout=log, stderr=subprocess.STDOUT)
 
@@ -228,6 +307,15 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         # Observations at z = 0.19, 0.10, 0.01 m between 10 C at 0.2 m and 2 C at 0 m.
         return all(expect(f"T(z={z})", temperature[k + 1], 2.0 + 8.0 * z / 0.2, 2.0e-3)
                    for k, z in enumerate((0.19, 0.10, 0.01)))
+    if kind == "exact_temperature":
+        temperature = last_row(directories[0], "T")
+        return all(expect(f"T(z={z})", temperature[k + 1], 2.0 + 8.0 * z / HEIGHT, 1.0e-6)
+                   for k, z in enumerate((0.19, 0.10, 0.01)))
+    if kind == "exact_flux":
+        flux = last_row(directories[0], "Flux")[1:]
+        # Three components per observation: none along the layers, the inflow of 2e-7 m/s down through them.
+        return all([expect(f"q_{axis} at observation {k // 3 + 1} [m/s]", value, -2.0e-7 if axis == "z" else 0.0, 2.0e-17)
+                    for k, value in enumerate(flux) for axis in ["xyz"[k % 3]]])
     if kind == "radiation_balance":
         temperature = last_row(directories[0], "T")
         conductivity = last_row(directories[0], "TC")
@@ -294,13 +382,19 @@ def main() -> int:
     parser.add_argument("--ranks", type=int, default=1)
     arguments = parser.parse_args()
 
-    project, changes, kind = CASES[arguments.case]
+    project, changes, kind, *mesh = CASES[arguments.case]
     directories, results = [], []
     for index, change in enumerate(changes):
         directory = prepare(project, change,
                             arguments.work.resolve() / f"{arguments.case}_np{arguments.ranks}_{index}")
+        refinements = 0
+        if mesh:
+            cells, distortion, refinements = MESHES[mesh[0]]
+            settings = json.loads((directory / "Input" / "Basic.json").read_text())
+            write_mesh(directory / "Input" / settings["geometry_settings"]["mesh_file_name"], cells, distortion,
+                       upper=settings["materials"][-1]["id"])
         directories.append(directory)
-        results.append(run(directory, arguments))
+        results.append(run(directory, arguments, refinements))
     return 0 if check(kind, directories, results) else 1
 
 

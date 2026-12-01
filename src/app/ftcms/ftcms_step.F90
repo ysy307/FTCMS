@@ -312,34 +312,19 @@ contains
         end if
     end subroutine attempt_step
 
-    !> Read the essential values of the step about to be solved.
-    !>
-    !> They follow the time alone, so one projection of the boundary data serves
-    !> every residual and Jacobian of the step. The entries PETSc overwrites in a
-    !> vector of a value no data takes are the constrained ones.
-    subroutine hold_essential_values(self)
-        implicit none (type, external)
-        class(type_ftcms), intent(inout) :: self
-
-        real(real64), parameter :: UNTOUCHED = huge(1.0_real64)
-        Vec :: local
+    module procedure insert_essential_values
         PetscScalar, pointer :: raw(:)
-        PetscErrorCode :: ierr
         integer(int32) :: k
 
-        call DMGetLocalVector(self%dm, local, ierr)
-        if (ierr == 0) call VecSet(local, UNTOUCHED, ierr)
-        if (ierr == 0) call DMPlexInsertBoundaryValues(self%dm, PETSC_TRUE, local, self%time + self%dt, PETSC_NULL_VEC, &
-                                                       PETSC_NULL_VEC, PETSC_NULL_VEC, ierr)
-        nullify (raw)
-        if (ierr == 0) call VecGetArray(local, raw, ierr)
-        if (ierr /= 0 .or. .not. associated(raw)) error stop "PETSc could not insert the essential values"
-        self%essential_dofs = pack([(k, k=1, size(raw, kind=int32))], .not. raw >= UNTOUCHED)
-        self%essential_values = raw(self%essential_dofs)
+        ierr = 0
+        if (size(self%essential%dofs) == 0) return
+        call VecGetArray(local, raw, ierr)
+        if (ierr /= 0) return
+        do k = 1, size(self%essential%dofs, kind=int32)
+            raw(self%essential%dofs(k)) = self%essential%values(k)
+        end do
         call VecRestoreArray(local, raw, ierr)
-        if (ierr == 0) call DMRestoreLocalVector(self%dm, local, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the essential values"
-    end subroutine hold_essential_values
+    end procedure insert_essential_values
 
     !> Hold every seepage face's pressure between its data's bounds at the new time.
     !>
@@ -473,9 +458,8 @@ contains
 
         call DMGlobalToLocalBegin(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
         if (ierr == 0) call DMGlobalToLocalEnd(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
-        if (ierr == 0) call DMPlexInsertBoundaryValues(self%dm, PETSC_TRUE, self%local_solution, &
-                                                       self%time, PETSC_NULL_VEC, &
-                                                       PETSC_NULL_VEC, PETSC_NULL_VEC, ierr)
+        call hold_essential_values(self)
+        if (ierr == 0) call insert_essential_values(self, self%local_solution, ierr)
         if (ierr /= 0) return
         call self%physics%shift_storage_history()
         if (self%temperature_field >= 0) call shift_history(self, AUX_TEMPERATURE_OLD, AUX_TEMPERATURE_OLDER, ierr)

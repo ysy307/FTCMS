@@ -22,7 +22,6 @@ module physics_governing_weak_form_boundary
     use :: core_constants_ids, only: PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
     use :: module_boundary, only: BC_DATA_SIZE, type_bc_manager, type_bc_result
     use :: governing_atmosphere, only: type_assimilation_controller
-    use :: physics_governing_weak_form_plane, only: PLANE_DIMENSION
     implicit none (type, external)
     private
 
@@ -58,11 +57,6 @@ module physics_governing_weak_form_boundary
         !> The label and value whose faces the condition holds on.
         character(len=BOUNDARY_LABEL_LENGTH) :: label = ""
         integer(int32) :: label_value = 0
-        !> End points and outward unit normals of the slot's local facets, for an
-        !> essential normal flux, which is asked for at a point without a normal.
-        real(real64), allocatable :: starts(:, :)
-        real(real64), allocatable :: ends(:, :)
-        real(real64), allocatable :: normals(:, :)
     end type type_boundary_slot
 
     !> Every boundary condition of a run, by slot, and the time they are evaluated at.
@@ -79,7 +73,6 @@ module physics_governing_weak_form_boundary
         procedure, public, pass(self), non_overridable :: destroy => destroy_boundary_terms
         ! ---- Mutator ----
         procedure, public, pass(self), non_overridable :: add_slot => add_boundary_slot
-        procedure, public, pass(self), non_overridable :: set_facets => set_slot_facets
         procedure, public, pass(self), non_overridable :: set_time => set_boundary_time
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self), non_overridable :: compute_inflow
@@ -163,18 +156,6 @@ contains
         end associate
     end function add_boundary_slot
 
-    !> Keep the facets of one slot: their end points and outward unit normals.
-    subroutine set_slot_facets(self, slot, starts, ends, normals)
-        implicit none (type, external)
-        class(type_boundary_terms), intent(inout) :: self
-        integer(int32), intent(in) :: slot
-        real(real64), intent(in) :: starts(:, :), ends(:, :), normals(:, :)
-
-        self%slots(slot)%starts = starts
-        self%slots(slot)%ends = ends
-        self%slots(slot)%normals = normals
-    end subroutine set_slot_facets
-
     !> Set the time every condition is evaluated at, s.
     pure subroutine set_boundary_time(self, time)
         implicit none (type, external)
@@ -227,22 +208,17 @@ contains
         value = value/self%slots(slot)%unknown_scale
     end subroutine compute_essential_potential
 
-    !> \(\mathbf q=-q_\mathrm{in}\,\mathbf n\) of one slot at a point, in the unit of its unknown.
-    !>
-    !> The outward normal is that of the slot's facet nearest to the point. Costs
-    !> \(O(n)\) in the slot's local facets.
-    subroutine compute_essential_flux(self, slot, x, flux)
+    !> The outward normal flux \(-q_\mathrm{in}\) of one slot, in the unit of its unknown.
+    subroutine compute_essential_flux(self, slot, flux)
         implicit none (type, external)
         class(type_boundary_terms), intent(inout) :: self
         integer(int32), intent(in) :: slot
-        !> The point, m.
-        real(real64), intent(in) :: x(PLANE_DIMENSION)
-        real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+        real(real64), intent(inout) :: flux
 
         type(type_bc_result) :: result
 
         call self%evaluate(slot, 0.0_real64, result)
-        flux = -result%get_flux_value()*facet_normal_at(self%slots(slot), x)/self%slots(slot)%unknown_scale
+        flux = -result%get_flux_value()/self%slots(slot)%unknown_scale
     end subroutine compute_essential_flux
 
     !> The potential flux of a seepage face in its row, \(q_\mathrm{pot}\,s_\mathrm{row}\).
@@ -334,31 +310,5 @@ contains
         label = self%slots(slot)%label
         label_value = self%slots(slot)%label_value
     end subroutine get_slot_faces
-
-    !> The outward normal of the slot's facet closest to `point`.
-    pure function facet_normal_at(entry, point) result(normal)
-        implicit none (type, external)
-        type(type_boundary_slot), intent(in) :: entry
-        real(real64), intent(in) :: point(PLANE_DIMENSION)
-        real(real64) :: normal(PLANE_DIMENSION)
-
-        real(real64) :: edge(PLANE_DIMENSION), offset(PLANE_DIMENSION), along, distance, nearest
-        integer(int32) :: k
-
-        normal = 0.0_real64
-        nearest = huge(1.0_real64)
-        if (.not. allocated(entry%normals)) return
-        do k = 1, size(entry%normals, 2)
-            edge = entry%ends(:, k) - entry%starts(:, k)
-            along = min(max(dot_product(point - entry%starts(:, k), edge)/dot_product(edge, edge), &
-                            0.0_real64), 1.0_real64)
-            offset = point - (entry%starts(:, k) + along*edge)
-            distance = dot_product(offset, offset)
-            if (distance < nearest) then
-                nearest = distance
-                normal = entry%normals(:, k)
-            end if
-        end do
-    end function facet_normal_at
 
 end module physics_governing_weak_form_boundary

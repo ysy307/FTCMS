@@ -6,7 +6,7 @@
 module io_input
     use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
     use :: stdlib_strings, only: to_string, strip, ends_with
-    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, hcf_viscosity_types, IC_TARGETS, &
+    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, FLUX_SPACES, hcf_viscosity_types, IC_TARGETS, &
             nonlinear_criteria, nonlinear_logic, nonlinear_norm_criteria, nonlinear_solver, norm_types, PHYSICS_TYPES, &
             physics_units, ERROR, swcc_models, bc_data_providers, hydraulic_bc_types, ic_methods, thermal_bc_types, &
             type_coordinate_dp, constitutive_properties, file_formats, gcc_types, gravity_acceleration, hcf_modes, &
@@ -303,16 +303,18 @@ module io_input
     !!------------------------------------------------------------------------------------------------------------------------------
     !> The discretisation each governing equation is solved in, indexed by `PHYSICS_TYPES` id.
     !>
-    !> Every equation takes the same three choices, so heat, water and
-    !> deformation are configured alike: the finite element space (`FE_SPACES`
-    !> id), its polynomial degree, and where the constitutive laws are evaluated
-    !> (`COEFFICIENT_EVALUATIONS` id). Whether a combination is implemented is
+    !> Every equation takes the same choices, so heat, water and deformation are
+    !> configured alike: the finite element space (`FE_SPACES` id), its polynomial
+    !> degree, where the constitutive laws are evaluated
+    !> (`COEFFICIENT_EVALUATIONS` id), and the space of a mixed equation's flux
+    !> (`FLUX_SPACES` id, 0 where the input states none). Whether a combination is implemented is
     !> decided by the engine, which refuses the ones it has no kernels for.
     type :: type_discretization_settings
         private
         integer(int32) :: space(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: coefficient_evaluation(PHYSICS_TYPES_COUNT) = 1
+        integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
         !> Whether `Basic.json` stated the block, as opposed to the defaults.
         logical :: is_given = .false.
     contains
@@ -1303,18 +1305,21 @@ contains
         is_segregating_input = self%basic%materials(index)%phase_change%equilibrium_model%segregation
     end function is_segregating_input
 
-    !> The finite-element space, degree and coefficient evaluation of each
-    !> equation, and whether Basic.json states them.
-    pure subroutine get_discretization_input(self, space, degree, evaluation, is_given)
+    !> The finite-element space, degree, coefficient evaluation and flux space of
+    !> each equation, and whether Basic.json states them.
+    pure subroutine get_discretization_input(self, space, degree, evaluation, flux_space, is_given)
         implicit none (type, external)
         class(type_input), intent(in) :: self
         integer(int32), intent(inout) :: space(PHYSICS_TYPES_COUNT), degree(PHYSICS_TYPES_COUNT)
         integer(int32), intent(inout) :: evaluation(PHYSICS_TYPES_COUNT)
+        !> `FLUX_SPACES` id, 0 where the input states none.
+        integer(int32), intent(inout) :: flux_space(PHYSICS_TYPES_COUNT)
         logical, intent(inout) :: is_given
 
         space = self%basic%discretization_settings%space
         degree = self%basic%discretization_settings%degree
         evaluation = self%basic%discretization_settings%coefficient_evaluation
+        flux_space = self%basic%discretization_settings%flux_space
         is_given = self%basic%discretization_settings%is_given
     end subroutine get_discretization_input
 

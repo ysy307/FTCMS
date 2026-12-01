@@ -11,12 +11,36 @@ module core_interop_petscfe_assembly
     public :: type_petscfe_assembly
     public :: PETSCFE_ASSEMBLY
 
+    !> How many cell shapes one DM may have elements for.
+    integer(c_int), parameter :: MAX_SHAPES = 8_c_int
+
     interface
-        function ftcms_assembly_sizes(dm, dim, num_points, num_dofs, num_components, max_components) &
+        function ftcms_assembly_shapes(dm, count, shapes) bind(c, name="ftcms_assembly_shapes") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), intent(inout) :: count
+            integer(c_int), intent(inout) :: shapes(*)
+            integer(c_int) :: ierr
+        end function ftcms_assembly_shapes
+
+        function ftcms_assembly_cell_shapes(dm, num_cells, cells, shapes) &
+            bind(c, name="ftcms_assembly_cell_shapes") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: num_cells
+            integer(c_int), intent(in) :: cells(*)
+            integer(c_int), intent(inout) :: shapes(*)
+            integer(c_int) :: ierr
+        end function ftcms_assembly_cell_shapes
+
+        function ftcms_assembly_sizes(dm, shape, dim, num_points, num_dofs, num_components, max_components) &
             bind(c, name="ftcms_assembly_sizes") result(ierr)
             import :: c_int, c_ptr
             implicit none (type, external)
             type(c_ptr), value :: dm
+            integer(c_int), value :: shape
             integer(c_int), intent(inout) :: dim
             integer(c_int), intent(inout) :: num_points
             integer(c_int), intent(inout) :: num_dofs
@@ -25,11 +49,12 @@ module core_interop_petscfe_assembly
             integer(c_int) :: ierr
         end function ftcms_assembly_sizes
 
-        function ftcms_assembly_dofs(dm, num_dofs, dof_offset, dof_components) &
+        function ftcms_assembly_dofs(dm, shape, num_dofs, dof_offset, dof_components) &
             bind(c, name="ftcms_assembly_dofs") result(ierr)
             import :: c_int, c_ptr
             implicit none (type, external)
             type(c_ptr), value :: dm
+            integer(c_int), value :: shape
             integer(c_int), value :: num_dofs
             integer(c_int), intent(inout) :: dof_offset(*)
             integer(c_int), intent(inout) :: dof_components(*)
@@ -126,10 +151,11 @@ module core_interop_petscfe_assembly
             type(c_ptr), value :: matrix
             integer(c_int) :: ierr
         end function ftcms_assembly_finish_matrix
-        function ftcms_assembly_face_sizes(dm, num_points) bind(c, name="ftcms_assembly_face_sizes") result(ierr)
+        function ftcms_assembly_face_sizes(dm, shape, num_points) bind(c, name="ftcms_assembly_face_sizes") result(ierr)
             import :: c_int, c_ptr
             implicit none (type, external)
             type(c_ptr), value :: dm
+            integer(c_int), value :: shape
             integer(c_int), intent(inout) :: num_points
             integer(c_int) :: ierr
         end function ftcms_assembly_face_sizes
@@ -177,6 +203,8 @@ module core_interop_petscfe_assembly
         procedure, public, pass(self) :: open => open_vector
         procedure, public, pass(self) :: close => close_vector
         ! ---- Getter ----
+        procedure, public, pass(self) :: get_shapes
+        procedure, public, pass(self) :: get_cell_shapes
         procedure, public, pass(self) :: get_sizes
         procedure, public, pass(self) :: get_dofs
         procedure, public, pass(self) :: get_cells
@@ -294,15 +322,53 @@ contains
 
     ! ---- Getter ----
 
-    !> The sizes of the assembly of a DM's DS.
-    !>
-    !> Fails with a PETSc error when a field is not a PetscFE, holds another
-    !> quadrature than field 0, or has more than three components.
-    subroutine get_sizes(self, dm, dim, num_points, num_dofs, num_components, max_components, ierr)
+    !> The cell shapes the DM has elements for, one block of an assembly each. Costs \(O(1)\).
+    subroutine get_shapes(self, dm, shapes, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
         !> The DM, as its C handle.
         type(c_ptr), intent(in) :: dm
+        !> Polytope numbers of the shapes; reallocated.
+        integer(c_int), allocatable, intent(inout) :: shapes(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int) :: found(MAX_SHAPES), count
+
+        count = MAX_SHAPES
+        found = 0
+        ierr = ftcms_assembly_shapes(dm, count, found)
+        if (ierr /= 0) return
+        shapes = found(1:count)
+    end subroutine get_shapes
+
+    !> The shape of every given cell. Costs \(O(N)\).
+    subroutine get_cell_shapes(self, dm, cells, shapes, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point numbers of the cells.
+        integer(c_int), intent(in), contiguous :: cells(:)
+        !> Polytope number of each, same size.
+        integer(c_int), intent(inout), contiguous :: shapes(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_assembly_cell_shapes(dm, size(cells, kind=c_int), cells, shapes)
+    end subroutine get_cell_shapes
+
+    !> The sizes of the assembly on cells of one shape.
+    !>
+    !> Fails with a PETSc error when a field is not a PetscFE, holds another
+    !> quadrature than field 0, or has more than three components.
+    subroutine get_sizes(self, dm, shape, dim, num_points, num_dofs, num_components, max_components, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> Polytope number of the shape.
+        integer(c_int), intent(in) :: shape
         !> Cell dimension.
         integer(c_int), intent(inout) :: dim
         !> Quadrature points per cell.
@@ -316,15 +382,17 @@ contains
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
-        ierr = ftcms_assembly_sizes(dm, dim, num_points, num_dofs, num_components, max_components)
+        ierr = ftcms_assembly_sizes(dm, shape, dim, num_points, num_dofs, num_components, max_components)
     end subroutine get_sizes
 
     !> For every closure dof, the components before its field and the field's components.
-    subroutine get_dofs(self, dm, dof_offset, dof_components, ierr)
+    subroutine get_dofs(self, dm, shape, dof_offset, dof_components, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
         !> The DM, as its C handle.
         type(c_ptr), intent(in) :: dm
+        !> Polytope number of the shape.
+        integer(c_int), intent(in) :: shape
         !> Components before the dof's field, size of the closure.
         integer(c_int), intent(inout) :: dof_offset(:)
         !> Components of the dof's field, size of the closure.
@@ -332,7 +400,7 @@ contains
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
-        ierr = ftcms_assembly_dofs(dm, size(dof_offset, kind=c_int), dof_offset, dof_components)
+        ierr = ftcms_assembly_dofs(dm, shape, size(dof_offset, kind=c_int), dof_offset, dof_components)
     end subroutine get_dofs
 
     !> The local cells, c_start to c_end - 1.
@@ -407,18 +475,20 @@ contains
                                          size(values, 1, kind=c_int), coordinates, measure, values, gradients)
     end subroutine get_cell_basis
 
-    !> Points of the face quadrature every field shares. Costs \(O(1)\).
-    subroutine get_face_sizes(self, dm, num_points, ierr)
+    !> Points of the face quadrature of cells of one shape. Costs \(O(1)\).
+    subroutine get_face_sizes(self, dm, shape, num_points, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
         !> The DM, as its C handle.
         type(c_ptr), intent(in) :: dm
+        !> Polytope number of the shape.
+        integer(c_int), intent(in) :: shape
         !> Quadrature points per face.
         integer(c_int), intent(inout) :: num_points
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
-        ierr = ftcms_assembly_face_sizes(dm, num_points)
+        ierr = ftcms_assembly_face_sizes(dm, shape, num_points)
     end subroutine get_face_sizes
 
     !> The faces of one label value and the cell each is integrated from.

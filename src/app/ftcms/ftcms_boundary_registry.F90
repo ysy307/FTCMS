@@ -1,94 +1,74 @@
-#include <petsc/finclude/petscdmplex.h>
-#include <petsc/finclude/petscsnes.h>
-
-!> The essential conditions of the weak form as PETSc's essential callbacks.
+!> The essential conditions of the weak form, as the unknowns they hold.
 !>
-!> A callback's context is one entry of the engine's table, which leads back to
-!> the engine and to the slot of the weak form that holds the condition.
+!> The unknowns are constrained in the section, so they are no rows of the
+!> system, and their values are written into every local state. An unknown is its
+!> weight times the value of its condition: the weight of a point value is one,
+!> that of a flux unknown is its functional of the unit outward normal, so the
+!> value of a flux condition is the outward normal component.
 submodule(app_ftcms) ftcms_boundary_registry
-    use, intrinsic :: iso_c_binding, only: c_f_pointer, c_funloc, c_loc
-    use :: core_interop_petscds, only: type_petscdm_hooks
     use :: module_weak_form, only: SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL
     implicit none (type, external)
 
 contains
 
-    module procedure register_essential
-        type(type_petscdm_hooks) :: hooks
-        character(len=24) :: name
-        integer(c_int) :: index, ierr
+    module procedure add_essential
+        integer(c_int) :: ierr
 
-        select type (engine => self)
-        type is (type_ftcms)
-            self%essential(slot)%engine = c_loc(engine)
-        class default
-            error stop "An essential condition is registered by a type_ftcms"
-        end select
-        self%essential(slot)%slot = slot
-        write (name, '(a,i0)') "condition-", slot
+        associate (essential => self%essential)
+            if (essential%num_conditions >= MAX_ESSENTIAL) error stop "More essential conditions than the engine can hold"
+            if (kind /= SLOT_ESSENTIAL_POTENTIAL .and. kind /= SLOT_ESSENTIAL_FLUX) then
+                error stop "Only an essential slot holds unknowns"
+            end if
+            essential%num_conditions = essential%num_conditions + 1
+            essential%conditions(essential%num_conditions) = type_essential_condition(slot, kind)
+            ierr = 0
+            call self%elements%constrain(field, label, label_value, essential%num_conditions, ierr)
+            if (ierr /= 0) error stop "PETSc rejected an essential boundary condition"
+        end associate
+    end procedure add_essential
+
+    module procedure build_section
+        integer(int32), allocatable :: dofs(:), numbers(:)
+        real(real64), allocatable :: weights(:)
+        integer(int32) :: f
+        integer(c_int) :: ierr
+
         ierr = 0
-        call hooks%initialize(transfer(self%dm%v, c_null_ptr))
-        select case (kind)
-        case (SLOT_ESSENTIAL_POTENTIAL)
-            call hooks%add_boundary_essential(name, label, int(label_value, c_int), int(field, c_int), &
-                                              c_funloc(essential_potential), c_loc(self%essential(slot)), index, ierr)
-        case (SLOT_ESSENTIAL_FLUX)
-            call hooks%add_boundary_essential(name, label, int(label_value, c_int), int(field, c_int), &
-                                              c_funloc(essential_normal_flux), c_loc(self%essential(slot)), index, ierr)
-        case default
-            error stop "Only an essential slot is registered with PETSc"
-        end select
-        if (ierr /= 0) error stop "PETSc rejected an essential boundary condition"
-    end procedure register_essential
+        call self%elements%build_section(ierr)
+        if (ierr /= 0) error stop "PETSc could not build the section of the fields"
+        associate (essential => self%essential)
+            allocate (essential%dofs(0), essential%numbers(0), essential%weights(0))
+            do f = 1, self%num_fields
+                call self%elements%get_constrained(f - 1_int32, dofs, numbers, weights, ierr)
+                if (ierr /= 0) error stop "PETSc could not list the constrained unknowns"
+                essential%dofs = [essential%dofs, dofs]
+                essential%numbers = [essential%numbers, numbers]
+                essential%weights = [essential%weights, weights]
+            end do
+            allocate (essential%values(size(essential%dofs)), source=0.0_real64)
+        end associate
+    end procedure build_section
 
-    module procedure register_closed_boundary
-        type(type_petscdm_hooks) :: hooks
-        integer(c_int) :: index, ierr
+    !> They follow the time alone, so one evaluation per condition serves every
+    !> residual and Jacobian of a step.
+    module procedure hold_essential_values
+        real(real64) :: values(MAX_ESSENTIAL)
+        integer(int32) :: k
 
-        if (self%flux_field < 0) error stop "Only a flux field is closed by an essential zero"
-        ierr = 0
-        call hooks%initialize(transfer(self%dm%v, c_null_ptr))
-        call hooks%add_boundary_essential("closed", label, int(label_value, c_int), int(self%flux_field, c_int), &
-                                          c_funloc(essential_zero), c_null_ptr, index, ierr)
-        if (ierr /= 0) error stop "PETSc rejected the closed boundary"
-    end procedure register_closed_boundary
-
-    ! ---- PETSc essential callbacks ----
-
-    module procedure essential_potential
-        type(type_essential_context), pointer :: context
-        type(type_ftcms), pointer :: engine
-        real(real64) :: value
-
-        call c_f_pointer(ctx, context)
-        call c_f_pointer(context%engine, engine)
-        call engine%physics%compute_essential_potential(context%slot, value)
-        u(1) = value
-        ierr = 0
-    end procedure essential_potential
-
-    module procedure essential_normal_flux
-        type(type_essential_context), pointer :: context
-        type(type_ftcms), pointer :: engine
-        real(real64) :: flux(PLANE_DIMENSION)
-        integer(int32) :: d
-
-        call c_f_pointer(ctx, context)
-        call c_f_pointer(context%engine, engine)
-        call engine%physics%compute_essential_flux(context%slot, [(x(d), d=1, PLANE_DIMENSION)], flux)
-        do d = 1, PLANE_DIMENSION
-            u(d) = flux(d)
-        end do
-        ierr = 0
-    end procedure essential_normal_flux
-
-    module procedure essential_zero
-        integer(int32) :: c
-
-        do c = 1, num_components
-            u(c) = 0.0_real64
-        end do
-        ierr = 0
-    end procedure essential_zero
+        associate (essential => self%essential)
+            do k = 1, essential%num_conditions
+                values(k) = 0.0_real64
+                if (essential%conditions(k)%slot < 1) cycle
+                if (essential%conditions(k)%kind == SLOT_ESSENTIAL_POTENTIAL) then
+                    call self%physics%compute_essential_potential(essential%conditions(k)%slot, values(k))
+                else
+                    call self%physics%compute_essential_flux(essential%conditions(k)%slot, values(k))
+                end if
+            end do
+            do k = 1, size(essential%dofs, kind=int32)
+                essential%values(k) = essential%weights(k)*values(essential%numbers(k))
+            end do
+        end associate
+    end procedure hold_essential_values
 
 end submodule ftcms_boundary_registry
