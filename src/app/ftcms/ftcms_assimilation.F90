@@ -14,7 +14,6 @@ submodule(app_ftcms) ftcms_assimilation
     use :: governing_atmosphere, only:type_da_config
     use :: module_input, only: type_assimilation_settings
     use :: core_interop_petscfe, only: type_petscfe_probe
-    use :: app_ftcms_darcy, only:PLANE_DIMENSION
     use :: core_constants_ids, only: PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
     implicit none (type, external)
 

@@ -12,8 +12,7 @@ submodule(app_ftcms) ftcms_setup
     use :: core_physical_constants, only:gravity_acceleration, reference_water_density
     use :: module_input, only:input_translator
     use :: core_interop_petscds, only: type_petscdm_hooks
-    use :: app_ftcms_darcy, only:PLANE_DIMENSION
-    use :: app_ftcms_closure, only: AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, AUX_SOURCE, &
+    use :: module_weak_form, only: AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, AUX_SOURCE, &
             AUX_TEMPERATURE_OLD, AUX_TEMPERATURE_OLDER, SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL, SLOT_INFLOW, &
             SLOT_POTENTIAL, SLOT_SEEPAGE
     use :: core_constants_ids, only: COEFFICIENT_EVALUATIONS_NODAL, COEFFICIENT_EVALUATIONS_QUADRATURE, COMP_TYPES_XZ_2D, &
@@ -597,8 +596,8 @@ contains
         PetscScalar, pointer :: raw(:)
         PetscInt :: cell, c_start, c_end, offset, material
         PetscErrorCode :: ierr
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION), conductivity(PLANE_DIMENSION, PLANE_DIMENSION)
-        integer(int32) :: slot, k
+        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        integer(int32) :: slot
         logical :: ok
 
         call DMGetLocalSection(self%aux_dm, section, ierr)
@@ -612,12 +611,7 @@ contains
             if (slot == 0 .and. size(self%material_ids) == 1) slot = 1
             if (slot == 0) error stop "A mesh cell carries a region no material of Basic.json defines"
 
-            conductivity = 0.0_real64
-            do k = 1, PLANE_DIMENSION
-                conductivity(k, k) = self%physics%get_saturated_conductivity(slot)
-            end do
-            ! A run without gravity still needs the mobility's units.
-            call invert_mobility(conductivity, self%density, gravity_acceleration, inverse_mobility, ok)
+            call self%physics%compute_inverse_mobility(slot, inverse_mobility, ok)
             if (.not. ok) error stop "An impermeable region is a different model, not a small conductivity"
 
             call PetscSectionGetFieldOffset(section, cell, AUX_INVERSE_MOBILITY - 1, offset, ierr)
@@ -630,36 +624,21 @@ contains
         call VecRestoreArray(self%auxiliary, raw, ierr)
     end subroutine store_materials
 
-    !> \(\Lambda^{-1}=\rho g\,K^{-1}\), row major, from a saturated conductivity \(K\) in m/s.
-    !>
-    !> Fails by returning `ok = .false.` on a nonpositive density or gravity, or
-    !> a tensor that is not symmetric positive definite.
-    subroutine invert_mobility(conductivity, density, gravity_magnitude, inverse_mobility, ok)
-        implicit none (type, external)
-        real(real64), intent(in) :: conductivity(PLANE_DIMENSION, PLANE_DIMENSION)
-        real(real64), intent(in) :: density
-        real(real64), intent(in) :: gravity_magnitude
-        real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        logical, intent(inout) :: ok
+    module procedure cell_coefficients
+        PetscSection :: section
+        PetscScalar, pointer :: raw(:)
+        PetscInt :: offset
+        PetscErrorCode :: ierr
 
-        real(real64) :: determinant, weight, asymmetry, scale
-
-        ok = .false.
-        if (density <= 0.0_real64 .or. gravity_magnitude <= 0.0_real64) return
-        scale = maxval(abs(conductivity))
-        if (scale <= 0.0_real64) return
-        asymmetry = abs(conductivity(1, 2) - conductivity(2, 1))
-        if (asymmetry > 1.0e-12_real64*scale) return
-        determinant = conductivity(1, 1)*conductivity(2, 2) - conductivity(1, 2)*conductivity(2, 1)
-        if (conductivity(1, 1) <= 0.0_real64 .or. conductivity(2, 2) <= 0.0_real64) return
-        if (determinant <= 0.0_real64) return
-        weight = density*gravity_magnitude/determinant
-        inverse_mobility(1) = weight*conductivity(2, 2)
-        inverse_mobility(2) = -weight*conductivity(1, 2)
-        inverse_mobility(3) = -weight*conductivity(2, 1)
-        inverse_mobility(4) = weight*conductivity(1, 1)
-        ok = .true.
-    end subroutine invert_mobility
+        call DMGetLocalSection(self%aux_dm, section, ierr)
+        if (ierr == 0) call VecGetArrayRead(self%accepted_auxiliary, raw, ierr)
+        if (ierr /= 0) error stop "PETSc could not read the auxiliary vector"
+        call PetscSectionGetFieldOffset(section, cell, AUX_MATERIAL - 1, offset, ierr)
+        slot = nint(raw(offset + 1), int32)
+        call PetscSectionGetFieldOffset(section, cell, AUX_INVERSE_MOBILITY - 1, offset, ierr)
+        inverse_mobility = raw(offset + 1:offset + PLANE_DIMENSION**2)
+        call VecRestoreArrayRead(self%accepted_auxiliary, raw, ierr)
+    end procedure cell_coefficients
 
     !> Register every condition of `Conditions.json` in the role its space gives it.
     !>
@@ -694,14 +673,16 @@ contains
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_POTENTIAL, boundary_id)
                     else
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_ESSENTIAL_POTENTIAL, boundary_id)
-                        call add_essential(self, slot)
+                        call register_essential(self, slot, SLOT_ESSENTIAL_POTENTIAL, field_of(self, id, ROLE_POTENTIAL), &
+                                                boundary_label(id), boundary_id)
                     end if
                 case (CONDITION_FLUX)
                     if (mixed) then
                         if (.not. is_constant_flux(bc_kind)) call refuse(id, boundary_id)
                         slot = add_slot(self, id, condition, ROLE_FLUX, SLOT_ESSENTIAL_FLUX, boundary_id)
                         call record_facet_normals(self, boundary_id, slot)
-                        call add_essential(self, slot)
+                        call register_essential(self, slot, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), &
+                                                boundary_label(id), boundary_id)
                     else
                         slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_INFLOW, boundary_id)
                     end if
@@ -818,19 +799,6 @@ contains
                                               boundary_label(id), boundary_id)
     end function add_slot
 
-    !> Hand an essential slot to PETSc, which constrains its degrees of freedom.
-    subroutine add_essential(self, slot)
-        implicit none (type, external)
-        class(type_ftcms), intent(inout), target :: self
-        integer(int32), intent(in) :: slot
-
-        integer(c_int) :: cerr
-
-        cerr = 0
-        call self%physics%register_essential(transfer(self%dm%v, c_null_ptr), slot, boundary_name(slot), cerr)
-        if (cerr /= 0) error stop "PETSc rejected an essential boundary condition"
-    end subroutine add_essential
-
     !> Hand the registry the end points and outward unit normals of a boundary's local facets.
     !>
     !> The outward side is the one away from the facet's single cell.
@@ -908,7 +876,6 @@ contains
         PetscInt :: k
         PetscErrorCode :: ierr
         integer(int32) :: condition
-        integer(c_int) :: cerr
         integer(int32) :: boundary_id
 
         call DMCreateLabel(self%dm, CLOSED_LABEL, ierr)
@@ -927,10 +894,7 @@ contains
             call ISRestoreIndices(listed, points, ierr)
             call ISDestroy(listed, ierr)
         end do
-        cerr = 0
-        call self%physics%register_closed_boundary(transfer(self%dm%v, c_null_ptr), CLOSED_LABEL, 1_int32, &
-                                                   int(self%flux_field, int32), cerr)
-        if (cerr /= 0) error stop "PETSc rejected the closed boundary"
+        call register_closed_boundary(self, CLOSED_LABEL, 1_int32)
     end subroutine close_unlisted_boundary
 
     !> The boundary label of one equation: a copy of "Face Sets" for its conditions.
@@ -974,14 +938,6 @@ contains
             call ISDestroy(points, ierr)
         end do
     end subroutine copy_boundary_label
-
-    pure function boundary_name(slot) result(name)
-        implicit none (type, external)
-        integer(int32), intent(in) :: slot
-        character(len=24) :: name
-
-        write (name, '(a,i0)') "condition-", slot
-    end function boundary_name
 
     !> The uniform initial state, published as the accepted one.
     subroutine set_initial_state(self)
@@ -1169,8 +1125,8 @@ contains
         if (ierr /= 0) error stop "PETSc could not count the cells"
         call self%physics%allocate_points(self%volume%get_num_points(), int(c_end - c_start, int32))
         if (self%nodal_flux) then
-            call self%physics%install_nodal_flux(handles%dm, handles%aux_dm, handles%auxiliary, cerr)
-            if (cerr /= 0) error stop "PETSc rejected the nodal flux"
+            call install_nodal_flux(self, ierr)
+            if (ierr /= 0) error stop "PETSc rejected the nodal flux"
         end if
 
         context = c_null_ptr

@@ -28,11 +28,11 @@
 !>
 !> ## Ownership
 !>
-!> The closure, the boundary conditions and the nodal flux belong to the
-!> engine's physics, which PETSc reaches through the engine's own address: an
-!> engine must be a target and must not move between `initialize` and `destroy`.
+!> The weak form belongs to the engine, and PETSc reaches it through the engine's
+!> own address: an engine must be a target and must not move between
+!> `initialize` and `destroy`.
 module app_ftcms
-    use, intrinsic :: iso_c_binding, only: c_double, c_int32_t, c_null_ptr, c_ptr
+    use, intrinsic :: iso_c_binding, only: c_double, c_int, c_int32_t, c_null_ptr, c_ptr
     use :: petscsnes, only: dmclone, dmcreateds, dmcreateglobalvector, dmcreatelabel, dmcreatelocalvector, dmdestroy, &
             dmgetboundingbox, dmgetcoordinatedim, dmgetcoordinatedm, dmgetcoordinatesection, dmgetcoordinateslocal, &
             dmgetdimension, dmgetfield, dmgetglobalvector, dmgetlabel, dmgetlabelvalue, dmgetlocalsection, &
@@ -60,7 +60,7 @@ module app_ftcms
     use :: core_parallel_mpi, only: type_communicator
     use :: module_input, only:type_input
     use :: core_interop_petscfe_volume, only:type_face_assembler, type_volume_assembler
-    use :: app_ftcms_closure, only:MAX_BOUNDARY_SLOTS, type_ftcms_physics
+    use :: module_weak_form, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION, type_weak_form
     use :: governing_atmosphere, only:type_assimilation_controller
     use :: core_constants_ids, only: PHYSICS_TYPES_COUNT
     implicit none (type, external)
@@ -153,6 +153,24 @@ module app_ftcms
         type(c_ptr) :: auxiliary = c_null_ptr
     end type type_assembly_handles
 
+    !> What an essential callback of PETSc is called with.
+    type :: type_essential_context
+        private
+        !> The engine that registered the condition, and the condition's slot.
+        type(c_ptr) :: engine = c_null_ptr
+        integer(int32) :: slot = 0
+    end type type_essential_context
+
+    !> The reference quadrature the nodal Darcy term is integrated with.
+    type :: type_nodal_quadrature
+        private
+        !> PETSc's number of the first local cell.
+        integer(int32) :: first_cell = 0
+        !> Weights, and reference basis gradients at (e, i, q).
+        real(real64), allocatable :: weights(:)
+        real(real64), allocatable :: gradients(:, :, :)
+    end type type_nodal_quadrature
+
     type :: type_ftcms
         private
         !> The project the engine was built from.
@@ -192,7 +210,7 @@ module app_ftcms
         real(real64) :: initial_pressure = 0.0_real64
 
         !> The weak form and the cell and face loops that integrate it.
-        type(type_ftcms_physics) :: physics
+        type(type_weak_form) :: physics
         type(type_volume_assembler) :: volume
         type(type_face_assembler) :: faces
 
@@ -219,6 +237,9 @@ module app_ftcms
         Vec :: lower_bound
         Vec :: upper_bound
         logical :: nodal_flux = .false.
+        type(type_nodal_quadrature) :: nodal
+        !> The contexts of the essential conditions, by slot.
+        type(type_essential_context) :: essential(MAX_BOUNDARY_SLOTS)
 
         ! ---- Time ----
         !> Time of the accepted state, s.
@@ -355,6 +376,99 @@ module app_ftcms
             type(c_ptr), value :: context
             PetscErrorCode :: ierr
         end function assemble_jacobian
+
+        !> The closure slot and saturated inverse mobility of one cell, row major.
+        module subroutine cell_coefficients(self, cell, slot, inverse_mobility)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+            PetscInt, intent(in) :: cell
+            integer(int32), intent(inout) :: slot
+            real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        end subroutine cell_coefficients
+
+        ! ---- ftcms_boundary_registry ----
+
+        !> Register an essential slot of the weak form with PETSc.
+        module subroutine register_essential(self, slot, kind, field, label, label_value)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout), target :: self
+            integer(int32), intent(in) :: slot
+            !> `SLOT_ESSENTIAL_POTENTIAL` or `SLOT_ESSENTIAL_FLUX`.
+            integer(int32), intent(in) :: kind
+            !> Zero-based field number.
+            integer(int32), intent(in) :: field
+            !> The label and value of the condition's faces.
+            character(len=*), intent(in) :: label
+            integer(int32), intent(in) :: label_value
+        end subroutine register_essential
+
+        !> Hold every component of the flux field at zero on the faces of one label value.
+        module subroutine register_closed_boundary(self, label, label_value)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+            character(len=*), intent(in) :: label
+            integer(int32), intent(in) :: label_value
+        end subroutine register_closed_boundary
+
+        !> Essential value of a potential: the prescribed value in units of the unknown.
+        module function essential_potential(dim, time, x, num_components, u, ctx) &
+            bind(C, name="ftcms_bc_essential_potential") result(ierr)
+            implicit none (type, external)
+            PetscInt, value :: dim
+            PetscReal, value :: time
+            PetscReal, intent(in) :: x(*)
+            PetscInt, value :: num_components
+            PetscScalar, intent(inout) :: u(*)
+            type(c_ptr), value :: ctx
+            PetscErrorCode :: ierr
+        end function essential_potential
+
+        !> Essential normal flux of an H(div) field, \(\mathbf q=-q_\mathrm{in}\,\mathbf n\).
+        !>
+        !> Only the normal component reaches the facet degrees of freedom, so the
+        !> tangential part of the value is irrelevant.
+        module function essential_normal_flux(dim, time, x, num_components, u, ctx) &
+            bind(C, name="ftcms_bc_essential_normal_flux") result(ierr)
+            implicit none (type, external)
+            PetscInt, value :: dim
+            PetscReal, value :: time
+            PetscReal, intent(in) :: x(*)
+            PetscInt, value :: num_components
+            PetscScalar, intent(inout) :: u(*)
+            type(c_ptr), value :: ctx
+            PetscErrorCode :: ierr
+        end function essential_normal_flux
+
+        !> Essential zero of every component: the closed default of a mixed field.
+        module function essential_zero(dim, time, x, num_components, u, ctx) &
+            bind(C, name="ftcms_bc_essential_zero") result(ierr)
+            implicit none (type, external)
+            PetscInt, value :: dim
+            PetscReal, value :: time
+            PetscReal, intent(in) :: x(*)
+            PetscInt, value :: num_components
+            PetscScalar, intent(inout) :: u(*)
+            type(c_ptr), value :: ctx
+            PetscErrorCode :: ierr
+        end function essential_zero
+
+        ! ---- ftcms_nodal_flux ----
+
+        !> Integrate the nodal Darcy term of every local cell.
+        module subroutine install_nodal_flux(self, ierr)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+            PetscErrorCode, intent(inout) :: ierr
+        end subroutine install_nodal_flux
+
+        !> The cell-average liquid flux of the nodal form at the local solution, m/s.
+        module subroutine compute_nodal_cell_flux(self, cell, flux, ok)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+            PetscInt, intent(in) :: cell
+            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            logical, intent(inout) :: ok
+        end subroutine compute_nodal_cell_flux
 
         ! ---- ftcms_step ----
         module subroutine run_ftcms(self)

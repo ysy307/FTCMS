@@ -17,8 +17,6 @@ submodule(app_ftcms) ftcms_output
             FILE_FORMATS, OUTPUT_TYPES, type_config_output_manager
     use :: module_input, only:input_translator
     use :: core_interop_petscfe, only: type_petscfe_probe
-    use :: app_ftcms_darcy, only:PLANE_DIMENSION
-    use :: app_ftcms_closure, only:AUX_MATERIAL, AUX_INVERSE_MOBILITY
     use :: core_constants_ids, only: COMP_TYPES_XZ_2D, FILE_FORMATS_HDF5, FILE_FORMATS_NONE, OUTPUT_TYPES_FIELD, &
             OUTPUT_TYPES_HISTORY
     implicit none (type, external)
@@ -489,8 +487,7 @@ contains
             flux = self%flux_scale*values(:, 1)
             ok = cerr == 0
         else if (self%nodal_flux) then
-            call self%physics%compute_nodal_cell_flux(local, int(cell, c_int), flux, ok, cerr)
-            ok = ok .and. cerr == 0
+            call compute_nodal_cell_flux(self, cell, flux, ok)
         else if (self%pressure_field >= 0) then
             call self%physics%compute_darcy_flux(slot, sample(S_TEMPERATURE), sample(S_PRESSURE), temperature_gradient, &
                                                  pressure_gradient, inverse_mobility, flux, ok)
@@ -498,29 +495,6 @@ contains
         sample(S_FLUX_X) = flux(1)
         sample(S_FLUX_Z) = flux(2)
     end subroutine sample_state
-
-    !> The closure slot and saturated inverse mobility of one cell.
-    subroutine cell_coefficients(self, cell, slot, inverse_mobility)
-        implicit none (type, external)
-        class(type_ftcms), intent(inout) :: self
-        PetscInt, intent(in) :: cell
-        integer(int32), intent(inout) :: slot
-        real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-
-        PetscSection :: section
-        PetscScalar, pointer :: raw(:)
-        PetscInt :: offset
-        PetscErrorCode :: ierr
-
-        call DMGetLocalSection(self%aux_dm, section, ierr)
-        if (ierr == 0) call VecGetArrayRead(self%accepted_auxiliary, raw, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the auxiliary vector"
-        call PetscSectionGetFieldOffset(section, cell, AUX_MATERIAL - 1, offset, ierr)
-        slot = nint(raw(offset + 1), int32)
-        call PetscSectionGetFieldOffset(section, cell, AUX_INVERSE_MOBILITY - 1, offset, ierr)
-        inverse_mobility = raw(offset + 1:offset + PLANE_DIMENSION**2)
-        call VecRestoreArrayRead(self%accepted_auxiliary, raw, ierr)
-    end subroutine cell_coefficients
 
     !> Locate the observation points and open one file per requested variable.
     subroutine open_history(self)

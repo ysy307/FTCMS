@@ -6,7 +6,7 @@ submodule(app_ftcms) ftcms_step
     use, intrinsic :: iso_fortran_env, only: int64
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use :: stdlib_logger, only:global_logger
-    use :: app_ftcms_closure, only:AUX_TEMPERATURE_OLD, AUX_PRESSURE_OLD, AUX_TEMPERATURE_OLDER, AUX_PRESSURE_OLDER
+    use :: module_weak_form, only:AUX_TEMPERATURE_OLD, AUX_PRESSURE_OLD, AUX_TEMPERATURE_OLDER, AUX_PRESSURE_OLDER
     use :: module_boundary, only:BC_DATA_SIZE
     implicit none (type, external)
 
@@ -370,7 +370,7 @@ contains
         call VecGetArray(upper_local, upper_raw, ierr)
         if (ierr /= 0) error stop "PETSc could not open the variable bounds"
         do face = 1, self%num_seepage
-            call self%physics%get_boundary_data(self%seepage_slots(face), values)
+            call self%physics%read_boundary_data(self%seepage_slots(face), values)
             if (stratum_is_empty(self%dm, self%seepage_ids(face))) cycle
             call DMGetStratumIS(self%dm, "Face Sets", self%seepage_ids(face), facets, ierr)
             call ISGetIndices(facets, points, ierr)

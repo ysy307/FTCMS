@@ -43,10 +43,20 @@ target_sources(SOLVER_GOVERNING PRIVATE
     atmosphere/assimilation_controller.F90
     atmosphere/atmosphere.F90
     # ====================================================
-    # \
+    # 7. Weak Form
     # ====================================================
-
-
+    weak_form/plane.F90
+    weak_form/closure.F90
+    weak_form/history.F90
+    weak_form/boundary.F90
+    weak_form/nodal.F90
+    weak_form/weak_form_interface.F90
+    weak_form/weak_form_point.F90
+    weak_form/weak_form_lagrange.F90
+    weak_form/weak_form_advection.F90
+    weak_form/weak_form_face.F90
+    weak_form/weak_form_nodal.F90
+    weak_form/weak_form.F90
 )
 
 # ------------------------------------------------------------

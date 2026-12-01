@@ -1,6 +1,6 @@
 !> The water row with the pore pressure in a Lagrange space.
 !>
-!> The same storage rate as `ftcms_kernels`, with the pore pressure \(p_w\) in
+!> The same storage rate as `weak_form_point`, with the pore pressure \(p_w\) in
 !> \(H^1\) (P1 on a triangle, Q1 on a rectangle) instead of the RT0 flux and P0
 !> pressure pair:
 !>
@@ -14,7 +14,7 @@
 !> cell and \(\nabla p_l=(\partial p_l/\partial p_w)\nabla p_w+(\partial
 !> p_l/\partial T)\nabla T\). The closed boundary is the natural condition of
 !> this form and needs no constraint. A `nodal` field carries the storage here
-!> and its Darcy term in `ftcms_nodal_flux`.
+!> and its Darcy term in `weak_form_nodal`.
 !>
 !> ## What the primal form needs that the mixed one does not
 !>
@@ -24,7 +24,7 @@
 !> derivatives of \(\partial p_l/\partial p_w\) and \(\partial p_l/\partial T\).
 !> The closure publishes the first derivatives only; the second ones are
 !> central differences of them.
-submodule(app_ftcms_closure) ftcms_kernels_lagrange
+submodule(physics_governing_weak_form) weak_form_lagrange
     implicit none (type, external)
 
     ! Offsets of the central differences of the liquid-pressure tangents.
@@ -42,12 +42,14 @@ contains
 
         p = self%pressure_component
         rate = 0.0_real64
-        if (self%dt > 0.0_real64) rate = self%storage_rate(state, .false.)
+        if (state%transient) then
+            rate = self%history%compute_rate(CLOSURE_WATER, state%values(CLOSURE_WATER), state%point, state%cell)
+        end if
         f0(p) = (rate - state%source)*(self%length_scale/self%flux_scale)
         if (self%nodal_layout) return
 
-        flow = state%response%relative_conductivity*matmul(invert_inverse_mobility(state%inverse_mobility), &
-                                                           liquid_driver(self, state)) &
+        flow = state%values(CLOSURE_CONDUCTIVITY)*matmul(mobility_of(state%inverse_mobility, 1.0_real64), &
+                                                         liquid_driver(self, state)) &
                *(self%length_scale/self%flux_scale)
         f1(:, p) = flow
     end procedure add_lagrange_residual
@@ -66,48 +68,47 @@ contains
 
         t = self%temperature_component
         p = self%pressure_component
-        associate (tangents => state%tangents)
-            if (self%dt > 0.0_real64) then
-                g0(p, p) = tangents%dwater_dpressure*self%pressure_scale*self%length_scale*self%bdf(1) &
-                           /(self%dt*self%flux_scale)
-                if (t > 0) g0(p, t) = tangents%dwater_dtemperature*self%temperature_scale*self%length_scale*self%bdf(1) &
-                                      /(self%dt*self%flux_scale)
+        associate (slopes => state%slopes)
+            if (state%transient) then
+                g0(p, p) = slopes(tangent_pressure, CLOSURE_WATER)*self%pressure_scale*self%length_scale*state%lead &
+                           /(state%dt*self%flux_scale)
+                if (t > 0) g0(p, t) = slopes(tangent_temperature, CLOSURE_WATER)*self%temperature_scale &
+                                      *self%length_scale*state%lead/(state%dt*self%flux_scale)
             end if
             if (self%nodal_layout) return
 
             row_scale = self%length_scale/self%flux_scale
-            mobility = invert_inverse_mobility(state%inverse_mobility)
+            mobility = mobility_of(state%inverse_mobility, 1.0_real64)
             driver = liquid_driver(self, state)
             call add_value_block(self, state, mobility, driver, .true., row_scale, g2(:, p, p))
-            g3(:, :, p, p) = tangents%dliquid_dpressure*self%pressure_scale*state%response%relative_conductivity &
-                             *row_scale*mobility
+            g3(:, :, p, p) = slopes(tangent_pressure, CLOSURE_LIQUID_PRESSURE)*self%pressure_scale &
+                             *state%values(CLOSURE_CONDUCTIVITY)*row_scale*mobility
             if (t == 0) return
             call add_value_block(self, state, mobility, driver, .false., row_scale, g2(:, p, t))
-            g3(:, :, p, t) = tangents%dliquid_dtemperature*self%temperature_scale*state%response%relative_conductivity &
-                             *row_scale*mobility
+            g3(:, :, p, t) = slopes(tangent_temperature, CLOSURE_LIQUID_PRESSURE)*self%temperature_scale &
+                             *state%values(CLOSURE_CONDUCTIVITY)*row_scale*mobility
         end associate
     end procedure add_lagrange_jacobian
 
     module procedure compute_darcy_flux
-        real(real64) :: driver(PLANE_DIMENSION)
-        logical :: flow(NUM_PARTS)
+        real(real64) :: driver(PLANE_DIMENSION), values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES)
+        logical :: flow(NUM_CLOSURE_VALUES)
 
         flow = NO_PARTS
-        flow(PART_FLOW) = .true.
+        flow(CLOSURE_CONDUCTIVITY) = .true.
         ok = .false.
-        call self%closure%evaluate(self%free_point, slot, temperature, pressure, flow, .false., ok)
+        call self%closure%evaluate(self%free_point, slot, temperature, pressure, flow, .false., values, slopes, ok)
         if (.not. ok) return
-        associate (response => self%free_point%response)
-            driver = response%liquid_dpressure*pressure_gradient + response%liquid_dtemperature*temperature_gradient &
-                     - self%density*self%gravity
-            flux = -response%relative_conductivity*matmul(invert_inverse_mobility(inverse_mobility), driver)
-        end associate
+        driver = slopes(tangent_pressure, CLOSURE_LIQUID_PRESSURE)*pressure_gradient &
+                 + slopes(tangent_temperature, CLOSURE_LIQUID_PRESSURE)*temperature_gradient &
+                 - self%density*self%gravity
+        flux = -values(CLOSURE_CONDUCTIVITY)*matmul(mobility_of(inverse_mobility, 1.0_real64), driver)
     end procedure compute_darcy_flux
 
     !> \(\mathbf d=\nabla p_l-\rho_l\mathbf g\) at a point, Pa/m.
     function liquid_driver(self, state) result(driver)
         implicit none (type, external)
-        class(type_ftcms_physics), intent(in) :: self
+        class(type_weak_form), intent(in) :: self
         type(type_point_state), intent(in) :: state
         real(real64) :: driver(PLANE_DIMENSION)
 
@@ -116,8 +117,8 @@ contains
         temperature_gradient = 0.0_real64
         if (self%temperature_component > 0) temperature_gradient = self%temperature_scale*state%temperature_unknown_gradient
         pressure_gradient = self%pressure_scale*state%pressure_unknown_gradient
-        driver = state%response%liquid_dpressure*pressure_gradient &
-                 + state%response%liquid_dtemperature*temperature_gradient &
+        driver = state%slopes(tangent_pressure, CLOSURE_LIQUID_PRESSURE)*pressure_gradient &
+                 + state%slopes(tangent_temperature, CLOSURE_LIQUID_PRESSURE)*temperature_gradient &
                  - self%density*self%gravity
     end function liquid_driver
 
@@ -128,7 +129,7 @@ contains
     !> closure refuses at an offset leaves them zero.
     subroutine add_value_block(self, state, mobility, driver, in_pressure, row_scale, block)
         implicit none (type, external)
-        class(type_ftcms_physics), intent(inout) :: self
+        class(type_weak_form), intent(inout) :: self
         type(type_point_state), intent(in) :: state
         real(real64), intent(in) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
         real(real64), intent(in) :: driver(PLANE_DIMENSION)
@@ -149,13 +150,13 @@ contains
             step = HESSIAN_PRESSURE_STEP
             call read_liquid_slopes(self, state%slot, state%temperature, state%pressure + step, ahead, ok)
             if (ok) call read_liquid_slopes(self, state%slot, state%temperature, state%pressure - step, behind, ok)
-            dlog_conductivity = state%tangents%dlog_conductivity_dpressure
+            dlog_conductivity = state%slopes(tangent_pressure, CLOSURE_CONDUCTIVITY)
             unit = self%pressure_scale
         else
             step = HESSIAN_TEMPERATURE_STEP
             call read_liquid_slopes(self, state%slot, state%temperature + step, state%pressure, ahead, ok)
             if (ok) call read_liquid_slopes(self, state%slot, state%temperature - step, state%pressure, behind, ok)
-            dlog_conductivity = state%tangents%dlog_conductivity_dtemperature
+            dlog_conductivity = state%slopes(tangent_temperature, CLOSURE_CONDUCTIVITY)
             unit = self%temperature_scale
         end if
         if (ok) then
@@ -166,7 +167,7 @@ contains
         if (self%temperature_component > 0) temperature_gradient = self%temperature_scale*state%temperature_unknown_gradient
         pressure_gradient = self%pressure_scale*state%pressure_unknown_gradient
         change = slope_pressure*pressure_gradient + slope_temperature*temperature_gradient
-        block = state%response%relative_conductivity &
+        block = state%values(CLOSURE_CONDUCTIVITY) &
                 *(dlog_conductivity*matmul(mobility, driver) + matmul(mobility, change)) &
                 *unit*row_scale
     end subroutine add_value_block
@@ -174,29 +175,16 @@ contains
     !> \((\partial p_l/\partial p_w,\partial p_l/\partial T)\) at one state: the phase split alone.
     subroutine read_liquid_slopes(self, slot, temperature, pressure, slopes, ok)
         implicit none (type, external)
-        class(type_ftcms_physics), intent(inout) :: self
+        class(type_weak_form), intent(inout) :: self
         integer(int32), intent(in) :: slot
         real(real64), intent(in) :: temperature, pressure
         real(real64), intent(inout) :: slopes(2)
         logical, intent(inout) :: ok
 
-        call self%closure%evaluate(self%free_point, slot, temperature, pressure, NO_PARTS, .false., ok)
-        if (ok) slopes = [self%free_point%response%liquid_dpressure, self%free_point%response%liquid_dtemperature]
+        real(real64) :: values(NUM_CLOSURE_VALUES), all_slopes(2, NUM_CLOSURE_SLOPES)
+
+        call self%closure%evaluate(self%free_point, slot, temperature, pressure, NO_PARTS, .false., values, all_slopes, ok)
+        if (ok) slopes = all_slopes(:, CLOSURE_LIQUID_PRESSURE)
     end subroutine read_liquid_slopes
 
-    !> \(\mathbf M=\mathbf\Lambda^{-1}\) of a row-major inverse mobility.
-    pure function invert_inverse_mobility(inverse_mobility) result(mobility)
-        implicit none (type, external)
-        real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
-
-        real(real64) :: determinant
-
-        determinant = inverse_mobility(1)*inverse_mobility(4) - inverse_mobility(2)*inverse_mobility(3)
-        mobility(1, 1) = inverse_mobility(4)/determinant
-        mobility(1, 2) = -inverse_mobility(2)/determinant
-        mobility(2, 1) = -inverse_mobility(3)/determinant
-        mobility(2, 2) = inverse_mobility(1)/determinant
-    end function invert_inverse_mobility
-
-end submodule ftcms_kernels_lagrange
+end submodule weak_form_lagrange

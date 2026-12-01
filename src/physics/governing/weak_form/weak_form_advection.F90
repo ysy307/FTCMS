@@ -19,7 +19,7 @@
 !> \(\nabla p_w\). The dependence of \(C_l\), \(k_r\) and the liquid-pressure
 !> slopes on the state is not differentiated: it is second order in the
 !> advection, which is small against conduction in these soils.
-submodule(app_ftcms_closure) ftcms_kernels_advection
+submodule(physics_governing_weak_form) weak_form_advection
     implicit none (type, external)
 
 contains
@@ -68,33 +68,29 @@ contains
     !> The flux, its slopes and \(C_l\) at one point, from the closure the point holds.
     subroutine read_advection_point(self, state, point)
         implicit none (type, external)
-        class(type_ftcms_physics), intent(in) :: self
+        class(type_weak_form), intent(in) :: self
         type(type_point_state), intent(in) :: state
         type(type_advection_point), intent(inout) :: point
 
         real(real64) :: pressure_gradient(PLANE_DIMENSION)
-        real(real64) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION), inverse(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64) :: determinant
+        real(real64) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
 
         point = type_advection_point()
-        associate (response => state%response)
-            point%capacity = response%liquid_heat_capacity
+        associate (dliquid => state%slopes(:, CLOSURE_LIQUID_PRESSURE))
+            point%capacity = state%values(CLOSURE_CARRIED)
             point%temperature_gradient = self%temperature_scale*state%temperature_unknown_gradient
             if (self%flux_component > 0) then
                 point%flux = self%flux_scale*state%flux_unknown
                 return
             end if
             pressure_gradient = self%pressure_scale*state%pressure_unknown_gradient
-            inverse = state%inverse_mobility
-            determinant = inverse(1)*inverse(4) - inverse(2)*inverse(3)
-            mobility = response%relative_conductivity*reshape([inverse(4), -inverse(3), -inverse(2), inverse(1)], &
-                                                              [PLANE_DIMENSION, PLANE_DIMENSION])/determinant
-            point%flux = -matmul(mobility, response%liquid_dpressure*pressure_gradient &
-                                 + response%liquid_dtemperature*point%temperature_gradient &
+            mobility = mobility_of(state%inverse_mobility, state%values(CLOSURE_CONDUCTIVITY))
+            point%flux = -matmul(mobility, dliquid(tangent_pressure)*pressure_gradient &
+                                 + dliquid(tangent_temperature)*point%temperature_gradient &
                                  - self%density*self%gravity)
-            point%dflux_dpressure_gradient = -response%liquid_dpressure*mobility
-            point%dflux_dtemperature_gradient = -response%liquid_dtemperature*mobility
+            point%dflux_dpressure_gradient = -dliquid(tangent_pressure)*mobility
+            point%dflux_dtemperature_gradient = -dliquid(tangent_temperature)*mobility
         end associate
     end subroutine read_advection_point
 
-end submodule ftcms_kernels_advection
+end submodule weak_form_advection
