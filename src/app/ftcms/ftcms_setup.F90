@@ -288,7 +288,7 @@ contains
 
         self%flux_scale = 0.0_real64
         do m = 1, size(self%material_ids)
-            self%flux_scale = max(self%flux_scale, closure_saturated_conductivity(m))
+            self%flux_scale = max(self%flux_scale, self%physics%get_saturated_conductivity(m))
         end do
 
         self%density = reference_water_density
@@ -393,7 +393,6 @@ contains
         call PetscFEDestroy(first, ierr)
 
         call DMCreateDS(self%dm, ierr)
-        if (ierr == 0) call DMGetDS(self%dm, self%ds, ierr)
         if (ierr /= 0) error stop "PETSc could not build the discrete system"
     end subroutine build_fields
 
@@ -557,15 +556,6 @@ contains
         if (ierr /= 0) error stop "PETSc could not build the auxiliary vector"
 
         call store_materials(self)
-        ! A potential the run does not solve for stays at its fixed value.
-        if (self%temperature_field < 0) then
-            call fill_aux_field(self%aux_dm, self%auxiliary, AUX_TEMPERATURE_OLD, self%fixed_temperature)
-            call fill_aux_field(self%aux_dm, self%auxiliary, AUX_TEMPERATURE_OLDER, self%fixed_temperature)
-        end if
-        if (self%pressure_field < 0) then
-            call fill_aux_field(self%aux_dm, self%auxiliary, AUX_PRESSURE_OLD, self%fixed_pressure)
-            call fill_aux_field(self%aux_dm, self%auxiliary, AUX_PRESSURE_OLDER, self%fixed_pressure)
-        end if
 
         call DMCreateLocalVector(self%aux_dm, self%accepted_auxiliary, ierr)
         if (ierr == 0) call VecCopy(self%auxiliary, self%accepted_auxiliary, ierr)
@@ -640,31 +630,36 @@ contains
         call VecRestoreArray(self%auxiliary, raw, ierr)
     end subroutine store_materials
 
-    !> Set every degree of freedom of auxiliary field `field` to `value`.
-    subroutine fill_aux_field(dm, vec, field, value)
+    !> \(\Lambda^{-1}=\rho g\,K^{-1}\), row major, from a saturated conductivity \(K\) in m/s.
+    !>
+    !> Fails by returning `ok = .false.` on a nonpositive density or gravity, or
+    !> a tensor that is not symmetric positive definite.
+    subroutine invert_mobility(conductivity, density, gravity_magnitude, inverse_mobility, ok)
         implicit none (type, external)
-        DM, intent(in) :: dm
-        Vec, intent(inout) :: vec
-        integer(int32), intent(in) :: field
-        real(real64), intent(in) :: value
+        real(real64), intent(in) :: conductivity(PLANE_DIMENSION, PLANE_DIMENSION)
+        real(real64), intent(in) :: density
+        real(real64), intent(in) :: gravity_magnitude
+        real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        logical, intent(inout) :: ok
 
-        PetscSection :: section
-        PetscScalar, pointer :: raw(:)
-        PetscInt :: point, p_start, p_end, offset, components
-        PetscErrorCode :: ierr
+        real(real64) :: determinant, weight, asymmetry, scale
 
-        call DMGetLocalSection(dm, section, ierr)
-        if (ierr == 0) call PetscSectionGetChart(section, p_start, p_end, ierr)
-        if (ierr == 0) call VecGetArray(vec, raw, ierr)
-        if (ierr /= 0) error stop "PETSc could not open an auxiliary vector"
-        do point = p_start, p_end - 1
-            call PetscSectionGetFieldDof(section, point, field - 1, components, ierr)
-            if (components <= 0) cycle
-            call PetscSectionGetFieldOffset(section, point, field - 1, offset, ierr)
-            raw(offset + 1:offset + components) = value
-        end do
-        call VecRestoreArray(vec, raw, ierr)
-    end subroutine fill_aux_field
+        ok = .false.
+        if (density <= 0.0_real64 .or. gravity_magnitude <= 0.0_real64) return
+        scale = maxval(abs(conductivity))
+        if (scale <= 0.0_real64) return
+        asymmetry = abs(conductivity(1, 2) - conductivity(2, 1))
+        if (asymmetry > 1.0e-12_real64*scale) return
+        determinant = conductivity(1, 1)*conductivity(2, 2) - conductivity(1, 2)*conductivity(2, 1)
+        if (conductivity(1, 1) <= 0.0_real64 .or. conductivity(2, 2) <= 0.0_real64) return
+        if (determinant <= 0.0_real64) return
+        weight = density*gravity_magnitude/determinant
+        inverse_mobility(1) = weight*conductivity(2, 2)
+        inverse_mobility(2) = -weight*conductivity(1, 2)
+        inverse_mobility(3) = -weight*conductivity(2, 1)
+        inverse_mobility(4) = weight*conductivity(1, 1)
+        ok = .true.
+    end subroutine invert_mobility
 
     !> Register every condition of `Conditions.json` in the role its space gives it.
     !>
@@ -1035,7 +1030,7 @@ contains
         if (ierr /= 0) error stop "PETSc could not set the initial state"
 
         self%time = self%start_time
-        call set_boundary_time(self%time)
+        call self%physics%set_time(self%time)
         call publish_accepted_state(self, ierr)
         ! The initial state is its own history.
         if (ierr == 0) call publish_accepted_state(self, ierr)
@@ -1114,11 +1109,10 @@ contains
     !> residual-norm search shrinks steps that reduce the error.
     subroutine build_solver(self)
         implicit none (type, external)
-        class(type_ftcms), intent(inout) :: self
+        class(type_ftcms), intent(inout), target :: self
 
         PetscErrorCode :: ierr
         character(len=16) :: count
-        type(type_petscdm_hooks) :: hooks
         character(len=:), allocatable :: petsc_options
         integer(int32) :: max_iterations
 
@@ -1141,23 +1135,136 @@ contains
         call SNESCreate(PETSC_COMM_WORLD, self%snes, ierr)
         if (ierr == 0) call SNESSetOptionsPrefix(self%snes, SOLVER_PREFIX, ierr)
         if (ierr == 0) call SNESSetDM(self%snes, self%dm, ierr)
-        call hooks%initialize(transfer(self%dm%v, c_null_ptr))
-        if (ierr == 0) call hooks%set_snes_local_fem(.false., ierr)
         if (ierr == 0) call SNESSetFromOptions(self%snes, ierr)
         if (ierr /= 0) error stop "PETSc could not set up the nonlinear solver"
+        call install_assembly(self)
         if (self%num_seepage > 0) then
             call VecDuplicate(self%solution, self%lower_bound, ierr)
             if (ierr == 0) call VecDuplicate(self%solution, self%upper_bound, ierr)
             if (ierr /= 0) error stop "PETSc could not create the variable bounds"
         end if
-
-        if (self%nodal_flux) then
-            call install_nodal_flux(self%dm, self%aux_dm, self%auxiliary, self%pressure_scale, &
-                                    self%temperature_scale, self%flux_scale, self%length_scale, &
-                                    self%density, self%gravity, ierr)
-            if (ierr /= 0) error stop "PETSc rejected the nodal flux"
-        end if
     end subroutine build_solver
+
+    !> Size the assembly to the discretisation and hand it to the nonlinear solver.
+    !>
+    !> The callbacks' context is this engine, which therefore must not move while
+    !> the solver lives.
+    subroutine install_assembly(self)
+        implicit none (type, external)
+        class(type_ftcms), intent(inout), target :: self
+
+        type(type_assembly_handles) :: handles
+        type(type_petscdm_hooks) :: hooks
+        type(c_ptr) :: context
+        PetscInt :: c_start, c_end
+        PetscErrorCode :: ierr
+        integer(c_int) :: cerr
+
+        handles = handles_of(self)
+        cerr = 0
+        call self%volume%initialize(handles%dm, cerr, handles%aux_dm)
+        if (cerr == 0) call self%faces%initialize(handles%dm, cerr, handles%aux_dm)
+        if (cerr /= 0) error stop "The assembly does not support this discretisation"
+        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
+        if (ierr /= 0) error stop "PETSc could not count the cells"
+        call self%physics%allocate_points(self%volume%get_num_points(), int(c_end - c_start, int32))
+        if (self%nodal_flux) then
+            call self%physics%install_nodal_flux(handles%dm, handles%aux_dm, handles%auxiliary, cerr)
+            if (cerr /= 0) error stop "PETSc rejected the nodal flux"
+        end if
+
+        context = c_null_ptr
+        select type (engine => self)
+        type is (type_ftcms)
+            context = c_loc(engine)
+        class default
+            error stop "The assembly is installed on a type_ftcms"
+        end select
+        call hooks%initialize(handles%dm)
+        call hooks%set_snes_local_boundary(c_funloc(insert_essential), context, cerr)
+        if (cerr == 0) call hooks%set_snes_local_residual(c_funloc(assemble_residual), context, cerr)
+        if (cerr == 0) call hooks%set_snes_local_jacobian(c_funloc(assemble_jacobian), context, cerr)
+        if (cerr /= 0) error stop "PETSc rejected the assembly callbacks"
+    end subroutine install_assembly
+
+    !> The C handles of the DMs and of the auxiliary vector an assembly reads.
+    function handles_of(self) result(handles)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        type(type_assembly_handles) :: handles
+
+        handles%dm = transfer(self%dm%v, c_null_ptr)
+        handles%aux_dm = transfer(self%aux_dm%v, c_null_ptr)
+        handles%auxiliary = transfer(self%auxiliary%v, c_null_ptr)
+    end function handles_of
+
+    module procedure insert_essential
+        type(type_ftcms), pointer :: engine
+        Vec :: local
+        PetscScalar, pointer :: raw(:)
+        integer(int32) :: k
+
+        call c_f_pointer(context, engine)
+        ierr = 0
+        if (size(engine%essential_dofs) == 0) return
+        local%v = transfer(local_x, local%v)
+        call VecGetArray(local, raw, ierr)
+        if (ierr /= 0) return
+        do k = 1, size(engine%essential_dofs, kind=int32)
+            raw(engine%essential_dofs(k)) = engine%essential_values(k)
+        end do
+        call VecRestoreArray(local, raw, ierr)
+    end procedure insert_essential
+
+    module procedure assemble_residual
+        type(type_ftcms), pointer :: engine
+        type(type_assembly_handles) :: handles
+        logical :: ok
+
+        call c_f_pointer(context, engine)
+        handles = handles_of(engine)
+        ierr = 0
+        ok = .true.
+        if (.not. c_associated(dm, handles%dm)) error stop "The assembly was installed for a different mesh"
+        call engine%volume%compute_residual(engine%physics, local_x, local_f, ok, ierr, handles%auxiliary)
+        if (ierr == 0) call engine%physics%compute_boundary_residual(engine%faces, local_x, local_f, ok, ierr, &
+                                                                     handles%auxiliary)
+    end procedure assemble_residual
+
+    module procedure assemble_jacobian
+        type(type_ftcms), pointer :: engine
+
+        call c_f_pointer(context, engine)
+        ierr = 0
+        call fill_jacobian(engine, dm, local_x, preconditioner, ierr)
+        if (ierr == 0 .and. .not. c_associated(jacobian, preconditioner)) then
+            call fill_jacobian(engine, dm, local_x, jacobian, ierr)
+        end if
+    end procedure assemble_jacobian
+
+    !> Overwrite one matrix with the Jacobian at a local state, assembled.
+    subroutine fill_jacobian(engine, dm, local_x, matrix, ierr)
+        implicit none (type, external)
+        type(type_ftcms), intent(inout) :: engine
+        type(c_ptr), intent(in) :: dm
+        type(c_ptr), intent(in) :: local_x
+        type(c_ptr), intent(in) :: matrix
+        PetscErrorCode, intent(inout) :: ierr
+
+        Mat :: target_matrix
+        type(type_assembly_handles) :: handles
+        logical :: ok
+
+        handles = handles_of(engine)
+        ok = .true.
+        if (.not. c_associated(dm, handles%dm)) error stop "The assembly was installed for a different mesh"
+        target_matrix%v = transfer(matrix, target_matrix%v)
+        call MatZeroEntries(target_matrix, ierr)
+        ! The boundary terms are left unassembled: the volume terms that follow finish the matrix.
+        if (ierr == 0) call engine%physics%compute_boundary_jacobian(engine%faces, local_x, matrix, ok, ierr, &
+                                                                     handles%auxiliary)
+        if (ierr == 0) call engine%volume%compute_jacobian(engine%physics, local_x, matrix, ok, ierr, handles%auxiliary)
+    end subroutine fill_jacobian
 
     !> Insert `-key value` pairs under the solver prefix, where not already set.
     subroutine insert_prefixed_options(options)
@@ -1303,16 +1410,11 @@ contains
         class(type_ftcms), intent(inout) :: self
 
         PetscErrorCode :: ierr
-        integer(int32) :: b
 
         if (.not. self%ready) return
         if (self%assimilation_enabled) call self%assimilation%destroy()
         call destroy_output(self)
-        if (self%nodal_flux) call clear_nodal_flux()
         call SNESDestroy(self%snes, ierr)
-        do b = 1, self%num_boundary_auxiliary
-            call VecDestroy(self%boundary_auxiliary(b), ierr)
-        end do
         call VecDestroy(self%accepted_auxiliary, ierr)
         call VecDestroy(self%auxiliary, ierr)
         call VecDestroy(self%local_solution, ierr)
@@ -1328,8 +1430,9 @@ contains
         call VecDestroy(self%solution, ierr)
         call DMDestroy(self%aux_dm, ierr)
         call DMDestroy(self%dm, ierr)
-        call clear_boundary_registry()
-        call clear_closure()
+        call self%faces%destroy()
+        call self%volume%destroy()
+        call self%physics%destroy()
         call self%input%destroy_mesh()
         self%ready = .false.
     end subroutine destroy_ftcms

@@ -51,30 +51,20 @@ contains
         call self%properties%mark_initialized()
     end subroutine initialize_evaporation_model
 
-    subroutine calc_latent_heat_vaporization(self, temperature, latent_heat, dlatent_heat_dT)
+    subroutine calc_latent_heat_vaporization(self, state, latent_heat, dlatent_heat_dT)
         implicit none (type, external)
         class(type_evaporation), intent(in) :: self
-        real(real64), intent(in) :: temperature
+        type(type_state), intent(in) :: state
         real(real64), intent(inout) :: latent_heat
         !> \(\mathrm{d}L_v/\mathrm{d}T\) along the saturation line, J/(kg K); overwritten on exit when present
         real(real64), intent(inout), optional :: dlatent_heat_dT
 
-        real(real64) :: temperature_K
+        real(real64) :: temperature
 
         if (self%properties%has_iapws()) then
-            call self%properties%shift_temperature_absolute(temperature, temperature_K)
-            ! The saturation line of IAPWS-97 runs from the triple to the
-            ! critical point; outside it the latent heat is held at the bound,
-            ! as every other saturated-vapour property of the closure is.
-            if (temperature_K < water_triple_point_temperature .or. &
-                temperature_K > water_critical_point_temperature) then
-                temperature_K = min(max(temperature_K, water_triple_point_temperature), water_critical_point_temperature)
-                call self%properties%calc_latent_heat_saturation(temperature_K, latent_heat)
-                if (present(dlatent_heat_dT)) dlatent_heat_dT = 0.0_real64
-            else
-                call self%properties%calc_latent_heat_saturation(temperature_K, latent_heat, dlatent_heat_dT)
-            end if
+            call self%properties%calc_latent_heat(state, latent_heat, dlatent_heat_dT)
         else
+            call state%get(temperature=temperature)
             latent_heat = 2.501e6_real64 - 2369.2_real64 * temperature
             if (present(dlatent_heat_dT)) dlatent_heat_dT = -2369.2_real64
         end if
@@ -90,8 +80,7 @@ contains
         real(real64) :: temperature, temperature_K
         real(real64) :: pressure
 
-        call state%get(temperature=temperature)
-        call state%get(pressure=pressure)
+        call state%get(temperature=temperature, pressure=pressure)
 
         if (pressure >= 0.0_real64) then
             relative_humidity = 1.0_real64
@@ -264,12 +253,8 @@ contains
         real(real64) :: rho_w, drho_w_dP, drho_w_dT
         real(real64) :: ratio, dratio_dP, dratio_dT
 
-        call state%get(temperature=temperature)
-        call state%get(pressure=pressure)
-        call state%get(air_content=air_content)
-        call state%get(dQa_dP=d_air_content_dP)
-        call state%get(dQa_dT=d_air_content_dT)
-        call state%get(relative_humidity=rh)
+        call state%get(temperature=temperature, pressure=pressure, air_content=air_content, &
+                       dQa_dP=d_air_content_dP, dQa_dT=d_air_content_dT, relative_humidity=rh)
         call self%properties%shift_temperature_absolute(temperature, temperature_K)
 
         if (pressure >= 0.0_real64) then

@@ -1,5 +1,3 @@
-#include <petsc/finclude/petscsys.h>
-
 !> The boundary conditions of `Conditions.json`: boundary integrands and PETSc's
 !> essential callbacks.
 !>
@@ -24,7 +22,7 @@
 !> \(f_0^\partial=-q_\mathrm{in}\,s_\mathrm{row}\) and
 !> \(g_0^\partial=-(\partial q_\mathrm{in}/\partial u)\,s_u\,s_\mathrm{row}\).
 submodule(app_ftcms_closure) ftcms_boundary_registry
-    use, intrinsic :: iso_c_binding, only: c_loc, c_f_pointer, c_funloc
+    use, intrinsic :: iso_c_binding, only: c_f_pointer, c_funloc, c_loc
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     use :: core_interop_petscds, only: type_petscdm_hooks
     use :: core_constants_ids, only: PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
@@ -152,7 +150,6 @@ contains
     !> assembled, so Newton sees it lagged in \(T\).
     module procedure compute_face_residual
         type(type_bc_result) :: result
-        type(type_closure_response) :: response
         real(real64) :: values(BC_DATA_SIZE), temperature
         integer(int32) :: material, d
 
@@ -171,14 +168,18 @@ contains
                 if (self%temperature_component > 0) temperature = self%temperature_scale*u(self%temperature_component)
                 material = nint(a(A_MATERIAL), int32)
                 ok = .false.
-                call self%closure%evaluate(material, temperature, result%get_prescribed_value(), response, ok)
+                ! The liquid pressure comes with the phase split: no part of the response is read.
+                call self%closure%evaluate(self%free_point, material, temperature, result%get_prescribed_value(), NO_PARTS, &
+                                           .false., ok)
                 if (.not. ok) then
                     call self%note_fault(material, temperature, result%get_prescribed_value())
-                    f0(entry%component:entry%component + PLANE_DIMENSION - 1) = ieee_value(1.0_real64, ieee_quiet_nan)
+                    f0(self%flux_component:self%flux_component + PLANE_DIMENSION - 1) = &
+                        ieee_value(1.0_real64, ieee_quiet_nan)
                     return
                 end if
                 do d = 1, PLANE_DIMENSION
-                    f0(entry%component + d - 1) = response%liquid_pressure*normal(d)/self%pressure_scale
+                    f0(self%flux_component + d - 1) = self%free_point%response%liquid_pressure*normal(d) &
+                                                      /self%pressure_scale
                 end do
             case default
                 error stop "An essential slot has no boundary integrand"
@@ -203,8 +204,8 @@ contains
 
         do slot = 1, self%num_slots
             if (.not. self%is_natural(slot)) cycle
-            call faces%compute_residual(dm, self, slot, self%slots(slot)%label, self%slots(slot)%label_value, &
-                                        local_x, local_f, ok, ierr, aux_dm, local_a)
+            call faces%compute_residual(self, slot, self%slots(slot)%label, self%slots(slot)%label_value, &
+                                        local_x, local_f, ok, ierr, local_a)
             if (ierr /= 0) return
         end do
     end procedure compute_boundary_residual
@@ -214,8 +215,8 @@ contains
 
         do slot = 1, self%num_slots
             if (self%slots(slot)%kind /= SLOT_INFLOW) cycle
-            call faces%compute_jacobian(dm, self, slot, self%slots(slot)%label, self%slots(slot)%label_value, &
-                                        local_x, matrix, ok, ierr, aux_dm, local_a)
+            call faces%compute_jacobian(self, slot, self%slots(slot)%label, self%slots(slot)%label_value, &
+                                        local_x, matrix, ok, ierr, local_a)
             if (ierr /= 0) return
         end do
     end procedure compute_boundary_jacobian
@@ -250,18 +251,7 @@ contains
 
     ! ---- PETSc essential callbacks ----
 
-    !> Essential value of a potential: the prescribed value in units of the unknown.
-    function essential_potential(dim, time, x, num_components, u, ctx) &
-        bind(C, name="ftcms_bc_essential_potential") result(ierr)
-        implicit none (type, external)
-        PetscInt, value :: dim
-        PetscReal, value :: time
-        PetscReal, intent(in) :: x(*)
-        PetscInt, value :: num_components
-        PetscScalar, intent(inout) :: u(*)
-        type(c_ptr), value :: ctx
-        PetscErrorCode :: ierr
-
+    module procedure essential_potential
         type(type_boundary_slot), pointer :: entry
         type(type_ftcms_physics), pointer :: owner
         type(type_bc_result) :: result
@@ -271,24 +261,9 @@ contains
         call owner%evaluate_slot(entry%slot, 0.0_real64, result)
         u(1) = result%get_prescribed_value()/entry%unknown_scale
         ierr = 0
-    end function essential_potential
+    end procedure essential_potential
 
-    !> Essential normal flux of an H(div) field, \(\mathbf q=-q_\mathrm{in}\,\mathbf n\).
-    !>
-    !> Only the normal component reaches the facet degrees of freedom, so the
-    !> tangential part of the value is irrelevant. The outward normal at `x` is
-    !> that of the slot's facet nearest to `x`.
-    function essential_normal_flux(dim, time, x, num_components, u, ctx) &
-        bind(C, name="ftcms_bc_essential_normal_flux") result(ierr)
-        implicit none (type, external)
-        PetscInt, value :: dim
-        PetscReal, value :: time
-        PetscReal, intent(in) :: x(*)
-        PetscInt, value :: num_components
-        PetscScalar, intent(inout) :: u(*)
-        type(c_ptr), value :: ctx
-        PetscErrorCode :: ierr
-
+    module procedure essential_normal_flux
         type(type_boundary_slot), pointer :: entry
         type(type_ftcms_physics), pointer :: owner
         type(type_bc_result) :: result
@@ -303,26 +278,15 @@ contains
             u(d) = -result%get_flux_value()*outward(d)/entry%unknown_scale
         end do
         ierr = 0
-    end function essential_normal_flux
+    end procedure essential_normal_flux
 
-    !> Essential zero of every component: the closed default of a mixed field.
-    function essential_zero(dim, time, x, num_components, u, ctx) &
-        bind(C, name="ftcms_bc_essential_zero") result(ierr)
-        implicit none (type, external)
-        PetscInt, value :: dim
-        PetscReal, value :: time
-        PetscReal, intent(in) :: x(*)
-        PetscInt, value :: num_components
-        PetscScalar, intent(inout) :: u(*)
-        type(c_ptr), value :: ctx
-        PetscErrorCode :: ierr
-
+    module procedure essential_zero
         integer(int32) :: c
 
         do c = 1, num_components
             u(c) = 0.0_real64
         end do
         ierr = 0
-    end function essential_zero
+    end procedure essential_zero
 
 end submodule ftcms_boundary_registry

@@ -8,7 +8,8 @@ program main
     ! The locals live in a block: a main program's own variables are implicitly saved.
     block
         integer(int32) :: ierr
-        type(type_ftcms) :: ftcms
+        ! PETSc calls back with this object's address.
+        type(type_ftcms), target :: ftcms
 
         ! PETSc starts and stops MPI for the whole run.
         call PetscInitialize(ierr)

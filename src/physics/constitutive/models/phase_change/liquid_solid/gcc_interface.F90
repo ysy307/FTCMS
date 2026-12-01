@@ -39,6 +39,8 @@ module models_phase_change_gcc
         procedure, public, pass(self) :: calc => calc_holder
         procedure, public, pass(self) :: deriv_temperature => deriv_temperature_holder
         procedure, public, pass(self) :: deriv_pressure => deriv_pressure_holder
+        !> The suction and both its slopes together
+        procedure, public, pass(self) :: calc_with_slopes => calc_with_slopes_holder
         procedure, public, pass(self) :: is_initialized => is_initialized_holder_gccs
         procedure, public, pass(self) :: is_set => is_set_holder_gccs
         procedure, public, pass(self) :: deriv_pressure_ice_water => deriv_pressure_ice_water_holder_gccs
@@ -79,6 +81,9 @@ module models_phase_change_gcc
 
         !> Calculate d^2(Suction)/dT^2 [Pa/K^2] (2nd Temperature derivative)
         procedure(abst_deriv2_temp_gcc), pass(self), public, deferred :: deriv_temperature_2nd
+
+        !> Calculate the suction and both its first derivatives together
+        procedure, pass(self), public :: calc_with_slopes => calc_with_slopes_abst_gcc
 
         !> Calculate dP_ice/dP_w
         !> Zero by default: the ice pressure follows the water pressure only where a model segregates.
@@ -151,6 +156,7 @@ module models_phase_change_gcc
         procedure, public, pass(self) :: calc => calc_gcc_nonseg
         procedure, public, pass(self) :: deriv_temperature => deriv_temp_gcc_nonseg
         procedure, public, pass(self) :: deriv_pressure => deriv_pres_gcc_nonseg
+        procedure, public, pass(self) :: calc_with_slopes => calc_with_slopes_gcc_nonseg
         procedure, public, pass(self) :: deriv_temperature_2nd => deriv2_temp_gcc_nonseg
         procedure, pass(self), private :: nonseg_state
     end type type_gcc_non_segregation
@@ -194,7 +200,29 @@ module models_phase_change_gcc
             real(real64), intent(inout) :: deriv
         end subroutine deriv_pressure_holder
 
+        module subroutine calc_with_slopes_holder(self, state, suction, dsuction_dP, dsuction_dT)
+            implicit none (type, external)
+            class(holder_gccs), intent(in) :: self
+            type(type_state), intent(in) :: state
+            real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
+        end subroutine calc_with_slopes_holder
+
+        !> The three values of a model one by one, for a model that shares nothing between them.
+        module subroutine calc_with_slopes_abst_gcc(self, state, suction, dsuction_dP, dsuction_dT)
+            implicit none (type, external)
+            class(abst_gcc), intent(in) :: self
+            type(type_state), intent(in) :: state
+            real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
+        end subroutine calc_with_slopes_abst_gcc
+
         ! --- Non-segregation methods ---
+        module subroutine calc_with_slopes_gcc_nonseg(self, state, suction, dsuction_dP, dsuction_dT)
+            implicit none (type, external)
+            class(type_gcc_non_segregation), intent(in) :: self
+            type(type_state), intent(in) :: state
+            real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
+        end subroutine calc_with_slopes_gcc_nonseg
+
         module subroutine calc_gcc_nonseg(self, state, suction)
             implicit none (type, external)
             class(type_gcc_non_segregation), intent(in) :: self

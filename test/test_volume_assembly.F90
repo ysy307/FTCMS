@@ -13,6 +13,10 @@
 !> coordinates), so a transposed index, a wrong offset or a wrong map shows up as
 !> a difference. Both a simplicial mesh and a distorted quadrilateral mesh, whose
 !> cells are not affine, are checked.
+!>
+!> The boundary terms are checked the same way, against a natural boundary of
+!> PETSc on one side of the mesh whose integrand depends on the state, on the
+!> normal and on the point.
 module test_volume_assembly_suite
     use, intrinsic :: iso_fortran_env, only: int32, real64, output_unit
     use, intrinsic :: iso_c_binding, only: c_bool, c_int, c_int32_t, c_double, c_ptr, c_funloc, c_null_funptr, &
@@ -21,12 +25,16 @@ module test_volume_assembly_suite
     use :: petscdmplex, only: DM_BOUNDARY_NONE, NORM_FROBENIUS, NORM_INFINITY, PETSC_COMM_WORLD, PETSC_FALSE, &
                               PETSC_NULL_DMLABEL, PETSC_NULL_OPTIONS, PETSC_TRUE, SAME_NONZERO_PATTERN, DMCreateDS, &
                               DMCreateLocalVector, DMCreateMatrix, DMDestroy, DMGetCoordinatesLocal, DMGetDS, &
-                              DMPlexCreateBoxMesh, DMPlexGetHeightStratum, DMSetCoordinatesLocal, DMSetField, MatAXPY, &
+                              DMPLEXREFINETOSIMPLEX, DMPlexCreateBoxMesh, DMPlexGetHeightStratum, &
+                              DMPlexTransformApply, DMPlexTransformCreate, DMPlexTransformDestroy, &
+                              DMPlexTransformSetDM, DMPlexTransformSetType, DMPlexTransformSetUp, &
+                              DMSetCoordinatesLocal, DMSetField, MatAXPY, &
                               MatDestroy, MatNorm, PetscFECopyQuadrature, PetscFECreateDefault, PetscFECreateLagrange, &
                               PetscFEDestroy, PetscObjectCast, PetscOptionsSetValue, VecAXPY, VecDestroy, VecDuplicate, &
-                              VecGetArray, VecNorm, VecRestoreArray, VecZeroEntries, tDM, tMat, tPetscDS, tPetscFE, tVec
+                              VecGetArray, VecNorm, VecRestoreArray, VecZeroEntries, tDM, tDMPlexTransform, tMat, &
+                              tPetscDS, tPetscFE, tVec
     use :: core_interop_petscds, only: type_petscdm_hooks, type_petscds_weak_form
-    use :: core_interop_petscfe_volume, only: abst_point_physics, type_volume_assembler
+    use :: core_interop_petscfe_volume, only: abst_point_physics, type_face_assembler, type_volume_assembler
     implicit none (type, external)
     private
 
@@ -75,6 +83,9 @@ module test_volume_assembly_suite
         "petscdualspace_lagrange_continuity", "true"], [2, 5])
     !> Relative difference the two assemblies may differ by: round-off only.
     real(real64), parameter :: TOLERANCE = 1.0e-12_real64
+    !> The side of the mesh that carries the natural boundary, and the key its terms are asked with.
+    character(*), parameter :: BOUNDARY_LABEL = "Face Sets"
+    integer(int32), parameter :: BOUNDARY_VALUE = 1, BOUNDARY_KEY = 7
 
     !> Every integrand of the test form at one point.
     type :: type_test_point
@@ -107,6 +118,8 @@ module test_volume_assembly_suite
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self) :: compute_point_residual => compute_test_residual
         procedure, public, pass(self) :: compute_point_jacobian => compute_test_jacobian
+        procedure, public, pass(self) :: compute_face_residual => compute_test_face_residual
+        procedure, public, pass(self) :: compute_face_jacobian => compute_test_face_jacobian
         ! ---- Getter ----
         procedure, public, pass(self) :: get_calls
     end type type_test_physics
@@ -123,6 +136,7 @@ module test_volume_assembly_suite
         procedure, private, pass(self) :: check_residual
         procedure, private, pass(self) :: check_jacobian
         procedure, private, pass(self) :: check_refusal
+        procedure, private, pass(self) :: check_boundary
         procedure, private, pass(self) :: check_true
     end type type_volume_assembly_test_suite
 
@@ -138,8 +152,10 @@ contains
         integer(int32) :: form
 
         do form = LAGRANGE_FORM, FLUX_FORM
-            call self%check_mesh(.true., form)
-            call self%check_mesh(.false., form)
+            call self%check_mesh(.true., form, .false.)
+            call self%check_mesh(.false., form, .false.)
+            call self%check_mesh(.true., form, .true.)
+            call self%check_mesh(.false., form, .true.)
         end do
         if (self%failures > 0) then
             write (output_unit, '(a, i0, a)') "volume assembly: ", self%failures, " check(s) failed"
@@ -149,16 +165,20 @@ contains
     end subroutine run_volume_assembly_tests
 
     !> Build one form's three-field problem on one mesh and compare both assemblies.
-    subroutine check_mesh(self, simplex, form)
+    subroutine check_mesh(self, simplex, form, with_side)
         implicit none (type, external)
         class(type_volume_assembly_test_suite), intent(inout) :: self
         !> Triangles when true, quadrilaterals otherwise.
         logical, intent(in) :: simplex
         !> `LAGRANGE_FORM` or `FLUX_FORM`.
         integer(int32), intent(in) :: form
+        !> Give the problem a natural boundary and compare that; the volume terms otherwise.
+        logical, intent(in) :: with_side
 
         type(type_volume_assembler) :: assembler
         type(type_test_physics) :: physics
+        type(type_petscdm_hooks) :: hooks
+        integer(c_int) :: index
         DM :: dm
         Vec :: state
         PetscErrorCode :: ierr
@@ -175,16 +195,27 @@ contains
         physics = type_test_physics(form=form)
         call build_problem(simplex, form, dm, ierr)
         call require(ierr, "build the test problem")
+        cerr = 0
+        if (with_side) then
+            call hooks%initialize(transfer(dm%v, c_null_ptr))
+            call hooks%add_boundary_natural("side", BOUNDARY_LABEL, int(BOUNDARY_VALUE, c_int), &
+                                            int(merge(FIELD_Q, FIELD_C, form == FLUX_FORM) - 1, c_int), &
+                                            c_funloc(bd_f0_side), c_funloc(bd_g0_side), index, cerr)
+            call require(cerr, "add the natural boundary")
+        end if
         call DMCreateLocalVector(dm, state, ierr)
         call require(ierr, "create the state")
         call fill_state(state)
-        cerr = 0
         call assembler%initialize(transfer(dm%v, c_null_ptr), cerr)
         call require(cerr, "initialise the assembler")
 
-        call self%check_residual(dm, state, assembler, physics, label)
-        call self%check_jacobian(dm, state, assembler, physics, label)
-        call self%check_refusal(dm, state, assembler, physics, label)
+        if (with_side) then
+            call self%check_boundary(dm, state, assembler, physics, label)
+        else
+            call self%check_residual(dm, state, assembler, physics, label)
+            call self%check_jacobian(dm, state, assembler, physics, label)
+            call self%check_refusal(dm, state, assembler, physics, label)
+        end if
 
         call assembler%destroy()
         call VecDestroy(state, ierr)
@@ -226,7 +257,7 @@ contains
         call require(cerr, "assemble PETSc's residual")
         call physics%reset(0)
         ok = .true.
-        call assembler%compute_residual(transfer(dm%v, c_null_ptr), physics, transfer(state%v, c_null_ptr), &
+        call assembler%compute_residual(physics, transfer(state%v, c_null_ptr), &
                                         transfer(assembled%v, c_null_ptr), ok, cerr)
         call require(cerr, "assemble the residual")
         call self%check_true(ok, "the residual accepts every point", label)
@@ -277,7 +308,7 @@ contains
         call require(cerr, "assemble PETSc's Jacobian")
         call physics%reset(0)
         ok = .true.
-        call assembler%compute_jacobian(transfer(dm%v, c_null_ptr), physics, transfer(state%v, c_null_ptr), &
+        call assembler%compute_jacobian(physics, transfer(state%v, c_null_ptr), &
                                         transfer(assembled%v, c_null_ptr), ok, cerr)
         call require(cerr, "assemble the Jacobian")
         call self%check_true(ok, "the Jacobian accepts every point", label)
@@ -298,6 +329,105 @@ contains
         call MatDestroy(assembled, ierr)
         call require(ierr, "destroy the assembled Jacobian")
     end subroutine check_jacobian
+
+    !> With a natural boundary on one side, volume and face terms together equal PETSc's.
+    !>
+    !> The boundary is added to the DM here, so this check comes after the volume ones.
+    subroutine check_boundary(self, dm, state, assembler, physics, label)
+        implicit none (type, external)
+        class(type_volume_assembly_test_suite), intent(inout) :: self
+        DM, intent(in) :: dm
+        Vec, intent(in) :: state
+        type(type_volume_assembler), intent(in) :: assembler
+        type(type_test_physics), intent(inout) :: physics
+        character(*), intent(in) :: label
+
+        type(type_face_assembler) :: faces
+        type(type_petscdm_hooks) :: hooks
+        type(c_ptr) :: dm_handle, state_handle
+        Vec :: reference, assembled, without
+        Mat :: reference_matrix, assembled_matrix
+        PetscErrorCode :: ierr
+        PetscReal :: difference, magnitude, boundary
+        integer(c_int) :: cerr
+        logical :: ok
+
+        dm_handle = transfer(dm%v, c_null_ptr)
+        state_handle = transfer(state%v, c_null_ptr)
+        call VecDuplicate(state, reference, ierr)
+        call require(ierr, "create the reference residual")
+        call VecDuplicate(state, assembled, ierr)
+        call require(ierr, "create the assembled residual")
+        call VecDuplicate(state, without, ierr)
+        call require(ierr, "create the volume residual")
+        call VecZeroEntries(reference, ierr)
+        call require(ierr, "zero the reference residual")
+        call VecZeroEntries(assembled, ierr)
+        call require(ierr, "zero the assembled residual")
+        call VecZeroEntries(without, ierr)
+        call require(ierr, "zero the volume residual")
+
+        cerr = 0
+        call hooks%initialize(dm_handle)
+        call hooks%compute_snes_local_residual_fem(state_handle, transfer(reference%v, c_null_ptr), c_null_ptr, cerr)
+        call require(cerr, "assemble PETSc's residual")
+        call faces%initialize(dm_handle, cerr)
+        call require(cerr, "initialise the face assembler")
+        call physics%reset(0)
+        ok = .true.
+        call assembler%compute_residual(physics, state_handle, transfer(assembled%v, c_null_ptr), ok, cerr)
+        call require(cerr, "assemble the volume residual")
+        call VecAXPY(without, 1.0_real64, assembled, ierr)
+        call require(ierr, "keep the volume residual")
+        call faces%compute_residual(physics, BOUNDARY_KEY, BOUNDARY_LABEL, BOUNDARY_VALUE, state_handle, &
+                                    transfer(assembled%v, c_null_ptr), ok, cerr)
+        call require(cerr, "assemble the boundary residual")
+        call self%check_true(ok, "the boundary accepts every point", label)
+        call VecAXPY(without, -1.0_real64, reference, ierr)
+        call require(ierr, "isolate PETSc's boundary residual")
+        call VecNorm(without, NORM_INFINITY, boundary, ierr)
+        call require(ierr, "measure the boundary residual")
+        call VecNorm(reference, NORM_INFINITY, magnitude, ierr)
+        call require(ierr, "measure the reference residual")
+        call VecAXPY(assembled, -1.0_real64, reference, ierr)
+        call require(ierr, "subtract the residuals")
+        call VecNorm(assembled, NORM_INFINITY, difference, ierr)
+        call require(ierr, "measure the residual difference")
+        call self%check_true(boundary > 1.0e-3_real64*magnitude, "PETSc's boundary residual is not negligible", label)
+        call self%check_true(difference <= TOLERANCE*magnitude, "the boundary residual matches PETSc's", label)
+
+        call DMCreateMatrix(dm, reference_matrix, ierr)
+        call require(ierr, "create the reference Jacobian")
+        call DMCreateMatrix(dm, assembled_matrix, ierr)
+        call require(ierr, "create the assembled Jacobian")
+        call hooks%compute_snes_local_jacobian_fem(state_handle, transfer(reference_matrix%v, c_null_ptr), &
+                                                   transfer(reference_matrix%v, c_null_ptr), c_null_ptr, cerr)
+        call require(cerr, "assemble PETSc's Jacobian")
+        call faces%compute_jacobian(physics, BOUNDARY_KEY, BOUNDARY_LABEL, BOUNDARY_VALUE, state_handle, &
+                                    transfer(assembled_matrix%v, c_null_ptr), ok, cerr)
+        call require(cerr, "assemble the boundary Jacobian")
+        call assembler%compute_jacobian(physics, state_handle, transfer(assembled_matrix%v, c_null_ptr), ok, cerr)
+        call require(cerr, "assemble the volume Jacobian")
+        call MatNorm(reference_matrix, NORM_FROBENIUS, magnitude, ierr)
+        call require(ierr, "measure the reference Jacobian")
+        call MatAXPY(assembled_matrix, -1.0_real64, reference_matrix, SAME_NONZERO_PATTERN, ierr)
+        call require(ierr, "subtract the Jacobians")
+        call MatNorm(assembled_matrix, NORM_FROBENIUS, difference, ierr)
+        call require(ierr, "measure the Jacobian difference")
+        call self%check_true(ok .and. difference <= TOLERANCE*magnitude, "the boundary Jacobian matches PETSc's", label)
+
+        call faces%destroy()
+        call MatDestroy(reference_matrix, ierr)
+        call require(ierr, "destroy the reference Jacobian")
+        call MatDestroy(assembled_matrix, ierr)
+        call require(ierr, "destroy the assembled Jacobian")
+        call VecDestroy(without, ierr)
+        call require(ierr, "destroy the volume residual")
+        call VecDestroy(reference, ierr)
+        call require(ierr, "destroy the reference residual")
+        call VecDestroy(assembled, ierr)
+        call require(ierr, "destroy the assembled residual")
+    end subroutine check_boundary
 
     !> A refused point reports failure and poisons its cell's rows, and only those.
     subroutine check_refusal(self, dm, state, assembler, physics, label)
@@ -323,7 +453,7 @@ contains
         call physics%reset(1)
         ok = .true.
         cerr = 0
-        call assembler%compute_residual(transfer(dm%v, c_null_ptr), physics, transfer(state%v, c_null_ptr), &
+        call assembler%compute_residual(physics, transfer(state%v, c_null_ptr), &
                                         transfer(assembled%v, c_null_ptr), ok, cerr)
         call require(cerr, "assemble the refused residual")
         call self%check_true(.not. ok, "a refused point is reported", label)
@@ -423,6 +553,53 @@ contains
         g2(:, :, :) = values%g2
         g3(:, :, :, :) = values%g3
     end subroutine compute_test_jacobian
+
+    !> The boundary residual integrand of the test form.
+    subroutine compute_test_face_residual(self, boundary, x, normal, u, u_x, a, f0, ok)
+        implicit none (type, external)
+        class(type_test_physics), intent(inout) :: self
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: f0(:)
+        logical, intent(inout) :: ok
+
+        real(real64) :: slope(NDIM, NDIM)
+        integer(int32) :: first, scalar
+
+        ok = boundary == BOUNDARY_KEY .and. size(a) == 0 .and. size(u_x, 2) == NUM_COMPONENTS
+        first = merge(0, 2, self%form == FLUX_FORM)
+        scalar = merge(TEMPERATURE, 1, self%form == FLUX_FORM)
+        call evaluate_side(u(first + 1:first + NDIM), u(scalar), normal, x, self%form == FLUX_FORM, &
+                           f0(first + 1:first + NDIM), slope)
+    end subroutine compute_test_face_residual
+
+    !> The boundary Jacobian integrand of the test form: its same-field block,
+    !> the only one PETSc's natural boundary is given here.
+    subroutine compute_test_face_jacobian(self, boundary, x, normal, u, u_x, a, g0, ok)
+        implicit none (type, external)
+        class(type_test_physics), intent(inout) :: self
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: g0(:, :)
+        logical, intent(inout) :: ok
+
+        real(real64) :: value(NDIM)
+        integer(int32) :: first, scalar
+
+        ok = boundary == BOUNDARY_KEY .and. size(a) == 0 .and. size(u_x, 2) == NUM_COMPONENTS
+        first = merge(0, 2, self%form == FLUX_FORM)
+        scalar = merge(TEMPERATURE, 1, self%form == FLUX_FORM)
+        call evaluate_side(u(first + 1:first + NDIM), u(scalar), normal, x, self%form == FLUX_FORM, value, &
+                           g0(first + 1:first + NDIM, first + 1:first + NDIM))
+    end subroutine compute_test_face_jacobian
 
     !> Points asked for since the last reset.
     pure function get_calls(self) result(calls)
@@ -590,10 +767,14 @@ contains
 
         is_simplex = PETSC_FALSE
         if (simplex) is_simplex = PETSC_TRUE
-        call DMPlexCreateBoxMesh(PETSC_COMM_WORLD, NDIM, is_simplex, FACES, LOWER, UPPER, &
+        call DMPlexCreateBoxMesh(PETSC_COMM_WORLD, NDIM, PETSC_FALSE, FACES, LOWER, UPPER, &
                                  [DM_BOUNDARY_NONE, DM_BOUNDARY_NONE], PETSC_TRUE, 0, PETSC_FALSE, dm, ierr)
         call require(ierr, "create the box mesh")
-        if (.not. simplex) call bend_coordinates(dm)
+        if (simplex) then
+            call split_quadrilaterals(dm)
+        else
+            call bend_coordinates(dm)
+        end if
 
         ! The assembler needs one rule for every field: the flux's, or field b's,
         ! which integrates the other Lagrange fields exactly too.
@@ -681,6 +862,35 @@ contains
             call require(ierr, "set an option of the flux space")
         end do
     end subroutine set_options
+
+    !> Split every quadrilateral into two triangles, keeping the labels.
+    !>
+    !> PETSc's own simplicial box mesh needs a triangulator, which the project's
+    !> PETSc is not built with.
+    subroutine split_quadrilaterals(dm)
+        implicit none (type, external)
+        DM, intent(inout) :: dm
+
+        type(tDMPlexTransform) :: transform
+        DM :: triangles
+        PetscErrorCode :: ierr
+
+        call DMPlexTransformCreate(PETSC_COMM_WORLD, transform, ierr)
+        call require(ierr, "create the transform")
+        call DMPlexTransformSetType(transform, DMPLEXREFINETOSIMPLEX, ierr)
+        call require(ierr, "choose the transform")
+        call DMPlexTransformSetDM(transform, dm, ierr)
+        call require(ierr, "give the transform its mesh")
+        call DMPlexTransformSetUp(transform, ierr)
+        call require(ierr, "set the transform up")
+        call DMPlexTransformApply(transform, dm, triangles, ierr)
+        call require(ierr, "split the quadrilaterals")
+        call DMPlexTransformDestroy(transform, ierr)
+        call require(ierr, "destroy the transform")
+        call DMDestroy(dm, ierr)
+        call require(ierr, "destroy the quadrilateral mesh")
+        dm = triangles
+    end subroutine split_quadrilaterals
 
     !> Bend the mesh coordinates so that quadrilaterals are not parallelograms.
     subroutine bend_coordinates(dm)
@@ -904,6 +1114,88 @@ contains
             end do
         end do
     end subroutine put_jacobian
+
+    !> \(f_i=(\mathbf w\cdot\mathbf w+s)n_i+x_iw_i\) and \(\partial f_i/\partial w_j\),
+    !> or with `normal_trace` the same of \(\mathbf w=w_n\mathbf n\), along the normal only.
+    !>
+    !> A flux field is compared by its normal trace, the part an H(div) natural
+    !> boundary acts on. PETSc's boundary term uses the cell's map at one point of
+    !> the face for every point, so the tangential trace of a Piola-mapped field on
+    !> a cell that is not affine is not a reference; the normal trace is exact.
+    pure subroutine evaluate_side(w, s, normal, x, normal_trace, value, slope)
+        implicit none (type, external)
+        real(real64), intent(in) :: w(NDIM), s, normal(NDIM), x(NDIM)
+        logical, intent(in) :: normal_trace
+        real(real64), intent(inout) :: value(NDIM), slope(NDIM, NDIM)
+
+        real(real64) :: along, weight
+        integer(int32) :: i, j
+
+        if (normal_trace) then
+            along = dot_product(w, normal)
+            weight = dot_product(x, normal*normal)
+            value = (along*along + s + weight*along)*normal
+            do j = 1, NDIM
+                do i = 1, NDIM
+                    slope(i, j) = (2.0_real64*along + weight)*normal(i)*normal(j)
+                end do
+            end do
+            return
+        end if
+        value = (dot_product(w, w) + s)*normal + x*w
+        do j = 1, NDIM
+            do i = 1, NDIM
+                slope(i, j) = 2.0_real64*w(j)*normal(i) + merge(x(i), 0.0_real64, i == j)
+            end do
+        end do
+    end subroutine evaluate_side
+
+    !> The natural boundary of either form: field c of the Lagrange form, field q
+    !> of the flux form, told apart by where the second field starts.
+    subroutine bd_f0_side(dim, nf, nf_aux, u_off, u_off_x, u, u_t, u_x, a_off, a_off_x, a, a_t, a_x, time, x, n, nc, c, f) &
+        bind(C, name="test_assembly_bd_f0_side")
+        implicit none (type, external)
+        PetscInt, value :: dim, nf, nf_aux
+        PetscInt, intent(in) :: u_off(*), u_off_x(*), a_off(*), a_off_x(*)
+        PetscScalar, intent(in) :: u(*), u_t(*), u_x(*), a(*), a_t(*), a_x(*)
+        PetscReal, value :: time
+        PetscReal, intent(in) :: x(*), n(*)
+        PetscInt, value :: nc
+        PetscScalar, intent(in) :: c(*)
+        PetscScalar, intent(inout) :: f(*)
+
+        real(real64) :: value(NDIM), slope(NDIM, NDIM)
+        integer(int32) :: first, scalar
+
+        first = merge(u_off(FIELD_C), u_off(FIELD_Q), u_off(2) == 1)
+        scalar = merge(u_off(FIELD_A), u_off(FIELD_T), u_off(2) == 1) + 1
+        call evaluate_side(u(first + 1:first + NDIM), u(scalar), n(1:NDIM), x(1:NDIM), u_off(2) /= 1, value, slope)
+        f(1:NDIM) = value
+    end subroutine bd_f0_side
+
+    !> The same-field Jacobian of `bd_f0_side`, row major.
+    subroutine bd_g0_side(dim, nf, nf_aux, u_off, u_off_x, u, u_t, u_x, a_off, a_off_x, a, a_t, a_x, time, u_t_shift, x, n, &
+                          nc, c, g) bind(C, name="test_assembly_bd_g0_side")
+        implicit none (type, external)
+        PetscInt, value :: dim, nf, nf_aux
+        PetscInt, intent(in) :: u_off(*), u_off_x(*), a_off(*), a_off_x(*)
+        PetscScalar, intent(in) :: u(*), u_t(*), u_x(*), a(*), a_t(*), a_x(*)
+        PetscReal, value :: time, u_t_shift
+        PetscReal, intent(in) :: x(*), n(*)
+        PetscInt, value :: nc
+        PetscScalar, intent(in) :: c(*)
+        PetscScalar, intent(inout) :: g(*)
+
+        real(real64) :: value(NDIM), slope(NDIM, NDIM)
+        integer(int32) :: first, scalar, i
+
+        first = merge(u_off(FIELD_C), u_off(FIELD_Q), u_off(2) == 1)
+        scalar = merge(u_off(FIELD_A), u_off(FIELD_T), u_off(2) == 1) + 1
+        call evaluate_side(u(first + 1:first + NDIM), u(scalar), n(1:NDIM), x(1:NDIM), u_off(2) /= 1, value, slope)
+        do i = 1, NDIM
+            g((i - 1)*NDIM + 1:i*NDIM) = slope(i, :)
+        end do
+    end subroutine bd_g0_side
 
     subroutine f0_a(dim, nf, nf_aux, u_off, u_off_x, u, u_t, u_x, a_off, a_off_x, a, a_t, a_x, time, x, nc, c, f) &
         bind(C, name="test_assembly_f0_a")

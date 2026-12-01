@@ -55,6 +55,9 @@ module physics_constitutive_base
         procedure, pass(self), public :: calc_cp_ice => calc_cp_ice_abst_constitutive
         procedure, pass(self), public :: calc_dcp_ice_dT => calc_dcp_ice_dT_abst_constitutive
         procedure, pass(self), public :: calc_dcp_ice_dP => calc_dcp_ice_dP_abst_constitutive
+        !> Both derivatives of a heat capacity together
+        procedure, pass(self), public :: calc_dcp_water => calc_dcp_water_abst_constitutive
+        procedure, pass(self), public :: calc_dcp_ice => calc_dcp_ice_abst_constitutive
         !> Calculate vapor density based on relative humidity
         procedure, pass(self), public :: calc_rho_vapor => calc_rho_vapor_abst_constitutive
         !> Calculate temperature derivative of vapor density
@@ -72,6 +75,8 @@ module physics_constitutive_base
         procedure, pass(self), public :: calc_dcp_vapor_dT => calc_dcp_vapor_dT_abst_constitutive
         procedure, pass(self), public :: calc_latent_heat_saturation => calc_latent_heat_saturation_abst_constitutive
         procedure, pass(self), public :: calc_dlatent_heat_saturation_dT => calc_dlatent_heat_saturation_dT_abst_constitutive
+        !> Latent heat of vaporization at a state's temperature
+        procedure, pass(self), public :: calc_latent_heat => calc_latent_heat_abst_constitutive
 
         ! ---- Inquiry ----
         !> Check if the model is initialized
@@ -93,7 +98,6 @@ module physics_constitutive_base
         procedure, pass(self), private :: get_thermo_state_TP
         !> Retrieve absolute temperature from state
         procedure, pass(self), private :: get_thermo_state_T
-        procedure, pass(self), private :: is_pressure_held
 
     end type abst_constitutive
 
@@ -107,12 +111,13 @@ module physics_constitutive_base
 
     ! The phase properties a state records, in this order: liquid water, then ice.
     integer(int32), parameter :: WATER_RHO = 1, WATER_DRHO_DT = 2, WATER_DRHO_DP = 3, WATER_CP = 4, &
-                          WATER_DCP_DT = 5, WATER_DCP_DP = 6, ICE_RHO = 7, ICE_DRHO_DT = 8, ICE_DRHO_DP = 9, &
-                          ICE_CP = 10, ICE_DCP_DT = 11, ICE_DCP_DP = 12, NUM_PHASE_PROPERTIES = 12
+                          ICE_RHO = 5, ICE_DRHO_DT = 6, ICE_DRHO_DP = 7, ICE_CP = 8, NUM_PHASE_PROPERTIES = 8
     ! The saturation properties a state records, all from one IAPWS-97 evaluation.
     integer(int32), parameter :: SATURATION_RHO = 1, SATURATION_DRHO_DT = 2, SATURATION_DRHO_DP = 3, &
-                          SATURATION_DENSITY_DT = 4, SATURATION_CP = 5, SATURATION_DCP_DT = 6, &
-                          SATURATION_LATENT_HEAT = 7, SATURATION_DLATENT_HEAT_DT = 8, NUM_SATURATION_PROPERTIES = 8
+                          SATURATION_DENSITY_DT = 4, SATURATION_CP = 5, SATURATION_LATENT_HEAT = 6, &
+                          SATURATION_DLATENT_HEAT_DT = 7, NUM_SATURATION_PROPERTIES = 7
+    !> \(c_w\) outside the IAPWS-97 liquid region, J/(kg K).
+    real(real64), parameter :: reference_water_specific_heat = 4181.3_real64
 
 contains
 
@@ -214,7 +219,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine get_thermo_state_TP(self, state, T_K, P_abs)
+    subroutine get_thermo_state_TP(self, state, T_K, P_abs, held)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -227,24 +232,20 @@ contains
         !> Absolute pressure in Pascals
         !> Overwritten on exit
         real(real64), intent(inout) :: P_abs
+        !> Whether the pressure is held at the atmospheric one and does not follow \(p_w\),
+        !> as it is for a suction and for an unset pressure
+        !> Overwritten on exit
+        logical, intent(inout) :: held
 
-        real(real64) :: temp_c, press_g
-        logical :: is_set
+        real(real64) :: press_g
 
-        is_set = state%has_temperature()
-        if (is_set) then
-            call state%get(temperature=temp_c)
-            call self%shift_temperature_absolute(temp_c, T_K)
-        else
-            T_K = 273.15_real64
-        end if
-        is_set = state%has_pressure()
-        if (is_set) then
-            call state%get(pressure=press_g)
-            call self%shift_pressure_absolute(press_g, P_abs)
-        else
-            P_abs = P_atm
-        end if
+        call self%get_thermo_state_T(state, T_K)
+        P_abs = P_atm
+        held = .true.
+        if (.not. state%has_pressure()) return
+        call state%get(pressure=press_g)
+        held = press_g < 0.0_real64
+        call self%shift_pressure_absolute(press_g, P_abs)
     end subroutine get_thermo_state_TP
 
     !> Get thermodynamic temperature
@@ -287,26 +288,6 @@ contains
         end if
     end subroutine get_thermo_state_T
 
-    !> Whether the properties are evaluated at a pressure that does not follow \(p_w\).
-    !>
-    !> `get_thermo_state_TP` holds the absolute pressure at atmospheric for a
-    !> negative gauge pressure and for an unset one, so every pressure
-    !> derivative of a property is zero there.
-    logical function is_pressure_held(self, state)
-        implicit none (type, external)
-        class(abst_constitutive), intent(in) :: self
-        type(type_state), intent(in) :: state
-
-        real(real64) :: pressure
-        logical :: is_set
-
-        is_set = state%has_pressure()
-        is_pressure_held = .true.
-        if (.not. is_set) return
-        call state%get(pressure=pressure)
-        is_pressure_held = pressure < 0.0_real64
-    end function is_pressure_held
-
     !> Calculate liquid water density
     !>
     !> Mathematical definition:
@@ -338,14 +319,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: density
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) then
-            density = reference_water_density
-            return
-        end if
-        density = self%phase_value(state, T_K, P_abs, WATER_RHO)
+        density = self%phase_value(state, WATER_RHO)
     end subroutine calc_rho_water_abst_constitutive
 
     !> Calculate temperature derivative of water density
@@ -378,14 +352,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) then
-            deriv_density = 0.0_real64
-            return
-        end if
-        deriv_density = self%phase_value(state, T_K, P_abs, WATER_DRHO_DT)
+        deriv_density = self%phase_value(state, WATER_DRHO_DT)
     end subroutine calc_drho_water_dT_abst_constitutive
 
     !> Calculate pressure derivative of water density
@@ -418,14 +385,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs) .or. self%is_pressure_held(state)) then
-            deriv_density = 0.0_real64
-            return
-        end if
-        deriv_density = self%phase_value(state, T_K, P_abs, WATER_DRHO_DP)
+        deriv_density = self%phase_value(state, WATER_DRHO_DP)
     end subroutine calc_drho_water_dP_abst_constitutive
 
     !> Calculate specific heat capacity of water
@@ -458,14 +418,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: cp
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) then
-            cp = 4181.3_real64
-            return
-        end if
-        cp = self%phase_value(state, T_K, P_abs, WATER_CP)
+        cp = self%phase_value(state, WATER_CP)
     end subroutine calc_cp_water_abst_constitutive
 
     !> Temperature derivative of the specific heat of water.
@@ -486,14 +439,9 @@ contains
         !> \(\partial c_p/\partial T\), J/(kg K2); overwritten on exit
         real(real64), intent(inout) :: deriv_cp
 
-        real(real64) :: T_K, P_abs
+        real(real64) :: unused
 
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) then
-            deriv_cp = 0.0_real64
-            return
-        end if
-        deriv_cp = self%phase_value(state, T_K, P_abs, WATER_DCP_DT)
+        call self%calc_dcp_water(state, deriv_cp, unused)
     end subroutine calc_dcp_water_dT_abst_constitutive
 
     !> Pore-pressure derivative of the specific heat of water.
@@ -515,14 +463,9 @@ contains
         !> \(\partial c_p/\partial p_w\), J/(kg K Pa); overwritten on exit
         real(real64), intent(inout) :: deriv_cp
 
-        real(real64) :: T_K, P_abs
+        real(real64) :: unused
 
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs) .or. self%is_pressure_held(state)) then
-            deriv_cp = 0.0_real64
-            return
-        end if
-        deriv_cp = self%phase_value(state, T_K, P_abs, WATER_DCP_DP)
+        call self%calc_dcp_water(state, unused, deriv_cp)
     end subroutine calc_dcp_water_dP_abst_constitutive
 
     !> Calculate ice density
@@ -553,10 +496,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: density
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        density = self%phase_value(state, T_K, P_abs, ICE_RHO)
+        density = self%phase_value(state, ICE_RHO)
     end subroutine calc_rho_ice_abst_constitutive
 
     !> Calculate temperature derivative of ice density
@@ -587,10 +527,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        deriv_density = self%phase_value(state, T_K, P_abs, ICE_DRHO_DT)
+        deriv_density = self%phase_value(state, ICE_DRHO_DT)
     end subroutine calc_drho_ice_dT_abst_constitutive
 
     !> Calculate pressure derivative of ice density
@@ -621,14 +558,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (self%is_pressure_held(state)) then
-            deriv_density = 0.0_real64
-            return
-        end if
-        deriv_density = self%phase_value(state, T_K, P_abs, ICE_DRHO_DP)
+        deriv_density = self%phase_value(state, ICE_DRHO_DP)
     end subroutine calc_drho_ice_dP_abst_constitutive
 
     !> Calculate specific heat capacity of ice
@@ -659,10 +589,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: cp
 
-        real(real64) :: T_K, P_abs
-
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        cp = self%phase_value(state, T_K, P_abs, ICE_CP)
+        cp = self%phase_value(state, ICE_CP)
     end subroutine calc_cp_ice_abst_constitutive
 
     !> Temperature derivative of the specific heat of ice.
@@ -682,10 +609,9 @@ contains
         !> \(\partial c_p/\partial T\), J/(kg K2); overwritten on exit
         real(real64), intent(inout) :: deriv_cp
 
-        real(real64) :: T_K, P_abs
+        real(real64) :: unused
 
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        deriv_cp = self%phase_value(state, T_K, P_abs, ICE_DCP_DT)
+        call self%calc_dcp_ice(state, deriv_cp, unused)
     end subroutine calc_dcp_ice_dT_abst_constitutive
 
     !> Pore-pressure derivative of the specific heat of ice.
@@ -706,14 +632,9 @@ contains
         !> \(\partial c_p/\partial p_w\), J/(kg K Pa); overwritten on exit
         real(real64), intent(inout) :: deriv_cp
 
-        real(real64) :: T_K, P_abs
+        real(real64) :: unused
 
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        if (self%is_pressure_held(state)) then
-            deriv_cp = 0.0_real64
-            return
-        end if
-        deriv_cp = self%phase_value(state, T_K, P_abs, ICE_DCP_DP)
+        call self%calc_dcp_ice(state, unused, deriv_cp)
     end subroutine calc_dcp_ice_dP_abst_constitutive
 
     !> Calculate vapor density
@@ -744,13 +665,10 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: density
 
-        real(real64) :: T_K, relative_humidity
+        real(real64) :: relative_humidity
 
-        call self%get_thermo_state_T(state, T_K)
-        T_K = min(max(T_K, water_triple_point_temperature), water_critical_point_temperature)
         call state%get(relative_humidity=relative_humidity)
-
-        density = max(self%saturation_value(state, T_K, SATURATION_RHO) * relative_humidity, min_vapor_density)
+        density = max(self%saturation_value(state, SATURATION_RHO) * relative_humidity, min_vapor_density)
     end subroutine calc_rho_vapor_abst_constitutive
 
     !> Calculate temperature derivative of vapor density
@@ -781,15 +699,10 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K, relative_humidity, drho_sat_dT
+        real(real64) :: relative_humidity
 
-        call self%get_thermo_state_T(state, T_K)
-        T_K = min(max(T_K, water_triple_point_temperature), water_critical_point_temperature)
         call state%get(relative_humidity=relative_humidity)
-
-        drho_sat_dT = self%saturation_value(state, T_K, SATURATION_DRHO_DT)
-
-        deriv_density = drho_sat_dT * relative_humidity
+        deriv_density = self%saturation_value(state, SATURATION_DRHO_DT) * relative_humidity
     end subroutine calc_drho_vapor_dT_abst_constitutive
 
     !> Calculate pressure derivative of vapor density
@@ -851,11 +764,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: density
 
-        real(real64) :: T_K
-
-        call self%get_thermo_state_T(state, T_K)
-        T_K = min(max(T_K, water_triple_point_temperature), water_critical_point_temperature)
-        density = self%saturation_value(state, T_K, SATURATION_RHO)
+        density = self%saturation_value(state, SATURATION_RHO)
     end subroutine calc_rho_vapor_saturation_abst_constitutive
 
     !> Calculate temperature derivative of saturation vapor density
@@ -889,14 +798,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K
-
-        call self%get_thermo_state_T(state, T_K)
-        if (T_K < water_triple_point_temperature .or. T_K > water_critical_point_temperature) then
-            deriv_density = 0.0_real64
-            return
-        end if
-        deriv_density = self%saturation_value(state, T_K, SATURATION_DENSITY_DT)
+        deriv_density = self%saturation_value(state, SATURATION_DENSITY_DT)
     end subroutine calc_drho_vapor_saturation_dT_abst_constitutive
 
     !> Calculate pressure derivative of saturation vapor density
@@ -927,11 +829,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: deriv_density
 
-        real(real64) :: T_K
-
-        call self%get_thermo_state_T(state, T_K)
-        T_K = min(max(T_K, water_triple_point_temperature), water_critical_point_temperature)
-        deriv_density = self%saturation_value(state, T_K, SATURATION_DRHO_DP)
+        deriv_density = self%saturation_value(state, SATURATION_DRHO_DP)
     end subroutine calc_drho_vapor_saturation_dP_abst_constitutive
 
     !> Calculate specific heat capacity of vapor
@@ -962,11 +860,7 @@ contains
         !> Overwritten on exit
         real(real64), intent(inout) :: cp
 
-        real(real64) :: T_K
-
-        call self%get_thermo_state_T(state, T_K)
-        T_K = min(max(T_K, water_triple_point_temperature), water_critical_point_temperature)
-        cp = self%saturation_value(state, T_K, SATURATION_CP)
+        cp = self%saturation_value(state, SATURATION_CP)
     end subroutine calc_cp_vapor_abst_constitutive
 
     !> Temperature derivative of the specific heat of saturated vapour.
@@ -997,7 +891,8 @@ contains
             deriv_cp = 0.0_real64
             return
         end if
-        deriv_cp = self%saturation_value(state, T_K, SATURATION_DCP_DT)
+        ! Third-order terms of the equation of state: evaluated only where a tangent asks.
+        call self%water%calc_saturation_dcp_dT(T_K, dcp_dT_vap=deriv_cp)
     end subroutine calc_dcp_vapor_dT_abst_constitutive
 
     !> Latent heat of vaporization on the IAPWS-97 saturation line.
@@ -1146,121 +1041,185 @@ contains
         has_ice_iapws_abst_constitutive = self%has_ice
     end function has_ice_iapws_abst_constitutive
 
-    !> Record on `state` every IAPWS property of the phases and of the
-    !> saturation line at the state's temperature and pressure.
+    !> Record the IAPWS properties of the liquid, of the ice and along the
+    !> saturation line at the state's temperature and pressure, as the models read them.
     !>
-    !> The models read them from the state afterwards, so one closure
-    !> evaluation evaluates each formulation once. Setting the state's
-    !> temperature or pressure clears the record.
+    !> The models read them from the state afterwards, so one closure evaluation
+    !> evaluates each formulation once, and none when the record already belongs
+    !> to the point. The heat-capacity derivatives are not recorded: only a
+    !> tangent reads them, once.
     subroutine fill_properties_abst_constitutive(self, state)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(inout) :: state
 
         real(real64) :: phases(NUM_PHASE_PROPERTIES), saturation(NUM_SATURATION_PROPERTIES)
-        real(real64) :: T_K, P_abs
+        real(real64) :: T_K, P_abs, key(3)
+        logical :: held, found
 
-        call self%get_thermo_state_TP(state, T_K, P_abs)
-        call evaluate_phases(self, T_K, P_abs, WATER_RHO, phases)
-        call evaluate_phases(self, T_K, P_abs, WATER_DCP_DT, phases)
-        call evaluate_phases(self, T_K, P_abs, ICE_RHO, phases)
-        call evaluate_phases(self, T_K, P_abs, ICE_DCP_DT, phases)
-        call evaluate_phases(self, T_K, P_abs, ICE_DCP_DP, phases)
-        call state%set_phase_properties(phases)
-        call self%get_thermo_state_T(state, T_K)
-        call evaluate_saturation(self, min(max(T_K, water_triple_point_temperature), water_critical_point_temperature), &
-                                 saturation)
-        call state%set_saturation_properties(saturation)
+        found = .false.
+        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        key = [T_K, P_abs, merge(1.0_real64, 0.0_real64, held)]
+        call state%hold_phase_properties(key, found)
+        if (.not. found) then
+            call evaluate_water(self, T_K, P_abs, held, phases(WATER_RHO:WATER_CP))
+            call evaluate_ice(self, T_K, P_abs, held, phases(ICE_RHO:ICE_CP))
+            call state%set_phase_properties(phases, key)
+        end if
+        call state%hold_saturation_properties([T_K], found)
+        if (found) return
+        call evaluate_saturation(self, T_K, saturation)
+        call state%set_saturation_properties(saturation, [T_K])
     end subroutine fill_properties_abst_constitutive
 
-    !> One phase property at (T_K, P_abs): the state's record when it holds
-    !> one, else a direct IAPWS evaluation of that property's group alone.
-    function phase_value(self, state, T_K, P_abs, index) result(value)
+    !> One phase property of a state: its record, else a direct IAPWS evaluation
+    !> of that phase alone.
+    function phase_value(self, state, index) result(value)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
-        real(real64), intent(in) :: T_K, P_abs
         integer(int32), intent(in) :: index
         real(real64) :: value
 
-        real(real64) :: phases(NUM_PHASE_PROPERTIES)
-        logical :: found
+        real(real64) :: phases(NUM_PHASE_PROPERTIES), T_K, P_abs
+        logical :: found, held
 
         found = .false.
-        call state%get_phase_properties(phases, found)
-        if (.not. found) call evaluate_phases(self, T_K, P_abs, index, phases)
+        call state%get_phase_property(index, value, found)
+        if (found) return
+        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        if (index <= WATER_CP) then
+            call evaluate_water(self, T_K, P_abs, held, phases(WATER_RHO:WATER_CP))
+        else
+            call evaluate_ice(self, T_K, P_abs, held, phases(ICE_RHO:ICE_CP))
+        end if
         value = phases(index)
     end function phase_value
 
-    !> One saturation property at T_K: the state's record when it holds one,
-    !> else a direct IAPWS-97 evaluation.
-    function saturation_value(self, state, T_K, index) result(value)
+    !> One saturation property of a state: its record, else a direct IAPWS-97 evaluation.
+    function saturation_value(self, state, index) result(value)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
-        real(real64), intent(in) :: T_K
         integer(int32), intent(in) :: index
         real(real64) :: value
 
-        real(real64) :: saturation(NUM_SATURATION_PROPERTIES)
+        real(real64) :: saturation(NUM_SATURATION_PROPERTIES), T_K
         logical :: found
 
         found = .false.
-        call state%get_saturation_properties(saturation, found)
-        if (.not. found) call evaluate_saturation(self, T_K, saturation)
+        call state%get_saturation_property(index, value, found)
+        if (found) return
+        call self%get_thermo_state_T(state, T_K)
+        call evaluate_saturation(self, T_K, saturation)
         value = saturation(index)
     end function saturation_value
 
-    !> Evaluate the group of phase properties `index` belongs to into `phases`.
+    !> \((\rho_w,\partial\rho_w/\partial T,\partial\rho_w/\partial p,c_w)\) at (T_K, P_abs).
     !>
-    !> The groups are the IAPWS calls: the liquid's Gibbs properties, its heat
-    !> capacity derivatives, the ice's Gibbs properties, and each ice heat
-    !> capacity derivative. Liquid water outside the IAPWS-97 liquid region is
-    !> never evaluated; its entries are left at zero there.
-    subroutine evaluate_phases(self, T_K, P_abs, index, phases)
+    !> Outside the IAPWS-97 liquid region the reference values without slopes; a
+    !> pressure held at the atmospheric one gives no pressure slope.
+    subroutine evaluate_water(self, T_K, P_abs, held, values)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         real(real64), intent(in) :: T_K, P_abs
-        integer(int32), intent(in) :: index
-        real(real64), intent(inout) :: phases(NUM_PHASE_PROPERTIES)
+        logical, intent(in) :: held
+        real(real64), intent(inout) :: values(4)
 
         type(type_iapws_property) :: property
 
-        select case (index)
-        case (WATER_RHO, WATER_DRHO_DT, WATER_DRHO_DP, WATER_CP)
-            phases(WATER_RHO:WATER_CP) = 0.0_real64
-            if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) return
-            call self%water%calc_properties(T_K, P_abs, property)
-            phases(WATER_RHO:WATER_CP) = [property%rho, property%drho_dT, property%drho_dP, property%cp]
-        case (WATER_DCP_DT, WATER_DCP_DP)
-            phases(WATER_DCP_DT:WATER_DCP_DP) = 0.0_real64
-            if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) return
-            call self%water%calc_cp_derivatives(T_K, P_abs, phases(WATER_DCP_DT), phases(WATER_DCP_DP))
-        case (ICE_RHO, ICE_DRHO_DT, ICE_DRHO_DP, ICE_CP)
-            call self%ice%calc_properties(T_K, P_abs, property)
-            phases(ICE_RHO:ICE_CP) = [property%rho, property%drho_dT, property%drho_dP, property%cp]
-        case (ICE_DCP_DT)
-            call self%ice%calc_dcp_dT(T_K, P_abs, phases(ICE_DCP_DT))
-        case (ICE_DCP_DP)
-            call self%ice%calc_dcp_dP(T_K, P_abs, phases(ICE_DCP_DP))
-        end select
-    end subroutine evaluate_phases
+        values = [reference_water_density, 0.0_real64, 0.0_real64, reference_water_specific_heat]
+        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) return
+        call self%water%calc_properties(T_K, P_abs, property)
+        values = [property%rho, property%drho_dT, merge(0.0_real64, property%drho_dP, held), property%cp]
+    end subroutine evaluate_water
 
-    !> Every IAPWS-97 saturation property at T_K, from one evaluation.
+    !> \((\rho_i,\partial\rho_i/\partial T,\partial\rho_i/\partial p,c_i)\) at (T_K, P_abs).
+    subroutine evaluate_ice(self, T_K, P_abs, held, values)
+        implicit none (type, external)
+        class(abst_constitutive), intent(in) :: self
+        real(real64), intent(in) :: T_K, P_abs
+        logical, intent(in) :: held
+        real(real64), intent(inout) :: values(4)
+
+        type(type_iapws_property) :: property
+
+        call self%ice%calc_properties(T_K, P_abs, property)
+        values = [property%rho, property%drho_dT, merge(0.0_real64, property%drho_dP, held), property%cp]
+    end subroutine evaluate_ice
+
+    !> \((\partial c_w/\partial T,\partial c_w/\partial p)\), from one evaluation.
+    subroutine calc_dcp_water_abst_constitutive(self, state, dcp_dT, dcp_dP)
+        implicit none (type, external)
+        class(abst_constitutive), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: dcp_dT, dcp_dP
+
+        real(real64) :: T_K, P_abs
+        logical :: held
+
+        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        dcp_dT = 0.0_real64
+        dcp_dP = 0.0_real64
+        if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) return
+        call self%water%calc_cp_derivatives(T_K, P_abs, dcp_dT, dcp_dP)
+        if (held) dcp_dP = 0.0_real64
+    end subroutine calc_dcp_water_abst_constitutive
+
+    !> \((\partial c_i/\partial T,\partial c_i/\partial p)\); a held pressure needs no second evaluation.
+    subroutine calc_dcp_ice_abst_constitutive(self, state, dcp_dT, dcp_dP)
+        implicit none (type, external)
+        class(abst_constitutive), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: dcp_dT, dcp_dP
+
+        real(real64) :: T_K, P_abs
+        logical :: held
+
+        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        call self%ice%calc_dcp_dT(T_K, P_abs, dcp_dT)
+        dcp_dP = 0.0_real64
+        if (.not. held) call self%ice%calc_dcp_dP(T_K, P_abs, dcp_dP)
+    end subroutine calc_dcp_ice_abst_constitutive
+
+    !> \(L_v\) at the state's temperature, and its slope along the saturation line.
+    !>
+    !> Outside the triple and critical point the value is held at the bound, so
+    !> the slope is zero there.
+    subroutine calc_latent_heat_abst_constitutive(self, state, latent_heat, dlatent_heat_dT)
+        implicit none (type, external)
+        class(abst_constitutive), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: latent_heat
+        real(real64), intent(inout), optional :: dlatent_heat_dT
+
+        latent_heat = self%saturation_value(state, SATURATION_LATENT_HEAT)
+        if (present(dlatent_heat_dT)) dlatent_heat_dT = self%saturation_value(state, SATURATION_DLATENT_HEAT_DT)
+    end subroutine calc_latent_heat_abst_constitutive
+
+    !> Every recorded saturation property at T_K, from one IAPWS-97 evaluation.
+    !>
+    !> The line runs from the triple to the critical point; outside it every
+    !> value is the bound's, and the slopes along the line are zero.
     subroutine evaluate_saturation(self, T_K, saturation)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         real(real64), intent(in) :: T_K
         real(real64), intent(inout) :: saturation(NUM_SATURATION_PROPERTIES)
 
-        call self%water%calc_saturation_properties(T_K, rho_vap=saturation(SATURATION_RHO), &
+        call self%water%calc_saturation_properties(min(max(T_K, water_triple_point_temperature), &
+                                                       water_critical_point_temperature), &
+                                                   rho_vap=saturation(SATURATION_RHO), &
                                                    drho_dT_vap=saturation(SATURATION_DRHO_DT), &
                                                    drho_dP_vap=saturation(SATURATION_DRHO_DP), &
                                                    density_dT_vap=saturation(SATURATION_DENSITY_DT), &
                                                    cp_vap=saturation(SATURATION_CP), &
-                                                   dcp_dT_vap=saturation(SATURATION_DCP_DT), &
                                                    latent_heat=saturation(SATURATION_LATENT_HEAT), &
                                                    dlatent_heat_dT=saturation(SATURATION_DLATENT_HEAT_DT))
+        if (T_K < water_triple_point_temperature .or. T_K > water_critical_point_temperature) then
+            saturation(SATURATION_DENSITY_DT) = 0.0_real64
+            saturation(SATURATION_DLATENT_HEAT_DT) = 0.0_real64
+        end if
     end subroutine evaluate_saturation
 
 end module physics_constitutive_base

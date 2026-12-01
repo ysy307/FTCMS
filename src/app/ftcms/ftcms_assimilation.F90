@@ -15,7 +15,6 @@ submodule(app_ftcms) ftcms_assimilation
     use :: module_input, only: type_assimilation_settings
     use :: core_interop_petscfe, only: type_petscfe_probe
     use :: app_ftcms_darcy, only:PLANE_DIMENSION
-    use :: app_ftcms_boundary_registry, only:boundary_manager
     use :: core_constants_ids, only: PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
     implicit none (type, external)
 
@@ -68,9 +67,7 @@ contains
         if (.not. self%assimilation_enabled) return
         call surface_means(self, temperature, pressure)
         call self%assimilation%set_surface_state(temperature, pressure)
-        call self%assimilation%execute_assimilation_cycle(self%time, 1.0_real64 + self%time/86400.0_real64, &
-                                                          boundary_manager(PHYSICS_TYPES_THERMAL), &
-                                                          boundary_manager(PHYSICS_TYPES_HYDRAULIC))
+        call self%physics%assimilate(self%assimilation, self%time, 1.0_real64 + self%time/86400.0_real64)
     end subroutine assimilate
 
     !> \(\int_\Gamma T\,ds/|\Gamma|\) and the same for \(p_w\), over all ranks.

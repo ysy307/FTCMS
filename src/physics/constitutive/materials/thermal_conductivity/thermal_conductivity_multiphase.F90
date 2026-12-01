@@ -15,10 +15,8 @@ contains
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dwater(2), dice(2)
 
-        call state%get(dQw_dP=dwater(tangent_pressure))
-        call state%get(dQw_dT=dwater(tangent_temperature))
-        call state%get(dQi_dP=dice(tangent_pressure))
-        call state%get(dQi_dT=dice(tangent_temperature))
+        call state%get(dQw_dP=dwater(tangent_pressure), dQw_dT=dwater(tangent_temperature), &
+                       dQi_dP=dice(tangent_pressure), dQi_dT=dice(tangent_temperature))
     end subroutine get_content_tangents
 
     module subroutine calc_thc_gp_1phase(self, state, lambda, tangent)
@@ -135,12 +133,13 @@ contains
         real(real64) :: qx, qy, qz
         real(real64) :: htc_water, rho_water, cp_water
 
-        call self%calc_water_density(state, rho_water)
-        call self%calc_water_cp(state, cp_water)
-        htc_water = rho_water * cp_water
-
+        htc_water = 0.0_real64
         call state%get(water_flux=water_flux)
         if (associated(water_flux)) then
+            ! Without a flux there is no dispersion to weight.
+            call self%calc_water_density(state, rho_water)
+            call self%calc_water_cp(state, cp_water)
+            htc_water = rho_water * cp_water
             call water_flux%to_array(flux)
             qx = flux(1)
             qy = flux(2)
@@ -219,11 +218,13 @@ contains
         real(real64) :: qx, qy, qz
         real(real64) :: htc_water, rho_water, cp_water
 
-        call self%calc_water_density(state, rho_water)
-        call self%calc_water_cp(state, cp_water)
-        htc_water = rho_water * cp_water
+        htc_water = 0.0_real64
         call state%get(water_flux=water_flux)
         if (associated(water_flux)) then
+            ! Without a flux there is no dispersion to weight.
+            call self%calc_water_density(state, rho_water)
+            call self%calc_water_cp(state, cp_water)
+            htc_water = rho_water * cp_water
             call water_flux%to_array(flux)
             qx = flux(1)
             qy = flux(2)

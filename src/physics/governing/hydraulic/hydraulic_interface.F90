@@ -31,6 +31,7 @@ module physics_governing_hydraulic
         procedure, pass(self), public :: update_water_phases => update_water_phases_hydraulic
 
         procedure, pass(self), public :: compute_total_storage => compute_total_storage_hydraulic
+        procedure, pass(self), public :: hold_unfrozen_saturation => hold_unfrozen_saturation_hydraulic
         procedure, pass(self), private :: compute_compressive_storage => compute_compressive_storage_hydraulic
     end type type_hydraulic
 
@@ -133,6 +134,14 @@ module physics_governing_hydraulic
             !> phase split published on `state`; overwritten on exit when present
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine compute_total_storage_hydraulic
+
+        !> Keep the saturation pressure of a material's ice-free states of one porosity.
+        module subroutine hold_unfrozen_saturation_hydraulic(self, material_id, porosity)
+            implicit none (type, external)
+            class(type_hydraulic), intent(inout) :: self
+            integer(int32), intent(in) :: material_id
+            real(real64), intent(in) :: porosity
+        end subroutine hold_unfrozen_saturation_hydraulic
 
         module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
             implicit none (type, external)

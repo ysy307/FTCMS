@@ -35,6 +35,7 @@ module constitutive_models_manager
         procedure, public :: calc_latent_heat_fusion
         procedure, public :: calc_latent_heat_vaporization
         procedure, public :: calc_saturation_pressure
+        procedure, public :: hold_unfrozen_saturation
         procedure, public :: calc_pressure_ice_water_derivative
         procedure, public :: calc_cryo_suction_deriv_T
         procedure, public :: calc_lscheme_capacity
@@ -221,6 +222,15 @@ contains
 
         call self%phase_manager%calc_saturation_pressure(state, saturation_pressure, is_saturated, tangent)
     end subroutine calc_saturation_pressure
+
+    !> Keep the saturation pressure of the ice-free states of one porosity.
+    subroutine hold_unfrozen_saturation(self, porosity)
+        implicit none (type, external)
+        class(type_models_manager), intent(inout) :: self
+        real(real64), intent(in) :: porosity
+
+        call self%phase_manager%hold_unfrozen_saturation(porosity)
+    end subroutine hold_unfrozen_saturation
 
     subroutine calc_pressure_ice_water_derivative(self, state, deriv)
         implicit none (type, external)

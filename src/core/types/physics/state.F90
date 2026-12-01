@@ -47,16 +47,24 @@ module core_types_physics_state
     end type type_field_coord
 
     ! ------------------------------------------------------------------
-    ! 4. Property record: values evaluated at the state's temperature and pressure
+    ! 4. Property record: values and the point they were evaluated at
     ! ------------------------------------------------------------------
+    integer(int32), parameter :: MAX_PROPERTIES = 8
+    integer(int32), parameter :: MAX_KEYS = 3
+
     type :: type_property_record
         private
-        logical :: is_set = .false.
-        real(real64), allocatable :: values(:)
+        !> Whether the values are those of the state as it is now.
+        logical :: current = .false.
+        integer(int32) :: num_values = 0
+        integer(int32) :: num_keys = 0
+        real(real64) :: values(MAX_PROPERTIES) = 0.0_real64
+        real(real64) :: point(MAX_KEYS) = 0.0_real64
     contains
         procedure, pass(self), public :: set => set_property_record
+        procedure, pass(self), public :: hold => hold_property_record
         procedure, pass(self), public :: get => get_property_record
-        procedure, pass(self), private :: reset => reset_property_record
+        procedure, pass(self), public :: release => release_property_record
     end type type_property_record
 
     ! ------------------------------------------------------------------
@@ -119,9 +127,10 @@ module core_types_physics_state
         type(type_field_coord) :: water_flux ! Water flux vector [m/s]
         type(type_field_coord) :: vapor_flux ! Vapor flux vector [m/s]
         ! --- Thermodynamic properties at this state ---
-        ! Filled once by the constitutive layer after the temperature and the
-        ! pressure are set; setting either clears them, so they always belong
-        ! to the state they are read from.
+        ! Filled by the constitutive layer together with the point they were
+        ! evaluated at. Setting the temperature or the pressure releases them, and
+        ! holding the same point again makes them current without an evaluation:
+        ! at every suction the point is the atmospheric pressure.
         type(type_property_record) :: phase_properties
         type(type_property_record) :: saturation_properties
 
@@ -137,9 +146,11 @@ module core_types_physics_state
         ! ---- Mutator ----
         procedure, public, pass(self) :: set_phase_properties => set_phase_properties_state
         procedure, public, pass(self) :: set_saturation_properties => set_saturation_properties_state
+        procedure, public, pass(self) :: hold_phase_properties => hold_phase_properties_state
+        procedure, public, pass(self) :: hold_saturation_properties => hold_saturation_properties_state
         ! ---- Getter ----
-        procedure, public, pass(self) :: get_phase_properties => get_phase_properties_state
-        procedure, public, pass(self) :: get_saturation_properties => get_saturation_properties_state
+        procedure, public, pass(self) :: get_phase_property => get_phase_property_state
+        procedure, public, pass(self) :: get_saturation_property => get_saturation_property_state
         ! ---- Inquiry ----
         procedure, public, pass(self) :: has_temperature => has_temperature_state
         procedure, public, pass(self) :: has_pressure => has_pressure_state
@@ -319,9 +330,8 @@ contains
         real(real64), intent(in), optional :: ice_content_history(:)
 
         if (present(temperature) .or. present(pressure)) then
-            ! The properties belong to the previous temperature and pressure.
-            call self%phase_properties%reset()
-            call self%saturation_properties%reset()
+            call self%phase_properties%release()
+            call self%saturation_properties%release()
         end if
         if (present(temperature)) then
             call self%temperature%set(temperature)
@@ -582,8 +592,8 @@ contains
         call self%mass_fraction_clay%reset()
         call self%water_flux%reset()
         call self%vapor_flux%reset()
-        call self%phase_properties%reset()
-        call self%saturation_properties%reset()
+        call self%phase_properties%release()
+        call self%saturation_properties%release()
     end subroutine reset_all_state
 
     subroutine copy_state(self, source)
@@ -591,7 +601,7 @@ contains
         class(type_state), intent(inout) :: self
         class(type_state), intent(in) :: source
 
-        ! A copy evaluated at the same (T, P) reads the same properties.
+        ! A copy evaluated at the same point reads the same properties.
         self%phase_properties = source%phase_properties
         self%saturation_properties = source%saturation_properties
         call copy_field(self%temperature, source%temperature)
@@ -737,74 +747,114 @@ contains
         call self%pressure_history%get(value, is_set=has_pressure_history_state)
     end function has_pressure_history_state
 
-    !> Record `values`, evaluated at the state's temperature and pressure.
-    pure subroutine set_property_record(self, values)
+    !> Record `values`, evaluated at `point`, as the state's own.
+    pure subroutine set_property_record(self, values, point)
         implicit none (type, external)
         class(type_property_record), intent(inout) :: self
         real(real64), intent(in) :: values(:)
+        real(real64), intent(in) :: point(:)
 
-        self%values = values
-        self%is_set = .true.
+        self%num_values = size(values, kind=int32)
+        self%num_keys = size(point, kind=int32)
+        self%current = self%num_values <= MAX_PROPERTIES .and. self%num_keys <= MAX_KEYS
+        if (.not. self%current) error stop "A property record holds fewer values than it is given"
+        self%values(:self%num_values) = values
+        self%point(:self%num_keys) = point
     end subroutine set_property_record
 
-    !> The recorded values; `found` is false and `values` untouched when none
-    !> are recorded or they have another size.
-    pure subroutine get_property_record(self, values, found)
+    !> Make the values current when they were evaluated at `point`.
+    pure subroutine hold_property_record(self, point, held)
+        implicit none (type, external)
+        class(type_property_record), intent(inout) :: self
+        real(real64), intent(in) :: point(:)
+        !> Whether they were.
+        logical, intent(inout) :: held
+
+        held = self%num_values > 0 .and. self%num_keys == size(point)
+        if (held) held = all(self%point(:self%num_keys) == point)
+        self%current = held
+    end subroutine hold_property_record
+
+    !> Value `index`; `found` is false and `value` untouched when none is current.
+    pure subroutine get_property_record(self, index, value, found)
         implicit none (type, external)
         class(type_property_record), intent(in) :: self
-        real(real64), intent(inout) :: values(:)
+        integer(int32), intent(in) :: index
+        real(real64), intent(inout) :: value
         logical, intent(inout) :: found
 
-        found = self%is_set
-        if (.not. found) return
-        found = size(values) == size(self%values)
-        if (found) values = self%values
+        found = self%current
+        if (found) value = self%values(index)
     end subroutine get_property_record
 
-    pure subroutine reset_property_record(self)
+    !> Keep the values and their point, but no longer as the state's own.
+    pure subroutine release_property_record(self)
         implicit none (type, external)
         class(type_property_record), intent(inout) :: self
 
-        self%is_set = .false.
-        if (allocated(self%values)) deallocate (self%values)
-    end subroutine reset_property_record
+        self%current = .false.
+    end subroutine release_property_record
 
-    !> Record the properties of the liquid and solid phases at this state.
-    pure subroutine set_phase_properties_state(self, values)
+    !> Record the properties of the liquid and solid phases at `point`.
+    pure subroutine set_phase_properties_state(self, values, point)
         implicit none (type, external)
         class(type_state), intent(inout) :: self
         real(real64), intent(in) :: values(:)
+        real(real64), intent(in) :: point(:)
 
-        call self%phase_properties%set(values)
+        call self%phase_properties%set(values, point)
     end subroutine set_phase_properties_state
 
-    !> Record the saturation properties at this state.
-    pure subroutine set_saturation_properties_state(self, values)
+    !> Record the saturation properties at `point`.
+    pure subroutine set_saturation_properties_state(self, values, point)
         implicit none (type, external)
         class(type_state), intent(inout) :: self
         real(real64), intent(in) :: values(:)
+        real(real64), intent(in) :: point(:)
 
-        call self%saturation_properties%set(values)
+        call self%saturation_properties%set(values, point)
     end subroutine set_saturation_properties_state
 
-    !> The phase properties recorded at this state, if any.
-    pure subroutine get_phase_properties_state(self, values, found)
+    !> Make the recorded phase properties current when they belong to `point`.
+    pure subroutine hold_phase_properties_state(self, point, held)
+        implicit none (type, external)
+        class(type_state), intent(inout) :: self
+        real(real64), intent(in) :: point(:)
+        logical, intent(inout) :: held
+
+        call self%phase_properties%hold(point, held)
+    end subroutine hold_phase_properties_state
+
+    !> Make the recorded saturation properties current when they belong to `point`.
+    pure subroutine hold_saturation_properties_state(self, point, held)
+        implicit none (type, external)
+        class(type_state), intent(inout) :: self
+        real(real64), intent(in) :: point(:)
+        logical, intent(inout) :: held
+
+        call self%saturation_properties%hold(point, held)
+    end subroutine hold_saturation_properties_state
+
+    !> One phase property of the state, if recorded.
+    pure subroutine get_phase_property_state(self, index, value, found)
         implicit none (type, external)
         class(type_state), intent(in) :: self
-        real(real64), intent(inout) :: values(:)
+        integer(int32), intent(in) :: index
+        real(real64), intent(inout) :: value
         logical, intent(inout) :: found
 
-        call self%phase_properties%get(values, found)
-    end subroutine get_phase_properties_state
+        call self%phase_properties%get(index, value, found)
+    end subroutine get_phase_property_state
 
-    !> The saturation properties recorded at this state, if any.
-    pure subroutine get_saturation_properties_state(self, values, found)
+    !> One saturation property of the state, if recorded.
+    pure subroutine get_saturation_property_state(self, index, value, found)
         implicit none (type, external)
         class(type_state), intent(in) :: self
-        real(real64), intent(inout) :: values(:)
+        integer(int32), intent(in) :: index
+        real(real64), intent(inout) :: value
         logical, intent(inout) :: found
 
-        call self%saturation_properties%get(values, found)
-    end subroutine get_saturation_properties_state
+        call self%saturation_properties%get(index, value, found)
+    end subroutine get_saturation_property_state
 
 end module core_types_physics_state

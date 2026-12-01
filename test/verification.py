@@ -105,11 +105,12 @@ def freezing(hydraulic: dict) -> dict:
 
 
 def jacobian(hydraulic: dict) -> dict:
-    """Two steps of the column started frozen, each assembled Jacobian checked against finite differences."""
+    """Two steps of the column started at the onset of freezing, each assembled Jacobian checked against differences."""
     case = freezing(hydraulic)
     case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
     case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "second", "start": 0.0, "end": 600.0}
-    case["Conditions.json"]["initial_conditions.thermal.value"] = -1.0
+    # Well below zero the conductivity is too small for a wrong water block to show in the norm.
+    case["Conditions.json"]["initial_conditions.thermal.value"] = -0.05
     return case
 
 
@@ -271,8 +272,11 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         # PETSc prints "||J - Jfd||_F/||J||_F = <ratio>, ||J - Jfd||_F = <norm>" per assembled Jacobian.
         log = (directories[0] / "run.log").read_text().splitlines()
         ratios = [float(line.split("=")[1].split(",")[0]) for line in log if "||J - Jfd||_F/||J||_F =" in line]
-        # The closure tangents are themselves differences, so agreement is to their truncation, not to rounding.
-        return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0, 1.0e-3)
+        # Agreement is to the truncation of the differences, 6e-9 for a mixed Jacobian, whose norm is that of its flux
+        # rows, and 7e-5 for a Lagrange one; a missing water block is fifty times that.
+        space = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["hydraulic"]["space"]
+        return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0,
+                                       5.0e-8 if space == "mixed" else 5.0e-4)
     if kind == "finite":
         temperature = last_row(directories[0], "T")
         ok = all(math.isfinite(value) for value in temperature)

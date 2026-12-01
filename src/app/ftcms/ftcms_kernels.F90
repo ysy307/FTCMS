@@ -16,8 +16,8 @@
 !> \]
 !>
 !> with \(\dot X=(c_0X+c_1X^n+c_2X^{n-1})/\Delta t\), the BDF rate. The
-!> assembly asks for every row of a point at once, so the closure is evaluated
-!> once per point: once for a residual, once with its tangents for a Jacobian.
+!> assembly asks for every row of a point at once, and the point holds what was
+!> evaluated there, so a Jacobian adds the tangents to its residual's values.
 !>
 !> ## What is coupled, and where
 !>
@@ -28,9 +28,10 @@
 !> ## The history
 !>
 !> The accepted temperature and pressure are auxiliary fields with the same
-!> discretisations as the unknowns. Their stored water and enthalpy are
-!> evaluated once per point and kept at (q, cell) until the history changes, so
-!> the storage rate is a difference of one function of the state.
+!> discretisations and units as the unknowns. Their stored water and enthalpy
+!> are kept at (q, cell) and shifted with the fields, so the storage rate is a
+!> difference of one function of the state. A point still holds the accepted
+!> state when the next step first asks for its storage, which then costs nothing.
 !>
 !> Heat carried by the liquid is added in `ftcms_kernels_advection`.
 submodule(app_ftcms_closure) ftcms_kernels
@@ -56,23 +57,26 @@ contains
         self%num_slots = 0
         self%time = 0.0_real64
         self%nodal = type_nodal_flux()
-        if (allocated(self%accepted_water)) then
-            deallocate (self%accepted_water, self%accepted_enthalpy, self%older_water, self%older_enthalpy, &
+        self%free_point%published = .false.
+        if (allocated(self%points)) then
+            deallocate (self%points, self%accepted_water, self%accepted_enthalpy, self%older_water, self%older_enthalpy, &
                         self%accepted_known, self%older_known)
         end if
         call self%clear_fault()
     end procedure destroy_physics
 
-    module procedure allocate_history
-        if (allocated(self%accepted_water)) then
-            deallocate (self%accepted_water, self%accepted_enthalpy, self%older_water, self%older_enthalpy, &
+    module procedure allocate_points
+        if (allocated(self%points)) then
+            deallocate (self%points, self%accepted_water, self%accepted_enthalpy, self%older_water, self%older_enthalpy, &
                         self%accepted_known, self%older_known)
         end if
-        allocate (self%accepted_water(num_points, num_cells), self%accepted_enthalpy(num_points, num_cells))
-        allocate (self%older_water(num_points, num_cells), self%older_enthalpy(num_points, num_cells))
-        allocate (self%accepted_known(num_points, num_cells), self%older_known(num_points, num_cells))
-        call self%forget_history()
-    end procedure allocate_history
+        allocate (self%points(num_points, num_cells))
+        allocate (self%accepted_water(num_points, num_cells), source=0.0_real64)
+        allocate (self%accepted_enthalpy(num_points, num_cells), source=0.0_real64)
+        allocate (self%older_water(num_points, num_cells), source=0.0_real64)
+        allocate (self%older_enthalpy(num_points, num_cells), source=0.0_real64)
+        allocate (self%accepted_known(num_points, num_cells), self%older_known(num_points, num_cells), source=.false.)
+    end procedure allocate_points
 
     ! ---- Setter ----
 
@@ -103,6 +107,14 @@ contains
         if (nodal .and. (order(1) /= 1 .or. order(3) /= 2)) then
             error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"
         end if
+        self%history_parts(:) = .false.
+        self%history_parts(PART_WATER) = order(3) > 0
+        self%history_parts(PART_ENTHALPY) = order(1) > 0
+        self%point_parts = self%history_parts
+        self%point_parts(PART_HEAT) = order(1) > 0
+        ! The nodal Darcy term reads its conductivity at the nodes, the carried heat at the point.
+        self%point_parts(PART_FLOW) = order(3) > 0 .and. (self%heat_advection .or. .not. nodal)
+        self%point_parts(PART_CARRIED) = self%heat_advection
     end procedure set_layout
 
     module procedure set_scales
@@ -122,11 +134,13 @@ contains
         self%bdf = bdf
     end procedure set_step
 
-    module procedure forget_history
+    module procedure shift_storage_history
         if (.not. allocated(self%accepted_known)) return
+        self%older_water(:, :) = self%accepted_water
+        self%older_enthalpy(:, :) = self%accepted_enthalpy
+        self%older_known(:, :) = self%accepted_known
         self%accepted_known(:, :) = .false.
-        self%older_known(:, :) = .false.
-    end procedure forget_history
+    end procedure shift_storage_history
 
     ! ---- Fault ----
 
@@ -166,18 +180,17 @@ contains
     end procedure get_physics_saturated_conductivity
 
     module procedure describe_state
-        type(type_closure_response) :: response
-        type(type_closure_tangents) :: tangents
-
         ok = .false.
-        call self%closure%evaluate(slot, temperature, pressure, response, ok, tangents)
+        call self%closure%evaluate(self%free_point, slot, temperature, pressure, ALL_PARTS, .true., ok)
         if (.not. ok) return
-        values(1) = response%liquid_content
-        values(2) = response%ice_content
-        values(3) = response%vapor_content
-        values(4) = response%thermal_conductivity
-        values(5) = tangents%denthalpy_dtemperature
-        values(6) = response%relative_conductivity*self%closure%get_saturated_conductivity(slot)
+        associate (response => self%free_point%response)
+            values(1) = response%liquid_content
+            values(2) = response%ice_content
+            values(3) = response%vapor_content
+            values(4) = response%thermal_conductivity
+            values(5) = self%free_point%tangents%denthalpy_dtemperature
+            values(6) = response%relative_conductivity*self%closure%get_saturated_conductivity(slot)
+        end associate
     end procedure describe_state
 
     ! ---- The point ----
@@ -190,11 +203,13 @@ contains
         state%slot = nint(a(A_MATERIAL), int32)
         state%inverse_mobility = a(A_INVERSE_MOBILITY:A_INVERSE_MOBILITY + PLANE_DIMENSION*PLANE_DIMENSION - 1)
         state%source = a(A_SOURCE)
-        state%temperature_old = a(A_TEMPERATURE_OLD)
-        state%pressure_old = a(A_PRESSURE_OLD)
-        state%temperature_older = a(A_TEMPERATURE_OLDER)
-        state%pressure_older = a(A_PRESSURE_OLDER)
+        state%temperature_old = self%fixed_temperature
+        state%temperature_older = self%fixed_temperature
+        state%pressure_old = self%fixed_pressure
+        state%pressure_older = self%fixed_pressure
         if (self%temperature_component > 0) then
+            state%temperature_old = self%temperature_scale*a(A_TEMPERATURE_OLD)
+            state%temperature_older = self%temperature_scale*a(A_TEMPERATURE_OLDER)
             state%temperature = self%temperature_scale*u(self%temperature_component)
             state%temperature_unknown_gradient = u_x(:, self%temperature_component)
         else
@@ -202,6 +217,8 @@ contains
             state%temperature_unknown_gradient = 0.0_real64
         end if
         if (self%pressure_component > 0) then
+            state%pressure_old = self%pressure_scale*a(A_PRESSURE_OLD)
+            state%pressure_older = self%pressure_scale*a(A_PRESSURE_OLDER)
             state%pressure = self%pressure_scale*u(self%pressure_component)
             state%pressure_unknown_gradient = u_x(:, self%pressure_component)
         else
@@ -219,50 +236,59 @@ contains
     end procedure read_point
 
     module procedure evaluate_point
+        if (.not. allocated(self%points)) error stop "A point is evaluated before the points are allocated"
         ok = .false.
-        if (with_tangents) then
-            call self%closure%evaluate(state%slot, state%temperature, state%pressure, state%response, ok, state%tangents)
-        else
-            call self%closure%evaluate(state%slot, state%temperature, state%pressure, state%response, ok)
-        end if
+        associate (point => self%points(state%point, state%cell))
+            call self%closure%evaluate(point, state%slot, state%temperature, state%pressure, self%point_parts, &
+                                       with_tangents, ok)
+            state%response = point%response
+            state%tangents = point%tangents
+        end associate
         if (.not. ok) call self%note_fault(state%slot, state%temperature, state%pressure)
     end procedure evaluate_point
 
-    module procedure storage_rate
-        type(type_closure_response) :: history
-        integer(int32) :: q, c
-
-        q = state%point
-        c = state%cell
-        if (.not. allocated(self%accepted_known)) error stop "The storage history is used before it is allocated"
-        if (.not. self%accepted_known(q, c)) then
-            ok = .false.
-            call self%closure%evaluate(state%slot, state%temperature_old, state%pressure_old, history, ok)
-            if (.not. ok) return
-            self%accepted_water(q, c) = history%stored_water
-            self%accepted_enthalpy(q, c) = history%enthalpy
-            self%accepted_known(q, c) = .true.
-        end if
-        if (enthalpy) then
-            rate = self%bdf(1)*state%response%enthalpy
-            rate = rate + self%bdf(2)*self%accepted_enthalpy(q, c)
-        else
-            rate = self%bdf(1)*state%response%stored_water
-            rate = rate + self%bdf(2)*self%accepted_water(q, c)
-        end if
-        if (self%bdf(3) /= 0.0_real64) then
-            if (.not. self%older_known(q, c)) then
-                ok = .false.
-                call self%closure%evaluate(state%slot, state%temperature_older, state%pressure_older, history, ok)
-                if (.not. ok) return
-                self%older_water(q, c) = history%stored_water
-                self%older_enthalpy(q, c) = history%enthalpy
-                self%older_known(q, c) = .true.
-            end if
-            rate = rate + self%bdf(3)*merge(self%older_enthalpy(q, c), self%older_water(q, c), enthalpy)
-        end if
-        rate = rate/self%dt
+    module procedure read_history
         ok = .true.
+        if (.not. self%dt > 0.0_real64) return
+        if (.not. allocated(self%points)) error stop "The storage history is used before it is allocated"
+        associate (point => self%points(state%point, state%cell), q => state%point, c => state%cell)
+            if (.not. self%accepted_known(q, c)) then
+                call self%closure%evaluate(point, state%slot, state%temperature_old, state%pressure_old, &
+                                           self%history_parts, .false., ok)
+                if (.not. ok) then
+                    call self%note_fault(state%slot, state%temperature_old, state%pressure_old)
+                    return
+                end if
+                self%accepted_water(q, c) = point%response%stored_water
+                self%accepted_enthalpy(q, c) = point%response%enthalpy
+                self%accepted_known(q, c) = .true.
+            end if
+            if (self%older_known(q, c) .or. abs(self%bdf(3)) <= 0.0_real64) return
+            call self%closure%evaluate(point, state%slot, state%temperature_older, state%pressure_older, &
+                                       self%history_parts, .false., ok)
+            if (.not. ok) then
+                call self%note_fault(state%slot, state%temperature_older, state%pressure_older)
+                return
+            end if
+            self%older_water(q, c) = point%response%stored_water
+            self%older_enthalpy(q, c) = point%response%enthalpy
+            self%older_known(q, c) = .true.
+        end associate
+    end procedure read_history
+
+    module procedure storage_rate
+        associate (q => state%point, c => state%cell)
+            if (enthalpy) then
+                rate = self%bdf(1)*state%response%enthalpy
+                rate = rate + self%bdf(2)*self%accepted_enthalpy(q, c)
+                rate = rate + self%bdf(3)*self%older_enthalpy(q, c)
+            else
+                rate = self%bdf(1)*state%response%stored_water
+                rate = rate + self%bdf(2)*self%accepted_water(q, c)
+                rate = rate + self%bdf(3)*self%older_water(q, c)
+            end if
+        end associate
+        rate = rate/self%dt
     end procedure storage_rate
 
     ! ---- Volume integrands ----
@@ -272,13 +298,12 @@ contains
 
         if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
         call self%read_point(cell, point, u, u_x, a, state)
-        call self%evaluate_point(state, .false., ok)
+        call self%read_history(state, ok)
+        if (ok) call self%evaluate_point(state, .false., ok)
         if (.not. ok) return
-        call self%add_mixed_residual(state, f0, f1, ok)
-        if (ok .and. self%heat_advection) call self%add_advection_residual(state, f0, ok)
-        if (ok .and. self%flux_component == 0 .and. self%pressure_component > 0) then
-            call self%add_lagrange_residual(state, f0, f1, ok)
-        end if
+        call self%add_mixed_residual(state, f0, f1)
+        if (self%heat_advection) call self%add_advection_residual(state, f0)
+        if (self%flux_component == 0 .and. self%pressure_component > 0) call self%add_lagrange_residual(state, f0, f1)
     end procedure compute_point_residual
 
     module procedure compute_point_jacobian
@@ -311,12 +336,7 @@ contains
         q = self%flux_component
         p = self%pressure_component
         if (t > 0) then
-            call self%storage_rate(state, .true., rate, ok)
-            if (.not. ok) then
-                call self%note_fault(state%slot, state%temperature, state%pressure)
-                return
-            end if
-            f0(t) = rate/self%thermal_scale
+            f0(t) = self%storage_rate(state, .true.)/self%thermal_scale
             weight = state%response%thermal_conductivity*self%temperature_scale/self%thermal_scale
             f1(:, t) = weight*state%temperature_unknown_gradient
         end if
@@ -334,13 +354,7 @@ contains
         end do
 
         rate = 0.0_real64
-        if (self%dt > 0.0_real64) then
-            call self%storage_rate(state, .false., rate, ok)
-            if (.not. ok) then
-                call self%note_fault(state%slot, state%temperature, state%pressure)
-                return
-            end if
-        end if
+        if (self%dt > 0.0_real64) rate = self%storage_rate(state, .false.)
         f0(p) = (rate + self%flux_scale*state%flux_unknown_divergence - state%source)*self%length_scale/self%flux_scale
     end procedure add_mixed_residual
 

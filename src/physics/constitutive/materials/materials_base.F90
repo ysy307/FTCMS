@@ -81,9 +81,7 @@ contains
 
         real(real64) :: porosity, water_content, ice_content
 
-        call state%get(porosity=porosity)
-        call state%get(water_content=water_content)
-        call state%get(ice_content=ice_content)
+        call state%get(porosity=porosity, water_content=water_content, ice_content=ice_content)
 
         phi1 = 1.0_real64 - porosity
         phi2 = water_content

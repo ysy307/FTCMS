@@ -663,7 +663,7 @@ contains
         real(real64), parameter :: pressures(3) = [2.0e4_real64, -3.0e4_real64, 2.0e4_real64]
         real(real64), parameter :: T_K(3) = temperatures + 273.15_real64
         real(real64), parameter :: P_abs(3) = [101325.0_real64 + 2.0e4_real64, 101325.0_real64, 101325.0_real64 + 2.0e4_real64]
-        real(real64) :: memo(9), direct(9), unused(6)
+        real(real64) :: memo(9), direct(9), unused(5)
         integer(int32) :: k
 
         call water%initialize()
@@ -672,30 +672,48 @@ contains
         do k = 1, size(temperatures)
             call state%set(temperature=temperatures(k))
             call state%set(pressure=pressures(k))
-            call wrapper%calc_rho_water(state, memo(1))
-            call wrapper%calc_cp_water(state, memo(2))
-            call wrapper%calc_drho_water_dT(state, memo(3))
-            call wrapper%calc_rho_ice(state, memo(4))
-            call wrapper%calc_cp_ice(state, memo(5))
-            call wrapper%calc_rho_vapor_saturation(state, memo(6))
-            call wrapper%calc_latent_heat_saturation(max(T_K(k), 273.16_real64), memo(7))
-            call wrapper%calc_dcp_water_dT(state, memo(8))
-            call wrapper%calc_dcp_water_dP(state, memo(9))
+            ! The record of the previous state must not answer for this one.
+            call read_properties(memo)
             call water%calc_rho(T_K(k), P_abs(k), direct(1))
             call water%calc_cp(T_K(k), P_abs(k), direct(2))
             call water%calc_drho_dT(T_K(k), P_abs(k), direct(3))
             call ice%calc_rho(T_K(k), P_abs(k), direct(4))
             call ice%calc_cp(T_K(k), P_abs(k), direct(5))
-            ! The memo fills every saturation quantity from one call with these outputs.
+            ! The record fills every saturation quantity from one call with these outputs.
             call water%calc_saturation_properties(max(T_K(k), 273.16_real64), rho_vap=direct(6), drho_dT_vap=unused(1), &
                                                   drho_dP_vap=unused(2), density_dT_vap=unused(3), cp_vap=unused(4), &
-                                                  dcp_dT_vap=unused(5), latent_heat=direct(7), dlatent_heat_dT=unused(6))
+                                                  latent_heat=direct(7), dlatent_heat_dT=unused(5))
             call water%calc_dcp_dT(T_K(k), P_abs(k), direct(8))
             call water%calc_dcp_dp(T_K(k), P_abs(k), direct(9))
             ! Suction holds the pressure at atmospheric, so the pressure derivative is zero there.
             if (pressures(k) < 0.0_real64) direct(9) = 0.0_real64
-            call self%check_true("IAPWS memo returns the IAPWS values", all(memo == direct))
+            call self%check_true("an unrecorded state returns the IAPWS values", all(memo == direct))
+            call wrapper%fill_properties(state)
+            call read_properties(memo)
+            call self%check_true("a recorded state returns the IAPWS values", all(memo == direct))
+            ! The same point again, after the state let go of its record.
+            call state%set(temperature=temperatures(k), pressure=pressures(k))
+            call wrapper%fill_properties(state)
+            call read_properties(memo)
+            call self%check_true("a held record returns the IAPWS values", all(memo == direct))
         end do
+
+    contains
+
+        subroutine read_properties(values)
+            implicit none (type, external)
+            real(real64), intent(inout) :: values(9)
+
+            call wrapper%calc_rho_water(state, values(1))
+            call wrapper%calc_cp_water(state, values(2))
+            call wrapper%calc_drho_water_dT(state, values(3))
+            call wrapper%calc_rho_ice(state, values(4))
+            call wrapper%calc_cp_ice(state, values(5))
+            call wrapper%calc_rho_vapor_saturation(state, values(6))
+            call wrapper%calc_latent_heat(state, values(7))
+            call wrapper%calc_dcp_water_dT(state, values(8))
+            call wrapper%calc_dcp_water_dP(state, values(9))
+        end subroutine read_properties
     end subroutine test_iapws_memo
 
     subroutine test_saturation_pressure(self)
@@ -719,6 +737,12 @@ contains
         real(real64) :: projected_ice, ice_increment, equilibrium_error
         real(real64) :: theta_predicted, rho_w_probe, rho_i_probe
         logical :: is_saturated
+        ! A warm saturated state, a warm suction, a state inside the band and two frozen ones.
+        real(real64), parameter :: root_temperatures(5) = [5.0_real64, 5.0_real64, 0.0_real64, -1.0_real64, -1.0_real64]
+        real(real64), parameter :: root_pressures(5) = [1.0e3_real64, -1.0e2_real64, 5.0e2_real64, 0.0_real64, 1.0e3_real64]
+        real(real64) :: solved(5), solved_tangent(2, 5), tangent(2)
+        logical :: solved_flag(5)
+        integer(int32) :: k
 
         call self%configure_wrf(wrf_config, SWCC_MODELS_VG)
         call wrf_config%set_values(theta_s=0.535_real64)
@@ -877,6 +901,24 @@ contains
         call state%get(air_content=Qa)
         call self%check_true("unsaturated state has positive gas volume", Qa > 0.0_real64)
         call self%check_close("unsaturated phase volumes close the pore volume", Qw + Qi + Qa, 0.535_real64, 2.0e-14_real64)
+
+        ! The root kept for ice-free states is the one solved without it, and a
+        ! frozen state is not answered from it.
+        do k = 1, size(root_temperatures)
+            call state%set(temperature=root_temperatures(k), pressure=root_pressures(k))
+            call phase_manager%update_water_phases(state)
+            call phase_manager%calc_saturation_pressure(state, solved(k), solved_flag(k), solved_tangent(:, k))
+        end do
+        call phase_manager%hold_unfrozen_saturation(porosity)
+        do k = 1, size(root_temperatures)
+            call state%set(temperature=root_temperatures(k), pressure=root_pressures(k))
+            call phase_manager%update_water_phases(state)
+            call phase_manager%calc_saturation_pressure(state, saturation_pressure, is_saturated, tangent)
+            call self%check_true("the kept saturation pressure is the solved one", &
+                                 saturation_pressure == solved(k) .and. (is_saturated .eqv. solved_flag(k)) .and. &
+                                 all(abs(tangent - solved_tangent(:, k)) <= 0.0_real64))
+        end do
+        call self%check_true("a warm saturated state is saturated", solved_flag(1))
     end subroutine test_saturation_pressure
 
     !> Headline regression test for the smoothing defect: at the real case's

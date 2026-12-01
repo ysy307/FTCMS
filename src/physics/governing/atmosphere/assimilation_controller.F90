@@ -732,8 +732,8 @@ contains
         integer(int32), intent(in), optional :: ensemble_size
         real(real64), intent(in), optional :: max_height
         integer(int32), intent(in), optional :: num_nodes
-        character(len=256), intent(in), optional :: csv_file
-        character(len=256), intent(in), optional :: upper_bc_file
+        character(len=*), intent(in), optional :: csv_file
+        character(len=*), intent(in), optional :: upper_bc_file
         real(real64), intent(in), optional :: interval_seconds
         real(real64), intent(in), optional :: sigma_T
         real(real64), intent(in), optional :: sigma_q
@@ -745,7 +745,7 @@ contains
         real(real64), intent(in), optional :: Pmax
         real(real64), intent(in), optional :: lambda_soil
         real(real64), intent(in), optional :: stomatal_resistance
-        character(len=32), intent(in), optional :: reference_datetime
+        character(len=*), intent(in), optional :: reference_datetime
         real(real64), intent(in), optional :: latitude
         real(real64), intent(in), optional :: longitude
         real(real64), intent(in), optional :: tau_atm
@@ -784,8 +784,8 @@ contains
         integer(int32), intent(inout), optional :: ensemble_size
         real(real64), intent(inout), optional :: max_height
         integer(int32), intent(inout), optional :: num_nodes
-        character(len=256), intent(inout), optional :: csv_file
-        character(len=256), intent(inout), optional :: upper_bc_file
+        character(len=*), intent(inout), optional :: csv_file
+        character(len=*), intent(inout), optional :: upper_bc_file
         real(real64), intent(inout), optional :: interval_seconds
         real(real64), intent(inout), optional :: sigma_T
         real(real64), intent(inout), optional :: sigma_q
@@ -797,7 +797,7 @@ contains
         real(real64), intent(inout), optional :: Pmax
         real(real64), intent(inout), optional :: lambda_soil
         real(real64), intent(inout), optional :: stomatal_resistance
-        character(len=32), intent(inout), optional :: reference_datetime
+        character(len=*), intent(inout), optional :: reference_datetime
         real(real64), intent(inout), optional :: latitude
         real(real64), intent(inout), optional :: longitude
         real(real64), intent(inout), optional :: tau_atm

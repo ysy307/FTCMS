@@ -49,6 +49,7 @@ module physics_constitutive_manager
         procedure, public :: calc_latent_heat_fusion
         procedure, public :: calc_latent_heat_vaporization
         procedure, public :: calc_saturation_pressure
+        procedure, public :: hold_unfrozen_saturation
         procedure, public :: calc_pressure_ice_water_derivative
 
         procedure, public :: update_water_phases
@@ -339,8 +340,7 @@ contains
 
         call self%iapws_wrapper%calc_cp_water(state, specific_heat_water)
         if (present(tangent)) then
-            call self%iapws_wrapper%calc_dcp_water_dP(state, tangent(tangent_pressure))
-            call self%iapws_wrapper%calc_dcp_water_dT(state, tangent(tangent_temperature))
+            call self%iapws_wrapper%calc_dcp_water(state, tangent(tangent_temperature), tangent(tangent_pressure))
         end if
 
     end subroutine calc_specific_heat_water
@@ -355,8 +355,7 @@ contains
 
         call self%iapws_wrapper%calc_cp_ice(state, specific_heat_ice)
         if (present(tangent)) then
-            call self%iapws_wrapper%calc_dcp_ice_dP(state, tangent(tangent_pressure))
-            call self%iapws_wrapper%calc_dcp_ice_dT(state, tangent(tangent_temperature))
+            call self%iapws_wrapper%calc_dcp_ice(state, tangent(tangent_temperature), tangent(tangent_pressure))
         end if
 
     end subroutine calc_specific_heat_ice
@@ -565,6 +564,16 @@ contains
 
         call self%models(self%materials_id_map(material_id))%calc_KvT(state, KvT)
     end subroutine calc_KvT
+
+    !> Keep the saturation pressure of a material's ice-free states of one porosity.
+    subroutine hold_unfrozen_saturation(self, material_id, porosity)
+        implicit none (type, external)
+        class(type_constitutive_manager), intent(inout) :: self
+        integer(int32), intent(in) :: material_id
+        real(real64), intent(in) :: porosity
+
+        call self%models(self%materials_id_map(material_id))%hold_unfrozen_saturation(porosity)
+    end subroutine hold_unfrozen_saturation
 
     subroutine calc_saturation_pressure(self, material_id, state, saturation_pressure, is_saturated, tangent)
         implicit none (type, external)

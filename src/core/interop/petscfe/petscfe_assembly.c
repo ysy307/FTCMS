@@ -107,23 +107,93 @@ PetscErrorCode ftcms_assembly_cells(DM dm, PetscInt *c_start, PetscInt *c_end)
 }
 
 /*
- * The closure of a local vector on one cell.
+ * Where every closure dof of some cells is kept.
  *
- *   coefficients : num_dofs
+ *   dofs  : num_cells * num_dofs, position in a local vector, from one
+ *   signs : num_cells * num_dofs, the orientation's factor, one or minus one
+ *   rows  : num_cells * num_dofs, row of a matrix from DMCreateMatrix, negative
+ *           where constrained; not read when NULL
+ *
+ * The positions are read off the closure of a vector that counts its entries,
+ * so they follow PETSc's own closure order and orientation flips. A closure
+ * that is not a signed permutation of the vector is refused.
  */
-PetscErrorCode ftcms_assembly_cell_closure(DM dm, Vec local_x, PetscInt cell, PetscInt num_dofs, PetscScalar coefficients[])
+PetscErrorCode ftcms_assembly_closure_map(DM dm, PetscInt num_cells, const PetscInt cells[], PetscInt num_dofs, PetscInt dofs[],
+                                          PetscReal signs[], PetscInt rows[])
 {
-  PetscSection section;
-  PetscScalar *closure = NULL;
-  PetscInt     size    = 0, k;
+  PetscSection section, global_section = NULL;
+  Vec          counter;
+  PetscScalar *marks;
+  PetscInt     n, i, c, k;
 
   PetscFunctionBegin;
   PetscCall(DMGetLocalSection(dm, &section));
-  PetscCall(DMPlexVecGetClosure(dm, section, local_x, cell, &size, &closure));
-  PetscCheck(size == num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
-             "Cell %" PetscInt_FMT " has a closure of %" PetscInt_FMT " dofs, not %" PetscInt_FMT, cell, size, num_dofs);
-  for (k = 0; k < num_dofs; ++k) coefficients[k] = closure[k];
-  PetscCall(DMPlexVecRestoreClosure(dm, section, local_x, cell, &size, &closure));
+  if (rows) PetscCall(DMGetGlobalSection(dm, &global_section));
+  PetscCall(DMCreateLocalVector(dm, &counter));
+  PetscCall(VecGetLocalSize(counter, &n));
+  PetscCall(VecGetArrayWrite(counter, &marks));
+  for (i = 0; i < n; ++i) marks[i] = i + 1;
+  PetscCall(VecRestoreArrayWrite(counter, &marks));
+  for (c = 0; c < num_cells; ++c) {
+    PetscScalar *closure = NULL;
+    PetscInt     size    = 0;
+
+    PetscCall(DMPlexVecGetClosure(dm, section, counter, cells[c], &size, &closure));
+    PetscCheck(size == num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+               "Cell %" PetscInt_FMT " has a closure of %" PetscInt_FMT " dofs, not %" PetscInt_FMT, cells[c], size, num_dofs);
+    for (k = 0; k < num_dofs; ++k) {
+      const PetscReal mark     = PetscRealPart(closure[k]);
+      const PetscInt  position = (PetscInt)(PetscAbsReal(mark) + 0.5);
+
+      PetscCheck(position >= 1 && position <= n && PetscAbsReal(mark) == (PetscReal)position, PetscObjectComm((PetscObject)dm),
+                 PETSC_ERR_SUP, "The closure of cell %" PetscInt_FMT " is not a signed permutation of the vector", cells[c]);
+      dofs[c * num_dofs + k]  = position;
+      signs[c * num_dofs + k] = mark < 0.0 ? -1.0 : 1.0;
+    }
+    PetscCall(DMPlexVecRestoreClosure(dm, section, counter, cells[c], &size, &closure));
+    if (rows) {
+      PetscInt *indices = NULL;
+
+      PetscCall(DMPlexGetClosureIndices(dm, section, global_section, cells[c], PETSC_TRUE, &size, &indices, NULL, NULL));
+      PetscCheck(size == num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+                 "Cell %" PetscInt_FMT " has %" PetscInt_FMT " matrix rows, not %" PetscInt_FMT, cells[c], size, num_dofs);
+      for (k = 0; k < num_dofs; ++k) rows[c * num_dofs + k] = indices[k];
+      PetscCall(DMPlexRestoreClosureIndices(dm, section, global_section, cells[c], PETSC_TRUE, &size, &indices, NULL, NULL));
+    }
+  }
+  PetscCall(VecDestroy(&counter));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Open a local vector for reading; close it with ftcms_assembly_close_read. */
+PetscErrorCode ftcms_assembly_open_read(Vec vector, PetscInt *size, const PetscScalar **array)
+{
+  PetscFunctionBegin;
+  PetscCall(VecGetLocalSize(vector, size));
+  PetscCall(VecGetArrayRead(vector, array));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode ftcms_assembly_close_read(Vec vector, const PetscScalar **array)
+{
+  PetscFunctionBegin;
+  PetscCall(VecRestoreArrayRead(vector, array));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Open a local vector for adding; close it with ftcms_assembly_close. */
+PetscErrorCode ftcms_assembly_open(Vec vector, PetscInt *size, PetscScalar **array)
+{
+  PetscFunctionBegin;
+  PetscCall(VecGetLocalSize(vector, size));
+  PetscCall(VecGetArray(vector, array));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode ftcms_assembly_close(Vec vector, PetscScalar **array)
+{
+  PetscFunctionBegin;
+  PetscCall(VecRestoreArray(vector, array));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -296,64 +366,92 @@ PetscErrorCode ftcms_assembly_label_faces(DM dm, const char label_name[], PetscI
  * points of one of its faces.
  *
  *   coordinates : num_points * dim                              [q][d]
- *   normal      : dim, the unit normal pointing out of the cell
- *   measure     : num_points, face quadrature weight times the face det J
+ *   normals     : num_points * dim, unit normals out of the cell [q][d]
+ *   measure     : num_points, face quadrature weight times the face's area element
  *   values      : num_points * num_dofs * max_components        [q][k][c]
  *   gradients   : num_points * num_dofs * max_components * dim  [q][k][c][d]
  *
- * The face points are mapped into the cell's reference coordinates and the
- * cell basis is tabulated and pushed forward there, so a face sees the same
- * closure, orientation and map as the cell's volume terms.
+ * As in PETSc's own face tabulation, the face quadrature is laid on the
+ * reference cell's face of the same number and mapped by the cell: a face sees
+ * the closure, the orientation and the map the cell's volume terms see, and a
+ * curved cell gives its own normal and area element at every point.
  */
 PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, PetscInt num_points, PetscInt num_dofs,
-                                         PetscInt max_components, PetscReal coordinates[], PetscReal normal[],
+                                         PetscInt max_components, PetscReal coordinates[], PetscReal normals[],
                                          PetscReal measure[], PetscReal values[], PetscReal gradients[])
 {
   PetscDS          ds;
   PetscFE          first;
+  PetscDualSpace   dual;
+  DM               reference_cell;
   PetscQuadrature  face_quadrature, cell_points;
-  const PetscReal *weights;
-  PetscReal       *J, *invJ, *detJ, *reference, *point_copy, *weight_copy, *cell_coordinates;
-  PetscReal        area, volume, face_centroid[3], cell_centroid[3], orientation = 0.0;
-  PetscInt         dim, num_fields, Nq, f, q, d, k = 0;
+  const PetscInt  *cone, *reference_cone;
+  const PetscReal *points, *weights;
+  PetscReal       *J, *invJ, *detJ, *reference, *point_copy, *weight_copy;
+  PetscReal        origin[3], face_map[9], face_det, volume, centroid[3];
+  PetscInt         dim, num_fields, Nq, size, reference_size, local, f, q, d, e, k = 0;
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
+  PetscCheck(dim == 2, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "The face assembly is two-dimensional, not %" PetscInt_FMT "-dimensional", dim);
   PetscCall(DMGetDS(dm, &ds));
   PetscCall(PetscDSGetNumFields(ds, &num_fields));
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetFaceQuadrature(first, &face_quadrature));
-  PetscCall(PetscQuadratureGetData(face_quadrature, NULL, NULL, &Nq, NULL, &weights));
+  PetscCall(PetscQuadratureGetData(face_quadrature, NULL, NULL, &Nq, &points, &weights));
   PetscCheck(Nq == num_points, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
              "The face quadrature has %" PetscInt_FMT " points, not %" PetscInt_FMT, Nq, num_points);
+
+  /* The face of the reference cell that has the same number in its cone. */
+  PetscCall(DMPlexGetConeSize(dm, cell, &size));
+  PetscCall(DMPlexGetCone(dm, cell, &cone));
+  for (local = 0; local < size; ++local)
+    if (cone[local] == face) break;
+  PetscCheck(local < size, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG,
+             "Point %" PetscInt_FMT " is not a face of cell %" PetscInt_FMT, face, cell);
+  PetscCall(PetscFEGetDualSpace(first, &dual));
+  PetscCall(PetscDualSpaceGetDM(dual, &reference_cell));
+  PetscCall(DMPlexGetConeSize(reference_cell, 0, &reference_size));
+  PetscCheck(size == reference_size, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG,
+             "Cell %" PetscInt_FMT " has %" PetscInt_FMT " faces, its reference cell %" PetscInt_FMT, cell, size, reference_size);
+  PetscCall(DMPlexGetCone(reference_cell, 0, &reference_cone));
+  PetscCall(DMPlexComputeCellGeometryFEM(reference_cell, reference_cone[local], NULL, origin, face_map, NULL, &face_det));
 
   PetscCall(DMGetWorkArray(dm, Nq * dim * dim, MPIU_REAL, &J));
   PetscCall(DMGetWorkArray(dm, Nq * dim * dim, MPIU_REAL, &invJ));
   PetscCall(DMGetWorkArray(dm, Nq, MPIU_REAL, &detJ));
   PetscCall(DMGetWorkArray(dm, Nq * dim, MPIU_REAL, &reference));
-  PetscCall(DMGetWorkArray(dm, Nq * dim, MPIU_REAL, &cell_coordinates));
+  for (q = 0; q < Nq; ++q)
+    for (d = 0; d < dim; ++d) {
+      reference[q * dim + d] = origin[d];
+      for (e = 0; e < dim - 1; ++e) reference[q * dim + d] += face_map[d * dim + e] * (points[q * (dim - 1) + e] + 1.0);
+    }
 
-  /* The face points and measure, from the face's own geometry. */
-  PetscCall(DMPlexComputeCellGeometryFEM(dm, face, face_quadrature, coordinates, J, NULL, detJ));
-  for (q = 0; q < Nq; ++q) measure[q] = weights[q] * detJ[q];
-
-  /* The unit normal, turned to point away from the cell. */
-  PetscCall(DMPlexComputeCellGeometryFVM(dm, face, &area, face_centroid, normal));
-  PetscCall(DMPlexComputeCellGeometryFVM(dm, cell, &volume, cell_centroid, NULL));
-  for (d = 0; d < dim; ++d) orientation += normal[d] * (face_centroid[d] - cell_centroid[d]);
-  if (orientation < 0.0)
-    for (d = 0; d < dim; ++d) normal[d] = -normal[d];
-
-  /* The cell's geometry at the face points, through a quadrature that holds them. */
-  PetscCall(DMPlexCoordinatesToReference(dm, cell, Nq, coordinates, reference));
+  /* The cell's map at those points, through a quadrature that holds them. */
   PetscCall(PetscMalloc1(Nq * dim, &point_copy));
   PetscCall(PetscMalloc1(Nq, &weight_copy));
   for (q = 0; q < Nq * dim; ++q) point_copy[q] = reference[q];
   for (q = 0; q < Nq; ++q) weight_copy[q] = 1.0;
   PetscCall(PetscQuadratureCreate(PETSC_COMM_SELF, &cell_points));
   PetscCall(PetscQuadratureSetData(cell_points, dim, 1, Nq, point_copy, weight_copy));
-  PetscCall(DMPlexComputeCellGeometryFEM(dm, cell, cell_points, cell_coordinates, J, invJ, detJ));
+  PetscCall(DMPlexComputeCellGeometryFEM(dm, cell, cell_points, coordinates, J, invJ, detJ));
   PetscCall(PetscQuadratureDestroy(&cell_points));
+
+  /* The tangent's length is the area element, and its rotation the normal, turned out of the cell. */
+  PetscCall(DMPlexComputeCellGeometryFVM(dm, cell, &volume, centroid, NULL));
+  for (q = 0; q < Nq; ++q) {
+    PetscReal tangent[2] = {0.0, 0.0}, length, outward = 0.0;
+
+    for (d = 0; d < dim; ++d)
+      for (e = 0; e < dim; ++e) tangent[d] += J[(q * dim + d) * dim + e] * face_map[e * dim];
+    length                 = PetscSqrtReal(PetscSqr(tangent[0]) + PetscSqr(tangent[1]));
+    measure[q]             = weights[q] * length;
+    normals[q * dim]       = tangent[1] / length;
+    normals[q * dim + 1]   = -tangent[0] / length;
+    for (d = 0; d < dim; ++d) outward += normals[q * dim + d] * (coordinates[q * dim + d] - centroid[d]);
+    if (outward < 0.0)
+      for (d = 0; d < dim; ++d) normals[q * dim + d] = -normals[q * dim + d];
+  }
 
   for (f = 0; f < num_fields; ++f) {
     PetscFE         fe;
@@ -361,12 +459,11 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
 
     PetscCall(PetscDSGetDiscretization(ds, f, (PetscObject *)&fe));
     PetscCall(PetscFECreateTabulation(fe, 1, Nq, reference, 1, &T));
-    PetscCall(push_field(dm, fe, T, k, Nq, num_dofs, max_components, cell_coordinates, J, invJ, detJ, values, gradients));
+    PetscCall(push_field(dm, fe, T, k, Nq, num_dofs, max_components, coordinates, J, invJ, detJ, values, gradients));
     k += T->Nb;
     PetscCall(PetscTabulationDestroy(&T));
   }
 
-  PetscCall(DMRestoreWorkArray(dm, Nq * dim, MPIU_REAL, &cell_coordinates));
   PetscCall(DMRestoreWorkArray(dm, Nq * dim, MPIU_REAL, &reference));
   PetscCall(DMRestoreWorkArray(dm, Nq, MPIU_REAL, &detJ));
   PetscCall(DMRestoreWorkArray(dm, Nq * dim * dim, MPIU_REAL, &invJ));
@@ -374,26 +471,11 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Add an element vector to a local vector, constrained dofs included, as PETSc's assembly does. */
-PetscErrorCode ftcms_assembly_add_vector(DM dm, Vec local_f, PetscInt cell, const PetscScalar element[])
+/* Add a row-major element matrix to the given rows of a matrix; a negative row or column is skipped. */
+PetscErrorCode ftcms_assembly_add_matrix(Mat matrix, PetscInt num_dofs, const PetscInt rows[], const PetscScalar element[])
 {
-  PetscSection section;
-
   PetscFunctionBegin;
-  PetscCall(DMGetLocalSection(dm, &section));
-  PetscCall(DMPlexVecSetClosure(dm, section, local_f, cell, element, ADD_ALL_VALUES));
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-/* Add a row-major element matrix to a matrix from DMCreateMatrix. */
-PetscErrorCode ftcms_assembly_add_matrix(DM dm, Mat matrix, PetscInt cell, const PetscScalar element[])
-{
-  PetscSection section, global_section;
-
-  PetscFunctionBegin;
-  PetscCall(DMGetLocalSection(dm, &section));
-  PetscCall(DMGetGlobalSection(dm, &global_section));
-  PetscCall(DMPlexMatSetClosure(dm, section, global_section, matrix, cell, element, ADD_VALUES));
+  PetscCall(MatSetValues(matrix, num_dofs, rows, num_dofs, rows, element, ADD_VALUES));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

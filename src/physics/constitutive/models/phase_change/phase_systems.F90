@@ -39,6 +39,7 @@ module models_phase_change_manager
         procedure, public :: calc_latent_heat_fusion
         procedure, public :: calc_latent_heat_vaporization
         procedure, public :: calc_saturation_pressure
+        procedure, public :: hold_unfrozen_saturation
         procedure, public :: deriv_pressure_ice_water
         ! procedure, public :: update_phases_array ! Implement as needed
     end type type_phase_manager
@@ -121,10 +122,6 @@ contains
                                               dsuction_eff_dP_out=dSeff_dP, &
                                               dsuction_eff_dT_out=dSeff_dT)
         end block
-        call state%set(effective_suction=psi_eff)
-        call state%set(dSeff_dP=dSeff_dP)
-        call state%set(dSeff_dT=dSeff_dT)
-
         ! No post-hoc clamp on water_content/ice_content here: the identity
         ! theta_w + (rho_i/rho_w) theta_i = Theta holds pointwise by
         ! construction of calc_phase_split (theta_i is the complement of
@@ -137,31 +134,21 @@ contains
         dQa_dT = -(dQw_dT + dQi_dT)
 
         ! 4. Set values (consistency ensured)
-        call state%set(ice_content=ice_content)
-        call state%set(dQi_dP=dQi_dP)
-        call state%set(dQi_dT=dQi_dT)
-
-        call state%set(water_content=water_content)
-        call state%set(dQw_dP=dQw_dP)
-        call state%set(dQw_dT=dQw_dT)
-
         ! Storage tangent d(Theta)/dP, d(Theta)/dT, evaluated directly by
         ! calc_phase_split rather than recombined from dQw_dP + (rho_i/rho_w)
         ! dQi_dP + Qi*d(rho_i/rho_w)/dP: calc_phase_split treats the density
         ! ratio as frozen in its own derivatives, so adding a ratio-derivative
         ! term here would double count physics the split does not carry.
-        call state%set(dTheta_dP=dTheta_dP)
-        call state%set(dTheta_dT=dTheta_dT)
-
-        call state%set(air_content=air_content)
-        call state%set(dQa_dP=dQa_dP)
-        call state%set(dQa_dT=dQa_dT)
+        call state%set(ice_content=ice_content, dQi_dP=dQi_dP, dQi_dT=dQi_dT, &
+                       water_content=water_content, dQw_dP=dQw_dP, dQw_dT=dQw_dT, &
+                       dTheta_dP=dTheta_dP, dTheta_dT=dTheta_dT, &
+                       air_content=air_content, dQa_dP=dQa_dP, dQa_dT=dQa_dT, &
+                       effective_suction=psi_eff, dSeff_dP=dSeff_dP, dSeff_dT=dSeff_dT)
 
         ! 5. Update relative humidity and vapor content (theta_v)
         temperature_set = state%has_temperature()
         pressure_set = state%has_pressure()
-        if (temperature_set) call state%get(temperature=temperature)
-        if (pressure_set) call state%get(pressure=pressure)
+        call state%get(temperature=temperature, pressure=pressure)
         if (.not. temperature_set) then
             write (*, '(A,L1,A,L1)') 'Error: phase state unset before RH. T_set=', temperature_set, ', P_set=', pressure_set
             error stop 'update_water_phases: temperature unset before RH.'
@@ -213,9 +200,7 @@ contains
             dQv_dT = 0.0_real64
         end if
 
-        call state%set(vapor_content=vapor_content)
-        call state%set(dQv_dP=dQv_dP)
-        call state%set(dQv_dT=dQv_dT)
+        call state%set(vapor_content=vapor_content, dQv_dP=dQv_dP, dQv_dT=dQv_dT)
 
     end subroutine update_water_phases
 
@@ -298,15 +283,12 @@ contains
         !> \((\partial L_v/\partial p_w,\partial L_v/\partial T)\); overwritten on exit when present
         real(real64), intent(inout), optional :: tangent(2)
 
-        real(real64) :: temperature
-
-        call state%get(temperature=temperature)
         if (present(tangent)) then
             ! The latent heat is a function of the temperature alone.
             tangent(tangent_pressure) = 0.0_real64
-            call self%evap%calc_latent_heat_vaporization(temperature, Lv, tangent(tangent_temperature))
+            call self%evap%calc_latent_heat_vaporization(state, Lv, tangent(tangent_temperature))
         else
-            call self%evap%calc_latent_heat_vaporization(temperature, Lv)
+            call self%evap%calc_latent_heat_vaporization(state, Lv)
         end if
 
     end subroutine calc_latent_heat_vaporization
@@ -322,6 +304,15 @@ contains
 
         call self%fusion%calc_saturation_pressure(state, saturation_pressure, is_saturated, tangent)
     end subroutine calc_saturation_pressure
+
+    !> Keep the saturation pressure of the ice-free states of one porosity.
+    subroutine hold_unfrozen_saturation(self, porosity)
+        implicit none (type, external)
+        class(type_phase_manager), intent(inout) :: self
+        real(real64), intent(in) :: porosity
+
+        call self%fusion%hold_unfrozen_saturation(porosity)
+    end subroutine hold_unfrozen_saturation
 
     subroutine deriv_pressure_ice_water(self, state, deriv)
         implicit none (type, external)

@@ -36,8 +36,7 @@ contains
             head = -psi_eff / (rho_std * g)
             if (present(tangent)) then
                 ! The split that set psi_eff published its tangents with it.
-                call state%get(dSeff_dP=tangent(tangent_pressure))
-                call state%get(dSeff_dT=tangent(tangent_temperature))
+                call state%get(dSeff_dP=tangent(tangent_pressure), dSeff_dT=tangent(tangent_temperature))
                 tangent(:) = -tangent(:) / (rho_std * g)
             end if
         else
@@ -66,8 +65,7 @@ contains
         real(real64) :: Qw, Qi, denom
         real(real64) :: dQw(2), dQi(2)
 
-        call state%get(water_content=Qw)
-        call state%get(ice_content=Qi)
+        call state%get(water_content=Qw, ice_content=Qi)
         if (present(tangent)) tangent(:) = 0.0_real64
         denom = Qw + Qi - self%parameters%theta_r
         if (.not. (denom > tiny(1.0_real64) .and. Qi > 0.0_real64)) then
@@ -76,10 +74,8 @@ contains
         end if
 
         if (present(tangent)) then
-            call state%get(dQw_dP=dQw(tangent_pressure))
-            call state%get(dQw_dT=dQw(tangent_temperature))
-            call state%get(dQi_dP=dQi(tangent_pressure))
-            call state%get(dQi_dT=dQi(tangent_temperature))
+            call state%get(dQw_dP=dQw(tangent_pressure), dQw_dT=dQw(tangent_temperature), &
+                           dQi_dP=dQi(tangent_pressure), dQi_dT=dQi(tangent_temperature))
             call ICE_IMPEDANCE_RATIO%evaluate_tangent(self%parameters%theta_r, Qw, dQw, Qi, dQi, ratio, tangent)
         else
             call ICE_IMPEDANCE_RATIO%evaluate(self%parameters%theta_r, Qw, Qi, ratio)

@@ -16,7 +16,7 @@
 !> the address in its %v component, so the caller passes transfer(ds%v, handle)
 !> the same way domain_fe_petsc does for a PetscFE.
 module core_interop_petscds
-    use, intrinsic :: iso_c_binding, only: c_bool, c_int, c_ptr, c_funptr, c_char, c_null_char, c_null_ptr
+    use, intrinsic :: iso_c_binding, only: c_int, c_ptr, c_funptr, c_char, c_null_char, c_null_ptr
     implicit none (type, external)
     private
 
@@ -47,7 +47,7 @@ module core_interop_petscds
         ! ---- Mutator ----
         procedure, public, pass(self) :: add_boundary_essential => add_boundary_essential_petscdm_hooks
         procedure, public, pass(self) :: add_boundary_natural => add_boundary_natural_petscdm_hooks
-        procedure, public, pass(self) :: set_snes_local_fem => set_snes_local_fem_petscdm_hooks
+        procedure, public, pass(self) :: set_snes_local_boundary => set_snes_local_boundary_petscdm_hooks
         procedure, public, pass(self) :: set_snes_local_residual => set_snes_local_residual_petscdm_hooks
         procedure, public, pass(self) :: set_snes_local_jacobian => set_snes_local_jacobian_petscdm_hooks
         ! ---- Algorithm / Operation ----
@@ -114,15 +114,15 @@ module core_interop_petscds
             integer(c_int) :: ierr
         end function ftcms_dm_add_boundary_natural
 
-        function dm_plex_set_snes_local_fem(dm, use_obj, ctx) &
-            bind(c, name="DMPlexSetSNESLocalFEM") result(ierr)
-            import :: c_bool, c_int, c_ptr
+        function dm_snes_set_boundary_local(dm, func, ctx) &
+            bind(c, name="DMSNESSetBoundaryLocal") result(ierr)
+            import :: c_int, c_ptr, c_funptr
             implicit none (type, external)
             type(c_ptr), value :: dm
-            logical(c_bool), value :: use_obj
+            type(c_funptr), value :: func
             type(c_ptr), value :: ctx
             integer(c_int) :: ierr
-        end function dm_plex_set_snes_local_fem
+        end function dm_snes_set_boundary_local
 
         function dm_snes_set_function_local(dm, func, ctx) &
             bind(c, name="DMSNESSetFunctionLocal") result(ierr)
@@ -189,16 +189,20 @@ contains
         self%dm = dm
     end subroutine initialize_type_petscdm_hooks
 
-    !> PETSc's own element loop as the DM's local residual and Jacobian;
-    !> `use_object` makes the DM call the FEM object's hooks as well.
-    subroutine set_snes_local_fem_petscdm_hooks(self, use_object, ierr)
+    !> Insert the essential values of a local state with `func`.
+    !>
+    !> SNES calls it with every local state before the residual and the Jacobian
+    !> read it. Its C signature is `PetscErrorCode (DM, Vec, void*)`, and it must
+    !> be a `bind(C)` procedure.
+    subroutine set_snes_local_boundary_petscdm_hooks(self, func, ctx, ierr)
         implicit none (type, external)
         class(type_petscdm_hooks), intent(in) :: self
-        logical, intent(in) :: use_object
+        type(c_funptr), intent(in) :: func
+        type(c_ptr), intent(in) :: ctx
         integer(c_int), intent(inout) :: ierr
 
-        ierr = dm_plex_set_snes_local_fem(self%dm, logical(use_object, c_bool), c_null_ptr)
-    end subroutine set_snes_local_fem_petscdm_hooks
+        ierr = dm_snes_set_boundary_local(self%dm, func, ctx)
+    end subroutine set_snes_local_boundary_petscdm_hooks
 
     !> Residual of field `f`: f0 multiplies the test function, f1 its gradient.
     !> Either may be c_null_funptr.

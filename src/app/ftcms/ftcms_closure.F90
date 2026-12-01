@@ -1,3 +1,5 @@
+#include <petsc/finclude/petscsys.h>
+
 !> The frozen constitutive contract every water and heat kernel evaluates.
 !>
 !> One map, evaluated cell-locally,
@@ -81,14 +83,17 @@
 !>
 !> ## Repetition
 !>
-!> The assembly asks for every integrand of a quadrature point at once, so a
-!> point's state is published once per residual and once per Jacobian. The
-!> stored water and enthalpy of the accepted states a BDF rate differences are
-!> kept per quadrature point, filled the first time a step needs them and
-!> forgotten when the history changes; no value is looked up by its key.
+!> Every quadrature point, and every node of a nodal pressure, owns one
+!> `type_closure_point`: the state published there and what was evaluated of it.
+!> A state is published once, and each part of the response (flow, stored water,
+!> enthalpy, heat conduction, carried heat) is evaluated once and only when an
+!> equation reads it, so the Jacobian continues from the split its residual
+!> solved and adds the tangents. A point forgets its state when it is asked for
+!> another one. The stored water and enthalpy of the accepted states a BDF rate
+!> differences are kept per quadrature point and shifted when a step is accepted.
 module app_ftcms_closure
     use, intrinsic :: iso_fortran_env, only: int32, int64, real64
-    use, intrinsic :: iso_c_binding, only: c_int, c_ptr, c_null_ptr
+    use, intrinsic :: iso_c_binding, only: c_double, c_int, c_int32_t, c_ptr, c_null_ptr
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use :: core_physical_constants, only:gravity_acceleration
     use :: module_core, only:type_state, type_config_hcf, type_config_bc
@@ -137,12 +142,26 @@ module app_ftcms_closure
     integer(int32), parameter, public :: SLOT_POTENTIAL = 4           !< Prescribed potential on a flux row, natural.
     integer(int32), parameter, public :: SLOT_SEEPAGE = 5             !< Potential flux of a seepage face, natural.
 
+    !> The largest number of nodes of a cell, and of quadrature points.
+    integer(int32), parameter :: MAX_NODES = 4
+    integer(int32), parameter :: MAX_QUADRATURE_POINTS = 32
+
     !> Installation probe pressure, Pa; not a conductivity normalisation state.
     real(real64), parameter :: REFERENCE_PRESSURE = 0.0_real64
     !> Installation probe temperature, C. No unfrozen-state guarantee is assumed.
     real(real64), parameter :: REFERENCE_TEMPERATURE = 20.0_real64
     !> Relative departure from isotropy a thermal conductivity tensor may carry.
     real(real64), parameter :: ISOTROPY_TOLERANCE = 1.0e-12_real64
+
+    ! The parts of a response, each evaluated on its own.
+    integer(int32), parameter :: PART_FLOW = 1     !< \(k_r\), with \(\ln k_r\)'s tangents.
+    integer(int32), parameter :: PART_WATER = 2    !< \(W\).
+    integer(int32), parameter :: PART_ENTHALPY = 3 !< \(U\).
+    integer(int32), parameter :: PART_HEAT = 4     !< \(\lambda\).
+    integer(int32), parameter :: PART_CARRIED = 5  !< \(\rho_wc_w\).
+    integer(int32), parameter :: NUM_PARTS = 5
+    logical, parameter :: ALL_PARTS(NUM_PARTS) = .true.
+    logical, parameter :: NO_PARTS(NUM_PARTS) = .false.
 
     !> What one cell's state is, at one \((T,p_w)\).
     type :: type_closure_response
@@ -164,23 +183,12 @@ module app_ftcms_closure
         real(real64) :: ice_content = 0.0_real64
         !> \(\theta_v\), vapour content.
         real(real64) :: vapor_content = 0.0_real64
-        !> \(\rho_w\), liquid density at this state, kg/m3: \(W\) counts ice
-        !> through \(\rho_i/\rho_w\), so the conversion is reported with it.
-        real(real64) :: water_density = 0.0_real64
         !> \(\rho_w c_w\), J/(m3 K): what a unit of liquid flux carries per kelvin.
         real(real64) :: liquid_heat_capacity = 0.0_real64
         !> \(\partial p_l/\partial p_w\) and \(\partial p_l/\partial T\), from the
         !> same phase split.
         real(real64) :: liquid_dpressure = 0.0_real64
         real(real64) :: liquid_dtemperature = 0.0_real64
-        !> \(\rho_i\), ice density at this state, kg/m3.
-        real(real64) :: ice_density = 0.0_real64
-        !> \(S_c\), the compressive part of \(W\): \(W\) minus the phase sum.
-        real(real64) :: compressive_storage = 0.0_real64
-        !> Whether ice is present, \(\theta_i>0\).
-        logical :: ice_present = .false.
-        !> Whether the compressive branch \(\max(0,p_w-p_{\mathrm{sat}})\) is open.
-        logical :: compressive_active = .false.
     end type type_closure_response
 
     !> The tangents of that state in both unknowns.
@@ -208,6 +216,23 @@ module app_ftcms_closure
         real(real64) :: dthermal_dtemperature = 0.0_real64
     end type type_closure_tangents
 
+    !> The closure at one point: the state published there and what was evaluated of it.
+    type :: type_closure_point
+        private
+        !> The phase split of the published state, with its tangents.
+        type(type_state) :: state
+        !> Whether a state is published, and which one.
+        logical :: published = .false.
+        integer(int32) :: slot = 0
+        real(real64) :: temperature = 0.0_real64
+        real(real64) :: pressure = 0.0_real64
+        !> The parts evaluated at the published state, and those with their tangents.
+        logical :: has_value(NUM_PARTS) = .false.
+        logical :: has_tangent(NUM_PARTS) = .false.
+        type(type_closure_response) :: response
+        type(type_closure_tangents) :: tangents
+    end type type_closure_point
+
     !> The governing models of a run and the material table they are evaluated for.
     type :: type_closure
         private
@@ -219,9 +244,7 @@ module app_ftcms_closure
         real(real64), allocatable :: porosity(:)
         !> The saturated hydraulic conductivity of each slot, m/s.
         real(real64), allocatable :: saturated_conductivity(:)
-        !> The state every evaluation publishes its phase split onto.
-        type(type_state) :: state
-        !> Phase splits solved without and with tangents, and published states.
+        !> Evaluations asked for without and with tangents, and phase splits solved.
         integer(int64) :: evaluations = 0_int64
         integer(int64) :: tangent_evaluations = 0_int64
         integer(int64) :: publications = 0_int64
@@ -232,8 +255,11 @@ module app_ftcms_closure
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self) :: evaluate => evaluate_closure
         procedure, private, pass(self) :: publish => publish_closure_state
-        procedure, private, pass(self) :: relative_conductivity
-        procedure, private, pass(self) :: thermal_conductivity => thermal_conductivity_value
+        procedure, private, pass(self) :: evaluate_flow
+        procedure, private, pass(self) :: evaluate_water
+        procedure, private, pass(self) :: evaluate_enthalpy
+        procedure, private, pass(self) :: evaluate_heat
+        procedure, private, pass(self) :: evaluate_carried_heat
         ! ---- Getter ----
         procedure, public, pass(self) :: get_saturated_conductivity
         procedure, public, pass(self) :: get_work => get_closure_work
@@ -269,6 +295,19 @@ module app_ftcms_closure
         type(type_closure_response) :: response
         type(type_closure_tangents) :: tangents
     end type type_point_state
+
+    !> The liquid flux at one point and its slopes.
+    type :: type_advection_point
+        private
+        !> \(C_l\), J/(m3 K).
+        real(real64) :: capacity = 0.0_real64
+        !> \(\nabla T\), K/m, and \(\mathbf q_l\), m/s.
+        real(real64) :: temperature_gradient(PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: flux(PLANE_DIMENSION) = 0.0_real64
+        !> \(\partial q_i/\partial(\nabla T)_d\) and \(\partial q_i/\partial(\nabla p_w)_d\).
+        real(real64) :: dflux_dtemperature_gradient(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: dflux_dpressure_gradient(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
+    end type type_advection_point
 
     !> One registered boundary condition.
     type :: type_boundary_slot
@@ -316,6 +355,16 @@ module app_ftcms_closure
         real(real64), allocatable :: weights(:)
         real(real64), allocatable :: values(:, :)
         real(real64), allocatable :: gradients(:, :, :)
+        !> PETSc's number of the first local cell.
+        integer(int32) :: first_cell = 0
+        !> Material slot of each cell, and the closure point of each of its nodes at (i, cell).
+        integer(int32), allocatable :: slot(:)
+        integer(int32), allocatable :: node(:, :)
+        !> \(K_{ji}\) at (j, i, cell) and \(b_j\) at (j, cell).
+        real(real64), allocatable :: matrix(:, :, :)
+        real(real64), allocatable :: load(:, :)
+        !> The closure at every (material slot, vertex) a cell holds.
+        type(type_closure_point), allocatable :: nodes(:)
     end type type_nodal_flux
 
     !> The weak form of the heat and water equations, with everything it evaluates.
@@ -338,6 +387,9 @@ module app_ftcms_closure
         logical :: heat_advection = .false.
         !> Whether the Darcy term of a Lagrange pressure is the nodal one.
         logical :: nodal_layout = .false.
+        !> The parts a quadrature point reads, and those its storage history reads.
+        logical :: point_parts(NUM_PARTS) = .false.
+        logical :: history_parts(NUM_PARTS) = .false.
         ! ---- Scales and constants ----
         real(real64) :: dt = 0.0_real64                 !< Time step, s.
         real(real64) :: flux_scale = 1.0_real64         !< Flux unit of the unknown, m/s.
@@ -352,6 +404,11 @@ module app_ftcms_closure
         !> BDF weights of the current, accepted and older storage: the rate is
         !> (c0 X + c1 X^n + c2 X^(n-1))/dt, so backward Euler is (1, -1, 0).
         real(real64) :: bdf(3) = [1.0_real64, -1.0_real64, 0.0_real64]
+        ! ---- Points ----
+        !> The closure at every quadrature point, at (q, cell).
+        type(type_closure_point), allocatable :: points(:, :)
+        !> The closure at a point no field owns: output, a boundary, an offset state.
+        type(type_closure_point) :: free_point
         ! ---- History ----
         !> \(W\) and \(U\) at the accepted and older states of every point, at (q, cell).
         real(real64), allocatable :: accepted_water(:, :)
@@ -379,7 +436,7 @@ module app_ftcms_closure
         ! ---- Lifecycle ----
         procedure, public, pass(self) :: initialize => initialize_physics
         procedure, public, pass(self) :: destroy => destroy_physics
-        procedure, public, pass(self) :: allocate_history
+        procedure, public, pass(self) :: allocate_points
         procedure, public, pass(self) :: install_boundary_conditions
         procedure, public, pass(self) :: install_nodal_flux
         ! ---- Setter ----
@@ -391,7 +448,7 @@ module app_ftcms_closure
         procedure, public, pass(self) :: set_facets
         procedure, public, pass(self) :: register_essential
         procedure, public, pass(self) :: register_closed_boundary
-        procedure, public, pass(self) :: forget_history
+        procedure, public, pass(self) :: shift_storage_history
         procedure, public, pass(self) :: clear_fault
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self) :: compute_point_residual
@@ -400,14 +457,15 @@ module app_ftcms_closure
         procedure, public, pass(self) :: compute_face_jacobian
         procedure, public, pass(self) :: compute_boundary_residual
         procedure, public, pass(self) :: compute_boundary_jacobian
-        procedure, public, pass(self) :: add_nodal_residual
-        procedure, public, pass(self) :: add_nodal_jacobian
+        procedure, public, pass(self) :: add_cell_residual
+        procedure, public, pass(self) :: add_cell_jacobian
         procedure, public, pass(self) :: compute_darcy_flux
         procedure, public, pass(self) :: compute_nodal_cell_flux
         procedure, public, pass(self) :: describe_state
         procedure, public, pass(self) :: assimilate
         procedure, private, pass(self) :: read_point
         procedure, private, pass(self) :: evaluate_point
+        procedure, private, pass(self) :: read_history
         procedure, private, pass(self) :: storage_rate
         procedure, private, pass(self) :: note_fault
         procedure, private, pass(self) :: add_mixed_residual
@@ -450,15 +508,15 @@ module app_ftcms_closure
             class(type_ftcms_physics), intent(inout) :: self
         end subroutine destroy_physics
 
-        !> Size the per-point storage history to the assembly. \(O(N_q N_K)\) memory.
-        module subroutine allocate_history(self, num_points, num_cells)
+        !> Size the per-point closure and storage history to the assembly. \(O(N_q N_K)\) memory.
+        module subroutine allocate_points(self, num_points, num_cells)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
             !> Quadrature points per cell.
             integer(int32), intent(in) :: num_points
             !> Local cells.
             integer(int32), intent(in) :: num_cells
-        end subroutine allocate_history
+        end subroutine allocate_points
 
         !> Name the fields of the state, as zero-based field numbers, -1 when absent.
         !>
@@ -497,13 +555,14 @@ module app_ftcms_closure
             real(real64), intent(in) :: bdf(3)
         end subroutine set_step
 
-        !> Forget the stored water and enthalpy of the accepted states.
+        !> Make the accepted stored water and enthalpy the older ones.
         !>
-        !> Call whenever the auxiliary history fields change. Costs \(O(N_q N_K)\).
-        module subroutine forget_history(self)
+        !> Call when the accepted auxiliary fields become the older ones; the new
+        !> accepted storage is read when a step first needs it. Costs \(O(N_q N_K)\).
+        module subroutine shift_storage_history(self)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
-        end subroutine forget_history
+        end subroutine shift_storage_history
 
         !> Forget any closure fault a previous trial recorded.
         module subroutine clear_fault(self)
@@ -538,9 +597,9 @@ module app_ftcms_closure
         module subroutine get_work(self, evaluations, tangent_evaluations, publications)
             implicit none (type, external)
             class(type_ftcms_physics), intent(in) :: self
-            !> Phase splits evaluated for a value, and for a value and its tangents.
+            !> Evaluations asked for a value, and for a value and its tangents.
             integer(int64), intent(inout) :: evaluations, tangent_evaluations
-            !> States published.
+            !> Phase splits solved.
             integer(int64), intent(inout) :: publications
         end subroutine get_work
 
@@ -618,29 +677,36 @@ module app_ftcms_closure
             logical, intent(inout) :: ok
         end subroutine evaluate_point
 
-        !> \((c_0X+c_1X^n+c_2X^{n-1})/\Delta t\) of the stored water or enthalpy at a point.
+        !> Make the stored water and enthalpy of the accepted states known at a point.
         !>
-        !> The history is the storage of the accepted states, evaluated once per
-        !> point and kept until `forget_history`. Fails with `ok = .false.`
-        !> when the closure cannot answer at a history state.
-        module subroutine storage_rate(self, state, enthalpy, rate, ok)
+        !> Call before the point's own state is evaluated: the point still holds
+        !> the accepted state then, when the step that was accepted ended on it.
+        !> Records a fault and fails with `ok = .false.` when the closure cannot
+        !> answer at a history state.
+        module subroutine read_history(self, state, ok)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
+            type(type_point_state), intent(in) :: state
+            logical, intent(inout) :: ok
+        end subroutine read_history
+
+        !> \((c_0X+c_1X^n+c_2X^{n-1})/\Delta t\) of the stored water or enthalpy at a point.
+        module function storage_rate(self, state, enthalpy) result(rate)
+            implicit none (type, external)
+            class(type_ftcms_physics), intent(in) :: self
             type(type_point_state), intent(in) :: state
             !> True for the enthalpy, false for the stored water.
             logical, intent(in) :: enthalpy
-            real(real64), intent(inout) :: rate
-            logical, intent(inout) :: ok
-        end subroutine storage_rate
+            real(real64) :: rate
+        end function storage_rate
 
         !> The heat row and a mixed water field's rows at one point.
-        module subroutine add_mixed_residual(self, state, f0, f1, ok)
+        module subroutine add_mixed_residual(self, state, f0, f1)
             implicit none (type, external)
-            class(type_ftcms_physics), intent(inout) :: self
+            class(type_ftcms_physics), intent(in) :: self
             type(type_point_state), intent(in) :: state
             real(real64), intent(inout) :: f0(:)
             real(real64), intent(inout) :: f1(:, :)
-            logical, intent(inout) :: ok
         end subroutine add_mixed_residual
 
         !> The Jacobian of `add_mixed_residual`.
@@ -658,13 +724,12 @@ module app_ftcms_closure
         ! ---- ftcms_kernels_lagrange: a Lagrange water field ----
 
         !> A Lagrange pressure's conservation row at one point.
-        module subroutine add_lagrange_residual(self, state, f0, f1, ok)
+        module subroutine add_lagrange_residual(self, state, f0, f1)
             implicit none (type, external)
-            class(type_ftcms_physics), intent(inout) :: self
+            class(type_ftcms_physics), intent(in) :: self
             type(type_point_state), intent(in) :: state
             real(real64), intent(inout) :: f0(:)
             real(real64), intent(inout) :: f1(:, :)
-            logical, intent(inout) :: ok
         end subroutine add_lagrange_residual
 
         !> The Jacobian of `add_lagrange_residual`.
@@ -696,12 +761,11 @@ module app_ftcms_closure
         ! ---- ftcms_kernels_advection: heat carried by the liquid ----
 
         !> \(C_l\,\mathbf q_l\cdot\nabla T/R_T\) added to the heat row at one point.
-        module subroutine add_advection_residual(self, state, f0, ok)
+        module subroutine add_advection_residual(self, state, f0)
             implicit none (type, external)
-            class(type_ftcms_physics), intent(inout) :: self
+            class(type_ftcms_physics), intent(in) :: self
             type(type_point_state), intent(in) :: state
             real(real64), intent(inout) :: f0(:)
-            logical, intent(inout) :: ok
         end subroutine add_advection_residual
 
         !> The Jacobian of `add_advection_residual`.
@@ -864,26 +928,69 @@ module app_ftcms_closure
         end subroutine compute_face_jacobian
 
         !> Add the boundary residual of every natural slot to a local vector.
-        module subroutine compute_boundary_residual(self, faces, dm, local_x, local_f, ok, ierr, aux_dm, local_a)
+        module subroutine compute_boundary_residual(self, faces, local_x, local_f, ok, ierr, local_a)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
-            type(type_face_assembler), intent(in) :: faces
-            type(c_ptr), intent(in) :: dm, local_x, local_f
+            type(type_face_assembler), intent(inout) :: faces
+            type(c_ptr), intent(in) :: local_x, local_f
             logical, intent(inout) :: ok
             integer(c_int), intent(inout) :: ierr
-            type(c_ptr), intent(in) :: aux_dm, local_a
+            type(c_ptr), intent(in) :: local_a
         end subroutine compute_boundary_residual
 
         !> Add the boundary Jacobian of every natural slot to a matrix, unassembled.
-        module subroutine compute_boundary_jacobian(self, faces, dm, local_x, matrix, ok, ierr, aux_dm, local_a)
+        module subroutine compute_boundary_jacobian(self, faces, local_x, matrix, ok, ierr, local_a)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
-            type(type_face_assembler), intent(in) :: faces
-            type(c_ptr), intent(in) :: dm, local_x, matrix
+            type(type_face_assembler), intent(inout) :: faces
+            type(c_ptr), intent(in) :: local_x, matrix
             logical, intent(inout) :: ok
             integer(c_int), intent(inout) :: ierr
-            type(c_ptr), intent(in) :: aux_dm, local_a
+            type(c_ptr), intent(in) :: local_a
         end subroutine compute_boundary_jacobian
+
+        !> Essential value of a potential: the prescribed value in units of the unknown.
+        module function essential_potential(dim, time, x, num_components, u, ctx) &
+            bind(C, name="ftcms_bc_essential_potential") result(ierr)
+            implicit none (type, external)
+            PetscInt, value :: dim
+            PetscReal, value :: time
+            PetscReal, intent(in) :: x(*)
+            PetscInt, value :: num_components
+            PetscScalar, intent(inout) :: u(*)
+            type(c_ptr), value :: ctx
+            PetscErrorCode :: ierr
+        end function essential_potential
+
+        !> Essential normal flux of an H(div) field, \(\mathbf q=-q_\mathrm{in}\,\mathbf n\).
+        !>
+        !> Only the normal component reaches the facet degrees of freedom, so the
+        !> tangential part of the value is irrelevant. The outward normal at `x` is
+        !> that of the slot's facet nearest to `x`.
+        module function essential_normal_flux(dim, time, x, num_components, u, ctx) &
+            bind(C, name="ftcms_bc_essential_normal_flux") result(ierr)
+            implicit none (type, external)
+            PetscInt, value :: dim
+            PetscReal, value :: time
+            PetscReal, intent(in) :: x(*)
+            PetscInt, value :: num_components
+            PetscScalar, intent(inout) :: u(*)
+            type(c_ptr), value :: ctx
+            PetscErrorCode :: ierr
+        end function essential_normal_flux
+
+        !> Essential zero of every component: the closed default of a mixed field.
+        module function essential_zero(dim, time, x, num_components, u, ctx) &
+            bind(C, name="ftcms_bc_essential_zero") result(ierr)
+            implicit none (type, external)
+            PetscInt, value :: dim
+            PetscReal, value :: time
+            PetscReal, intent(in) :: x(*)
+            PetscInt, value :: num_components
+            PetscScalar, intent(inout) :: u(*)
+            type(c_ptr), value :: ctx
+            PetscErrorCode :: ierr
+        end function essential_zero
 
         ! ---- ftcms_nodal_flux: the nodal Darcy term ----
 
@@ -895,21 +1002,25 @@ module app_ftcms_closure
             integer(c_int), intent(inout) :: ierr
         end subroutine install_nodal_flux
 
-        !> Add the nodal Darcy rows of every cell to a local residual.
-        module subroutine add_nodal_residual(self, local_x, local_f, ierr)
+        !> Add the nodal Darcy rows of one cell to its element vector.
+        module subroutine add_cell_residual(self, cell, coefficients, element, ok)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
-            type(c_ptr), intent(in) :: local_x, local_f
-            integer(c_int), intent(inout) :: ierr
-        end subroutine add_nodal_residual
+            integer(int32), intent(in) :: cell
+            real(real64), intent(in) :: coefficients(:)
+            real(real64), intent(inout) :: element(:)
+            logical, intent(inout) :: ok
+        end subroutine add_cell_residual
 
-        !> Add the exact derivative of the nodal Darcy rows to a matrix, and assemble it.
-        module subroutine add_nodal_jacobian(self, local_x, matrix, ierr)
+        !> Add the exact derivative of the nodal Darcy rows to a cell's element matrix.
+        module subroutine add_cell_jacobian(self, cell, coefficients, element, ok)
             implicit none (type, external)
             class(type_ftcms_physics), intent(inout) :: self
-            type(c_ptr), intent(in) :: local_x, matrix
-            integer(c_int), intent(inout) :: ierr
-        end subroutine add_nodal_jacobian
+            integer(int32), intent(in) :: cell
+            real(real64), intent(in) :: coefficients(:)
+            real(real64), intent(inout) :: element(:)
+            logical, intent(inout) :: ok
+        end subroutine add_cell_jacobian
 
         !> The cell-average liquid flux of the nodal form, m/s.
         module subroutine compute_nodal_cell_flux(self, local_state, cell, flux, ok, ierr)
@@ -948,7 +1059,7 @@ contains
 
         integer(int32) :: m, count
         type(type_config_hcf) :: conductivity_function
-        type(type_closure_response) :: reference
+        type(type_closure_point) :: reference
         logical :: ok
 
         if (allocated(self%material_ids)) error stop "A closure is initialised twice"
@@ -976,9 +1087,10 @@ contains
             if (self%saturated_conductivity(m) <= 0.0_real64) then
                 error stop "Nonpositive saturated conductivity in the closure"
             end if
+            call self%hydraulic%hold_unfrozen_saturation(ids(m), porosities(m))
         end do
         ok = .false.
-        call self%evaluate(1_int32, REFERENCE_TEMPERATURE, REFERENCE_PRESSURE, reference, ok)
+        call self%evaluate(reference, 1_int32, REFERENCE_TEMPERATURE, REFERENCE_PRESSURE, ALL_PARTS, .false., ok)
         if (.not. ok) error stop "The closure could not evaluate its own reference state"
     end subroutine initialize_closure
 
@@ -997,194 +1109,249 @@ contains
         self%publications = 0_int64
     end subroutine destroy_closure
 
-    !> The frozen constitutive response of one slot at one state.
+    !> Make the asked parts of one slot's response known at one state of a point.
     !>
     !> \[
-    !>   (T,p_w)\longmapsto(W,U,p_l,k_r,\lambda,\dots),
+    !>   (T,p_w)\longmapsto(p_l,\ W,\ U,\ k_r,\ \lambda,\dots),
     !> \]
     !> with \(k_r\) normalised by the slot's saturated conductivity, and with
-    !> `tangents` present the analytic tangents from the same phase split. Each
-    !> call publishes the state once: \(O(1)\), one phase split.
+    !> `with_tangents` the analytic tangents from the same phase split. The phase
+    !> split is solved once per state of a point, and each part once; a state or
+    !> part the point already holds costs \(O(1)\). The liquid pressure, its
+    !> slopes and the contents come with the split and belong to no part.
     !>
-    !> Fails with `ok = .false.` and untouched results for a slot outside the
-    !> table, a state outside the freezing model's domain, a conductivity that
-    !> is not positive and finite, an anisotropic thermal conductivity, and a
-    !> value or tangent that is not finite.
-    subroutine evaluate_closure(self, slot, temperature, pressure, response, ok, tangents)
+    !> Fails with `ok = .false.` for a slot outside the table, a state outside
+    !> the freezing model's domain, a conductivity that is not positive and
+    !> finite, an anisotropic thermal conductivity, and a value or tangent that
+    !> is not finite. A failed part stays unknown.
+    subroutine evaluate_closure(self, point, slot, temperature, pressure, parts, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
+        !> The point the state belongs to; holds the response on return.
+        type(type_closure_point), intent(inout) :: point
         !> One-based index into the material table.
         integer(int32), intent(in) :: slot
         !> Temperature, C.
         real(real64), intent(in) :: temperature
         !> Total-water-equivalent pore pressure \(p_w\), Pa.
         real(real64), intent(in) :: pressure
-        !> The response; written only when `ok`.
-        type(type_closure_response), intent(inout) :: response
+        !> The parts asked for, by `PART_*`.
+        logical, intent(in) :: parts(NUM_PARTS)
+        !> Whether their tangents are asked for too.
+        logical, intent(in) :: with_tangents
         !> True when every model supplied a usable value.
         logical, intent(inout) :: ok
-        !> The tangents at the same state; written only when `ok`.
-        type(type_closure_tangents), intent(inout), optional :: tangents
 
-        type(type_closure_response) :: local
-        type(type_closure_tangents) :: slopes
-        real(real64) :: suction, value, specific_heat
-        real(real64) :: dwater(2), denthalpy(2), dlog_conductivity(2), dthermal(2)
-        integer(int32) :: id
+        logical :: missing(NUM_PARTS)
 
-        ok = .false.
-        if (present(tangents)) then
+        if (with_tangents) then
             self%tangent_evaluations = self%tangent_evaluations + 1_int64
         else
             self%evaluations = self%evaluations + 1_int64
         end if
-        call self%publish(slot, temperature, pressure, ok)
+        call self%publish(point, slot, temperature, pressure, ok)
         if (.not. ok) return
-        id = self%material_ids(slot)
-        if (present(tangents)) then
-            call self%relative_conductivity(slot, local%relative_conductivity, ok, dlog_conductivity)
-            if (.not. ok) return
-            call self%thermal_conductivity(slot, local%thermal_conductivity, ok, dthermal)
-            if (.not. ok) return
-            call self%hydraulic%compute_total_storage(id, self%state, local%stored_water, dwater)
-            call self%thermal%calc_enthalpy_density(id, self%state, local%enthalpy, denthalpy)
+        if (with_tangents) then
+            missing = parts .and. .not. point%has_tangent
         else
-            call self%relative_conductivity(slot, local%relative_conductivity, ok)
-            if (.not. ok) return
-            call self%thermal_conductivity(slot, local%thermal_conductivity, ok)
-            if (.not. ok) return
-            call self%hydraulic%compute_total_storage(id, self%state, local%stored_water)
-            call self%thermal%calc_enthalpy_density(id, self%state, local%enthalpy)
+            missing = parts .and. .not. point%has_value
         end if
-
-        call self%state%get(effective_suction=suction)
-        local%liquid_pressure = -suction
-        call self%state%get(dSeff_dP=suction)
-        local%liquid_dpressure = -suction
-        call self%state%get(dSeff_dT=suction)
-        local%liquid_dtemperature = -suction
-        call self%state%get(water_content=local%liquid_content)
-        call self%state%get(ice_content=local%ice_content)
-        call self%state%get(vapor_content=local%vapor_content)
-        call self%thermal%calc_density_water(self%state, local%water_density)
-        call self%thermal%calc_specific_heat_water(self%state, specific_heat)
-        local%liquid_heat_capacity = local%water_density*specific_heat
-        call self%thermal%calc_density_ice(self%state, local%ice_density)
-        ! The compressive term as the difference against the phase sum, so the
-        ! branch flag is tied to the storage the residual differences.
-        local%compressive_storage = local%stored_water - (local%liquid_content + local%vapor_content)
-        if (local%water_density > 0.0_real64) then
-            local%compressive_storage = local%compressive_storage &
-                                        - (local%ice_density/local%water_density)*local%ice_content
-        end if
-        local%ice_present = (local%ice_content > 0.0_real64)
-        local%compressive_active = (local%compressive_storage > 0.0_real64)
-
-        value = local%stored_water + local%enthalpy + local%liquid_pressure + local%thermal_conductivity
-        if (.not. ieee_is_finite(value)) then
-            ok = .false.
-            return
-        end if
-        if (present(tangents)) then
-            slopes%dwater_dpressure = dwater(tangent_pressure)
-            slopes%dwater_dtemperature = dwater(tangent_temperature)
-            slopes%denthalpy_dpressure = denthalpy(tangent_pressure)
-            slopes%denthalpy_dtemperature = denthalpy(tangent_temperature)
-            slopes%dliquid_dpressure = local%liquid_dpressure
-            slopes%dliquid_dtemperature = local%liquid_dtemperature
-            slopes%dlog_conductivity_dpressure = dlog_conductivity(tangent_pressure)
-            slopes%dlog_conductivity_dtemperature = dlog_conductivity(tangent_temperature)
-            slopes%dthermal_dpressure = dthermal(tangent_pressure)
-            slopes%dthermal_dtemperature = dthermal(tangent_temperature)
-            ! A state the models answer with a value but not with a derivative
-            ! is one the Jacobian cannot linearise about.
-            value = sum(dwater) + sum(denthalpy) + sum(dlog_conductivity) + sum(dthermal)
-            if (.not. ieee_is_finite(value)) then
-                ok = .false.
-                return
-            end if
-            tangents = slopes
-        end if
-        response = local
+        if (missing(PART_FLOW)) call self%evaluate_flow(point, with_tangents, ok)
+        if (ok .and. missing(PART_HEAT)) call self%evaluate_heat(point, with_tangents, ok)
+        if (ok .and. missing(PART_WATER)) call self%evaluate_water(point, with_tangents, ok)
+        if (ok .and. missing(PART_ENTHALPY)) call self%evaluate_enthalpy(point, with_tangents, ok)
+        if (ok .and. missing(PART_CARRIED)) call self%evaluate_carried_heat(point, with_tangents, ok)
     end subroutine evaluate_closure
 
-    !> Publish the phase split of one slot at one state onto the closure's state.
+    !> Publish the phase split of one slot at one state onto a point, unless it holds it.
     !>
     !> Fails with `ok = .false.` for a slot outside the table and for a state
     !> outside the domain the freezing model is defined on. An iterate that
     !> leaves the domain is refused, never clamped onto its boundary: a clamped
     !> state would be reported as an answer for a state the solver never visited.
-    subroutine publish_closure_state(self, slot, temperature, pressure, ok)
+    subroutine publish_closure_state(self, point, slot, temperature, pressure, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
+        type(type_closure_point), intent(inout) :: point
         integer(int32), intent(in) :: slot
         real(real64), intent(in) :: temperature
         real(real64), intent(in) :: pressure
         logical, intent(inout) :: ok
 
-        ok = .false.
+        real(real64) :: suction, suction_dpressure, suction_dtemperature
+
+        ok = point%published
+        if (ok) ok = point%slot == slot .and. point%temperature == temperature .and. point%pressure == pressure
+        if (ok) return
+        point%published = .false.
         if (.not. allocated(self%material_ids)) return
         if (slot < 1 .or. slot > size(self%material_ids)) return
         if (.not. state_is_admissible(temperature, pressure)) return
         self%publications = self%publications + 1_int64
-        call self%state%set(temperature=temperature)
-        call self%state%set(pressure=pressure)
-        call self%state%set(porosity=self%porosity(slot))
+        point%slot = slot
+        point%temperature = temperature
+        point%pressure = pressure
+        point%has_value(:) = .false.
+        point%has_tangent(:) = .false.
         ! Full freezing physics: this path runs no homotopy continuation.
-        call self%state%set(continuation_lambda=1.0_real64)
-        call self%hydraulic%update_water_phases(self%material_ids(slot), self%state)
-        ok = .true.
+        call point%state%set(temperature=temperature, pressure=pressure, porosity=self%porosity(slot), &
+                             continuation_lambda=1.0_real64)
+        call self%hydraulic%update_water_phases(self%material_ids(slot), point%state)
+        associate (response => point%response, tangents => point%tangents)
+            call point%state%get(effective_suction=suction, dSeff_dP=suction_dpressure, dSeff_dT=suction_dtemperature, &
+                                 water_content=response%liquid_content, ice_content=response%ice_content, &
+                                 vapor_content=response%vapor_content)
+            response%liquid_pressure = -suction
+            response%liquid_dpressure = -suction_dpressure
+            response%liquid_dtemperature = -suction_dtemperature
+            tangents%dliquid_dpressure = response%liquid_dpressure
+            tangents%dliquid_dtemperature = response%liquid_dtemperature
+            ok = ieee_is_finite(response%liquid_pressure)
+        end associate
+        point%published = ok
     end subroutine publish_closure_state
 
-    !> The relative conductivity of the published state, and its log tangents.
+    !> \(k_r\) of the published state, and its log tangents.
     !>
     !> `compute_diffusion_term` forms \(K/(\rho_w g)\); multiplying the same two
     !> quantities back recovers the model's own conductivity without restating it.
-    subroutine relative_conductivity(self, slot, relative, ok, log_tangent)
+    subroutine evaluate_flow(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
-        integer(int32), intent(in) :: slot
-        real(real64), intent(inout) :: relative
+        type(type_closure_point), intent(inout) :: point
+        logical, intent(in) :: with_tangents
         logical, intent(inout) :: ok
-        real(real64), intent(inout), optional :: log_tangent(2)
 
-        real(real64) :: tensor(2, 2), density, value
+        real(real64) :: tensor(2, 2), density, value, tangent(2)
 
         tensor(:, :) = 0.0_real64
-        call self%hydraulic%compute_diffusion_term(self%material_ids(slot), self%state, tensor, log_tangent)
-        call self%thermal%calc_density_water(self%state, density)
+        tangent(:) = 0.0_real64
+        if (with_tangents) then
+            call self%hydraulic%compute_diffusion_term(self%material_ids(point%slot), point%state, tensor, tangent)
+        else
+            call self%hydraulic%compute_diffusion_term(self%material_ids(point%slot), point%state, tensor)
+        end if
+        call self%thermal%calc_density_water(point%state, density)
         value = tensor(1, 1)*density*gravity_acceleration
         ok = ieee_is_finite(value) .and. value > 0.0_real64
         if (.not. ok) return
-        value = value/self%saturated_conductivity(slot)
-        ok = ieee_is_finite(value) .and. value > 0.0_real64
-        if (ok) relative = value
-    end subroutine relative_conductivity
+        value = value/self%saturated_conductivity(point%slot)
+        ok = ieee_is_finite(value + sum(tangent)) .and. value > 0.0_real64
+        if (.not. ok) return
+        point%response%relative_conductivity = value
+        point%has_value(PART_FLOW) = .true.
+        if (.not. with_tangents) return
+        point%tangents%dlog_conductivity_dpressure = tangent(tangent_pressure)
+        point%tangents%dlog_conductivity_dtemperature = tangent(tangent_temperature)
+        point%has_tangent(PART_FLOW) = .true.
+    end subroutine evaluate_flow
 
-    !> The scalar thermal conductivity of the published state, and its tangents.
+    !> \(\lambda\) of the published state, the scalar of an isotropic tensor, and its tangents.
     !>
     !> Fails with `ok = .false.` for a tensor that is not finite, positive and isotropic.
-    subroutine thermal_conductivity_value(self, slot, value, ok, tangent)
+    subroutine evaluate_heat(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
-        integer(int32), intent(in) :: slot
-        real(real64), intent(inout) :: value
+        type(type_closure_point), intent(inout) :: point
+        logical, intent(in) :: with_tangents
         logical, intent(inout) :: ok
-        real(real64), intent(inout), optional :: tangent(2)
 
-        real(real64) :: tensor(2, 2), scale
+        real(real64) :: tensor(2, 2), scale, tangent(2)
 
-        ok = .false.
-        tensor(:, :) = 0.0_real64
-        call self%thermal%compute_diffusion_term(self%material_ids(slot), self%state, tensor, tangent)
-        scale = max(abs(tensor(1, 1)), abs(tensor(2, 2)))
-        if (.not. ieee_is_finite(scale)) return
-        if (scale <= 0.0_real64) return
-        if (abs(tensor(1, 1) - tensor(2, 2)) > ISOTROPY_TOLERANCE*scale) return
-        if (max(abs(tensor(1, 2)), abs(tensor(2, 1))) > ISOTROPY_TOLERANCE*scale) return
-        value = tensor(1, 1)
+        if (.not. point%has_value(PART_HEAT)) then
+            ok = .false.
+            tensor(:, :) = 0.0_real64
+            call self%thermal%compute_diffusion_term(self%material_ids(point%slot), point%state, tensor)
+            scale = max(abs(tensor(1, 1)), abs(tensor(2, 2)))
+            if (.not. ieee_is_finite(scale)) return
+            if (scale <= 0.0_real64) return
+            if (abs(tensor(1, 1) - tensor(2, 2)) > ISOTROPY_TOLERANCE*scale) return
+            if (max(abs(tensor(1, 2)), abs(tensor(2, 1))) > ISOTROPY_TOLERANCE*scale) return
+            point%response%thermal_conductivity = tensor(1, 1)
+            point%has_value(PART_HEAT) = .true.
+        end if
         ok = .true.
-    end subroutine thermal_conductivity_value
+        if (.not. with_tangents) return
+        ! The tensor is isotropic, so its tangent is the scalar's.
+        call self%thermal%compute_conductivity_tangent(self%material_ids(point%slot), point%state, tangent)
+        ok = ieee_is_finite(sum(tangent))
+        if (.not. ok) return
+        point%tangents%dthermal_dpressure = tangent(tangent_pressure)
+        point%tangents%dthermal_dtemperature = tangent(tangent_temperature)
+        point%has_tangent(PART_HEAT) = .true.
+    end subroutine evaluate_heat
+
+    !> \(W\) of the published state, and its tangents.
+    subroutine evaluate_water(self, point, with_tangents, ok)
+        implicit none (type, external)
+        class(type_closure), intent(inout) :: self
+        type(type_closure_point), intent(inout) :: point
+        logical, intent(in) :: with_tangents
+        logical, intent(inout) :: ok
+
+        real(real64) :: value, tangent(2)
+
+        tangent(:) = 0.0_real64
+        if (with_tangents) then
+            call self%hydraulic%compute_total_storage(self%material_ids(point%slot), point%state, value, tangent)
+        else
+            call self%hydraulic%compute_total_storage(self%material_ids(point%slot), point%state, value)
+        end if
+        ok = ieee_is_finite(value + sum(tangent))
+        if (.not. ok) return
+        point%response%stored_water = value
+        point%has_value(PART_WATER) = .true.
+        if (.not. with_tangents) return
+        point%tangents%dwater_dpressure = tangent(tangent_pressure)
+        point%tangents%dwater_dtemperature = tangent(tangent_temperature)
+        point%has_tangent(PART_WATER) = .true.
+    end subroutine evaluate_water
+
+    !> \(U\) of the published state, and its tangents.
+    subroutine evaluate_enthalpy(self, point, with_tangents, ok)
+        implicit none (type, external)
+        class(type_closure), intent(inout) :: self
+        type(type_closure_point), intent(inout) :: point
+        logical, intent(in) :: with_tangents
+        logical, intent(inout) :: ok
+
+        real(real64) :: value, tangent(2)
+
+        tangent(:) = 0.0_real64
+        if (with_tangents) then
+            call self%thermal%calc_enthalpy_density(self%material_ids(point%slot), point%state, value, tangent)
+        else
+            call self%thermal%calc_enthalpy_density(self%material_ids(point%slot), point%state, value)
+        end if
+        ok = ieee_is_finite(value + sum(tangent))
+        if (.not. ok) return
+        point%response%enthalpy = value
+        point%has_value(PART_ENTHALPY) = .true.
+        if (.not. with_tangents) return
+        point%tangents%denthalpy_dpressure = tangent(tangent_pressure)
+        point%tangents%denthalpy_dtemperature = tangent(tangent_temperature)
+        point%has_tangent(PART_ENTHALPY) = .true.
+    end subroutine evaluate_enthalpy
+
+    !> \(\rho_wc_w\) of the published state. The advection lags it, so it has no tangent.
+    subroutine evaluate_carried_heat(self, point, with_tangents, ok)
+        implicit none (type, external)
+        class(type_closure), intent(inout) :: self
+        type(type_closure_point), intent(inout) :: point
+        logical, intent(in) :: with_tangents
+        logical, intent(inout) :: ok
+
+        real(real64) :: density, specific_heat
+
+        if (.not. point%has_value(PART_CARRIED)) then
+            call self%thermal%calc_density_water(point%state, density)
+            call self%thermal%calc_specific_heat_water(point%state, specific_heat)
+            point%response%liquid_heat_capacity = density*specific_heat
+        end if
+        ok = ieee_is_finite(point%response%liquid_heat_capacity)
+        point%has_value(PART_CARRIED) = ok
+        point%has_tangent(PART_CARRIED) = ok .and. with_tangents
+    end subroutine evaluate_carried_heat
 
     !> The saturated hydraulic conductivity of one slot, m/s.
     pure function get_saturated_conductivity(self, slot) result(value)

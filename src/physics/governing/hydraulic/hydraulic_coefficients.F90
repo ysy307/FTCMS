@@ -61,18 +61,13 @@ contains
         real(real64) :: compressive_storage
         real(real64) :: dQw(2), dQi(2), dQv(2), drho_w(2), drho_i(2), dstorage(2)
 
-        call state%get(water_content=Qw)
-        call state%get(ice_content=Qi)
-        call state%get(vapor_content=Qv)
+        call state%get(water_content=Qw, ice_content=Qi, vapor_content=Qv)
 
         ! Theta = Qw + (rho_i/rho_w)*Qi + Qv + S_c  (rho_v ~ rho_w)
         if (present(tangent)) then
-            call state%get(dQw_dP=dQw(tangent_pressure))
-            call state%get(dQw_dT=dQw(tangent_temperature))
-            call state%get(dQi_dP=dQi(tangent_pressure))
-            call state%get(dQi_dT=dQi(tangent_temperature))
-            call state%get(dQv_dP=dQv(tangent_pressure))
-            call state%get(dQv_dT=dQv(tangent_temperature))
+            call state%get(dQw_dP=dQw(tangent_pressure), dQw_dT=dQw(tangent_temperature), &
+                           dQi_dP=dQi(tangent_pressure), dQi_dT=dQi(tangent_temperature), &
+                           dQv_dP=dQv(tangent_pressure), dQv_dT=dQv(tangent_temperature))
             call self%physics%calc_density_water(state, rho_w, drho_w)
             call self%physics%calc_density_ice(state, rho_i, drho_i)
             call self%compute_compressive_storage(material_id, state, compressive_storage, dstorage)
@@ -85,6 +80,15 @@ contains
             call TOTAL_STORED_WATER%evaluate(Qw, Qi, Qv, rho_w, rho_i, compressive_storage, Theta)
         end if
     end subroutine compute_total_storage_hydraulic
+
+    module subroutine hold_unfrozen_saturation_hydraulic(self, material_id, porosity)
+        implicit none (type, external)
+        class(type_hydraulic), intent(inout) :: self
+        integer(int32), intent(in) :: material_id
+        real(real64), intent(in) :: porosity
+
+        call self%physics%hold_unfrozen_saturation(material_id, porosity)
+    end subroutine hold_unfrozen_saturation_hydraulic
 
     module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
         implicit none (type, external)

@@ -25,6 +25,7 @@ module physics_governing_thermal
         procedure, pass(self), public :: destroy => destroy_type_thermal
 
         procedure, pass(self), public :: compute_diffusion_term => compute_diffusion_term_thermal
+        procedure, pass(self), public :: compute_conductivity_tangent => compute_conductivity_tangent_thermal
 
         procedure, pass(self), public :: calc_enthalpy_density => calc_enthalpy_density_thermal
         procedure, pass(self), public :: calc_density_water => calc_density_water_thermal
@@ -66,6 +67,14 @@ module physics_governing_thermal
             type(type_state), intent(inout) :: state
 
         end subroutine update_water_phases_thermal
+
+        module subroutine compute_conductivity_tangent_thermal(self, material_id, state, isotropic_tangent)
+            implicit none (type, external)
+            class(type_thermal), intent(in) :: self
+            integer(int32), intent(in) :: material_id
+            type(type_state), intent(in) :: state
+            real(real64), intent(inout) :: isotropic_tangent(2)
+        end subroutine compute_conductivity_tangent_thermal
 
         module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
             implicit none (type, external)

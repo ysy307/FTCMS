@@ -4,7 +4,7 @@
 !> are column-major mirrors of the shim's point-major C layouts, so `(c, k, q)`
 !> here is `[q][k][c]` there.
 module core_interop_petscfe_assembly
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_double, c_ptr, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_double, c_f_pointer, c_loc, c_null_char, c_null_ptr, c_ptr
     implicit none (type, external)
     private
 
@@ -45,17 +45,53 @@ module core_interop_petscfe_assembly
             integer(c_int) :: ierr
         end function ftcms_assembly_cells
 
-        function ftcms_assembly_cell_closure(dm, local_x, cell, num_dofs, coefficients) &
-            bind(c, name="ftcms_assembly_cell_closure") result(ierr)
-            import :: c_int, c_double, c_ptr
+        function ftcms_assembly_closure_map(dm, num_cells, cells, num_dofs, dofs, signs, rows) &
+            bind(c, name="ftcms_assembly_closure_map") result(ierr)
+            import :: c_double, c_int, c_ptr
             implicit none (type, external)
             type(c_ptr), value :: dm
-            type(c_ptr), value :: local_x
-            integer(c_int), value :: cell
+            integer(c_int), value :: num_cells
+            integer(c_int), intent(in) :: cells(*)
             integer(c_int), value :: num_dofs
-            real(c_double), intent(inout) :: coefficients(*)
+            integer(c_int), intent(inout) :: dofs(*)
+            real(c_double), intent(inout) :: signs(*)
+            type(c_ptr), value :: rows
             integer(c_int) :: ierr
-        end function ftcms_assembly_cell_closure
+        end function ftcms_assembly_closure_map
+
+        function ftcms_assembly_open_read(vector, size, array) bind(c, name="ftcms_assembly_open_read") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: vector
+            integer(c_int), intent(inout) :: size
+            type(c_ptr), intent(inout) :: array
+            integer(c_int) :: ierr
+        end function ftcms_assembly_open_read
+
+        function ftcms_assembly_close_read(vector, array) bind(c, name="ftcms_assembly_close_read") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: vector
+            type(c_ptr), intent(inout) :: array
+            integer(c_int) :: ierr
+        end function ftcms_assembly_close_read
+
+        function ftcms_assembly_open(vector, size, array) bind(c, name="ftcms_assembly_open") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: vector
+            integer(c_int), intent(inout) :: size
+            type(c_ptr), intent(inout) :: array
+            integer(c_int) :: ierr
+        end function ftcms_assembly_open
+
+        function ftcms_assembly_close(vector, array) bind(c, name="ftcms_assembly_close") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: vector
+            type(c_ptr), intent(inout) :: array
+            integer(c_int) :: ierr
+        end function ftcms_assembly_close
 
         function ftcms_assembly_cell_basis(dm, cell, num_points, num_dofs, max_components, coordinates, measure, &
                                            values, gradients) bind(c, name="ftcms_assembly_cell_basis") result(ierr)
@@ -73,24 +109,13 @@ module core_interop_petscfe_assembly
             integer(c_int) :: ierr
         end function ftcms_assembly_cell_basis
 
-        function ftcms_assembly_add_vector(dm, local_f, cell, element) &
-            bind(c, name="ftcms_assembly_add_vector") result(ierr)
-            import :: c_int, c_double, c_ptr
-            implicit none (type, external)
-            type(c_ptr), value :: dm
-            type(c_ptr), value :: local_f
-            integer(c_int), value :: cell
-            real(c_double), intent(in) :: element(*)
-            integer(c_int) :: ierr
-        end function ftcms_assembly_add_vector
-
-        function ftcms_assembly_add_matrix(dm, matrix, cell, element) &
+        function ftcms_assembly_add_matrix(matrix, num_dofs, rows, element) &
             bind(c, name="ftcms_assembly_add_matrix") result(ierr)
             import :: c_int, c_double, c_ptr
             implicit none (type, external)
-            type(c_ptr), value :: dm
             type(c_ptr), value :: matrix
-            integer(c_int), value :: cell
+            integer(c_int), value :: num_dofs
+            integer(c_int), intent(in) :: rows(*)
             real(c_double), intent(in) :: element(*)
             integer(c_int) :: ierr
         end function ftcms_assembly_add_matrix
@@ -145,14 +170,17 @@ module core_interop_petscfe_assembly
     type :: type_petscfe_assembly
     contains
         ! ---- Algorithm / Operation ----
-        procedure, public, pass(self) :: add_vector => add_cell_vector
         procedure, public, pass(self) :: add_matrix => add_cell_matrix
         procedure, public, pass(self) :: finish_matrix
+        procedure, public, pass(self) :: open_read => open_vector_read
+        procedure, public, pass(self) :: close_read => close_vector_read
+        procedure, public, pass(self) :: open => open_vector
+        procedure, public, pass(self) :: close => close_vector
         ! ---- Getter ----
         procedure, public, pass(self) :: get_sizes
         procedure, public, pass(self) :: get_dofs
         procedure, public, pass(self) :: get_cells
-        procedure, public, pass(self) :: get_closure => get_cell_closure
+        procedure, public, pass(self) :: get_closure_map
         procedure, public, pass(self) :: get_basis => get_cell_basis
         procedure, public, pass(self) :: get_face_sizes
         procedure, public, pass(self) :: get_label_faces
@@ -166,41 +194,91 @@ contains
 
     ! ---- Algorithm / Operation ----
 
-    !> Add an element vector to a local vector, constrained dofs included. Costs \(O(N_{dof})\).
-    subroutine add_cell_vector(self, dm, local_f, cell, element, ierr)
+    !> Add a row-major element matrix to the given rows of a matrix. Costs \(O(N_{dof}^2)\).
+    subroutine add_cell_matrix(self, matrix, rows, element, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
-        !> The DM, as its C handle.
-        type(c_ptr), intent(in) :: dm
-        !> Local vector the element is added to.
-        type(c_ptr), intent(in) :: local_f
-        !> PETSc point number of the cell.
-        integer(c_int), intent(in) :: cell
-        !> Element vector in closure order, size of the closure.
-        real(c_double), intent(in) :: element(:)
-        !> PETSc error code; zero on success.
-        integer(c_int), intent(inout) :: ierr
-
-        ierr = ftcms_assembly_add_vector(dm, local_f, cell, element)
-    end subroutine add_cell_vector
-
-    !> Add a row-major element matrix to a matrix from DMCreateMatrix. Costs \(O(N_{dof}^2)\).
-    subroutine add_cell_matrix(self, dm, matrix, cell, element, ierr)
-        implicit none (type, external)
-        class(type_petscfe_assembly), intent(in) :: self
-        !> The DM, as its C handle.
-        type(c_ptr), intent(in) :: dm
         !> Matrix the element is added to; unassembled afterwards.
         type(c_ptr), intent(in) :: matrix
-        !> PETSc point number of the cell.
-        integer(c_int), intent(in) :: cell
+        !> Row of each closure dof; a negative one is skipped.
+        integer(c_int), intent(in), contiguous :: rows(:)
         !> Element matrix, row k and column l at (k - 1) N + l for closure size N.
-        real(c_double), intent(in) :: element(:)
+        real(c_double), intent(in), contiguous :: element(:)
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
-        ierr = ftcms_assembly_add_matrix(dm, matrix, cell, element)
+        ierr = ftcms_assembly_add_matrix(matrix, size(rows, kind=c_int), rows, element)
     end subroutine add_cell_matrix
+
+    !> Open a local vector for reading, until `close_read`.
+    subroutine open_vector_read(self, vector, handle, values, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The vector, as its C handle.
+        type(c_ptr), intent(in) :: vector
+        !> What `close_read` needs.
+        type(c_ptr), intent(inout) :: handle
+        !> The entries.
+        real(c_double), pointer, contiguous, intent(inout) :: values(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int) :: n
+
+        n = 0
+        handle = c_null_ptr
+        nullify (values)
+        ierr = ftcms_assembly_open_read(vector, n, handle)
+        if (ierr == 0) call c_f_pointer(handle, values, [n])
+    end subroutine open_vector_read
+
+    !> Close a vector `open_read` opened.
+    subroutine close_vector_read(self, vector, handle, values, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        type(c_ptr), intent(in) :: vector
+        type(c_ptr), intent(inout) :: handle
+        real(c_double), pointer, contiguous, intent(inout) :: values(:)
+        integer(c_int), intent(inout) :: ierr
+
+        nullify (values)
+        ierr = ftcms_assembly_close_read(vector, handle)
+    end subroutine close_vector_read
+
+    !> Open a local vector for adding, until `close`.
+    subroutine open_vector(self, vector, handle, values, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The vector, as its C handle.
+        type(c_ptr), intent(in) :: vector
+        !> What `close` needs.
+        type(c_ptr), intent(inout) :: handle
+        !> The entries.
+        real(c_double), pointer, contiguous, intent(inout) :: values(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int) :: n
+
+        n = 0
+        handle = c_null_ptr
+        nullify (values)
+        ierr = ftcms_assembly_open(vector, n, handle)
+        if (ierr == 0) call c_f_pointer(handle, values, [n])
+    end subroutine open_vector
+
+    !> Close a vector `open` opened.
+    subroutine close_vector(self, vector, handle, values, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        type(c_ptr), intent(in) :: vector
+        type(c_ptr), intent(inout) :: handle
+        real(c_double), pointer, contiguous, intent(inout) :: values(:)
+        integer(c_int), intent(inout) :: ierr
+
+        nullify (values)
+        ierr = ftcms_assembly_close(vector, handle)
+    end subroutine close_vector
 
     !> Finish the assembly of a matrix element matrices were added to.
     subroutine finish_matrix(self, matrix, ierr)
@@ -273,23 +351,34 @@ contains
         ierr = ftcms_assembly_cells(dm, c_start, c_end)
     end subroutine get_cells
 
-    !> The closure of a local vector on one cell. Costs \(O(N_{dof})\).
-    subroutine get_cell_closure(self, dm, local_x, cell, coefficients, ierr)
+    !> Where every closure dof of some cells is kept. Costs \(O(N_{dof})\) per cell.
+    !>
+    !> Fails with a PETSc error when a closure is not a signed permutation of the
+    !> vector, as that of a field with rotated facet dofs is not.
+    subroutine get_closure_map(self, dm, cells, dofs, signs, ierr, rows)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
         !> The DM, as its C handle.
         type(c_ptr), intent(in) :: dm
-        !> Local vector.
-        type(c_ptr), intent(in) :: local_x
-        !> PETSc point number of the cell.
-        integer(c_int), intent(in) :: cell
-        !> Closure values; its size must be the closure's.
-        real(c_double), intent(inout) :: coefficients(:)
+        !> PETSc point numbers of the cells.
+        integer(c_int), intent(in), contiguous :: cells(:)
+        !> Position in a local vector, from one, shape (num_dofs, num_cells).
+        integer(c_int), intent(inout), contiguous :: dofs(:, :)
+        !> Orientation factor, one or minus one, shape (num_dofs, num_cells).
+        real(c_double), intent(inout), contiguous :: signs(:, :)
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
+        !> Row of a matrix from DMCreateMatrix, negative where constrained, shape (num_dofs, num_cells).
+        integer(c_int), intent(inout), contiguous, target, optional :: rows(:, :)
 
-        ierr = ftcms_assembly_cell_closure(dm, local_x, cell, size(coefficients, kind=c_int), coefficients)
-    end subroutine get_cell_closure
+        type(c_ptr) :: row_handle
+
+        row_handle = c_null_ptr
+        if (present(rows)) then
+            if (size(rows) > 0) row_handle = c_loc(rows)
+        end if
+        ierr = ftcms_assembly_closure_map(dm, size(cells, kind=c_int), cells, size(dofs, 1, kind=c_int), dofs, signs, row_handle)
+    end subroutine get_closure_map
 
     !> The physical basis of every closure dof at every quadrature point of one cell.
     !>
@@ -371,7 +460,7 @@ contains
     !> The physical basis of a cell's closure at the face points of one of its faces.
     !>
     !> Costs \(O(N_q N_{dof} n_c d)\).
-    subroutine get_face_basis(self, dm, face, cell, coordinates, normal, measure, values, gradients, ierr)
+    subroutine get_face_basis(self, dm, face, cell, coordinates, normals, measure, values, gradients, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
         !> The DM, as its C handle.
@@ -382,9 +471,9 @@ contains
         integer(c_int), intent(in) :: cell
         !> Physical coordinates of the face points, shape (dim, num_points).
         real(c_double), intent(inout) :: coordinates(:, :)
-        !> Unit normal pointing out of the cell, size dim.
-        real(c_double), intent(inout) :: normal(:)
-        !> Face quadrature weight times the face \(\det J\), size num_points.
+        !> Unit normals pointing out of the cell, shape (dim, num_points).
+        real(c_double), intent(inout) :: normals(:, :)
+        !> Face quadrature weight times the face's area element, size num_points.
         real(c_double), intent(inout) :: measure(:)
         !> Basis values at (c, k, q), shape (max_components, num_dofs, num_points).
         real(c_double), intent(inout) :: values(:, :, :)
@@ -394,7 +483,7 @@ contains
         integer(c_int), intent(inout) :: ierr
 
         ierr = ftcms_assembly_face_basis(dm, face, cell, size(values, 3, kind=c_int), size(values, 2, kind=c_int), &
-                                         size(values, 1, kind=c_int), coordinates, normal, measure, values, gradients)
+                                         size(values, 1, kind=c_int), coordinates, normals, measure, values, gradients)
     end subroutine get_face_basis
 
 end module core_interop_petscfe_assembly

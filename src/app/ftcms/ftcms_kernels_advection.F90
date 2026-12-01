@@ -22,19 +22,6 @@
 submodule(app_ftcms_closure) ftcms_kernels_advection
     implicit none (type, external)
 
-    !> The liquid flux at one point and its slopes.
-    type :: type_advection_point
-        private
-        !> \(C_l\), J/(m3 K).
-        real(real64) :: capacity = 0.0_real64
-        !> \(\nabla T\), K/m, and \(\mathbf q_l\), m/s.
-        real(real64) :: temperature_gradient(PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: flux(PLANE_DIMENSION) = 0.0_real64
-        !> \(\partial q_i/\partial(\nabla T)_d\) and \(\partial q_i/\partial(\nabla p_w)_d\).
-        real(real64) :: dflux_dtemperature_gradient(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: dflux_dpressure_gradient(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
-    end type type_advection_point
-
 contains
 
     module procedure add_advection_residual
@@ -44,7 +31,6 @@ contains
         f0(self%temperature_component) = f0(self%temperature_component) &
                                          + point%capacity*dot_product(point%flux, point%temperature_gradient) &
                                          /self%thermal_scale
-        ok = .true.
     end procedure add_advection_residual
 
     !> \(\partial f_0/\partial(\nabla T)=C_l(\mathbf q_l+(\partial\mathbf q_l/\partial\nabla T)^T\nabla T)T_s/R_T\),

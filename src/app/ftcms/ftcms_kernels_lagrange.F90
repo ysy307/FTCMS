@@ -42,13 +42,7 @@ contains
 
         p = self%pressure_component
         rate = 0.0_real64
-        if (self%dt > 0.0_real64) then
-            call self%storage_rate(state, .false., rate, ok)
-            if (.not. ok) then
-                call self%note_fault(state%slot, state%temperature, state%pressure)
-                return
-            end if
-        end if
+        if (self%dt > 0.0_real64) rate = self%storage_rate(state, .false.)
         f0(p) = (rate - state%source)*(self%length_scale/self%flux_scale)
         if (self%nodal_layout) return
 
@@ -95,15 +89,19 @@ contains
     end procedure add_lagrange_jacobian
 
     module procedure compute_darcy_flux
-        type(type_closure_response) :: response
         real(real64) :: driver(PLANE_DIMENSION)
+        logical :: flow(NUM_PARTS)
 
+        flow = NO_PARTS
+        flow(PART_FLOW) = .true.
         ok = .false.
-        call self%closure%evaluate(slot, temperature, pressure, response, ok)
+        call self%closure%evaluate(self%free_point, slot, temperature, pressure, flow, .false., ok)
         if (.not. ok) return
-        driver = response%liquid_dpressure*pressure_gradient + response%liquid_dtemperature*temperature_gradient &
-                 - self%density*self%gravity
-        flux = -response%relative_conductivity*matmul(invert_inverse_mobility(inverse_mobility), driver)
+        associate (response => self%free_point%response)
+            driver = response%liquid_dpressure*pressure_gradient + response%liquid_dtemperature*temperature_gradient &
+                     - self%density*self%gravity
+            flux = -response%relative_conductivity*matmul(invert_inverse_mobility(inverse_mobility), driver)
+        end associate
     end procedure compute_darcy_flux
 
     !> \(\mathbf d=\nabla p_l-\rho_l\mathbf g\) at a point, Pa/m.
@@ -138,7 +136,7 @@ contains
         real(real64), intent(in) :: row_scale
         real(real64), intent(inout) :: block(PLANE_DIMENSION)
 
-        type(type_closure_response) :: ahead, behind
+        real(real64) :: ahead(2), behind(2)
         real(real64) :: step, slope_pressure, slope_temperature, dlog_conductivity, unit
         real(real64) :: temperature_gradient(PLANE_DIMENSION), pressure_gradient(PLANE_DIMENSION)
         real(real64) :: change(PLANE_DIMENSION)
@@ -149,20 +147,20 @@ contains
         ok = .false.
         if (in_pressure) then
             step = HESSIAN_PRESSURE_STEP
-            call self%closure%evaluate(state%slot, state%temperature, state%pressure + step, ahead, ok)
-            if (ok) call self%closure%evaluate(state%slot, state%temperature, state%pressure - step, behind, ok)
+            call read_liquid_slopes(self, state%slot, state%temperature, state%pressure + step, ahead, ok)
+            if (ok) call read_liquid_slopes(self, state%slot, state%temperature, state%pressure - step, behind, ok)
             dlog_conductivity = state%tangents%dlog_conductivity_dpressure
             unit = self%pressure_scale
         else
             step = HESSIAN_TEMPERATURE_STEP
-            call self%closure%evaluate(state%slot, state%temperature + step, state%pressure, ahead, ok)
-            if (ok) call self%closure%evaluate(state%slot, state%temperature - step, state%pressure, behind, ok)
+            call read_liquid_slopes(self, state%slot, state%temperature + step, state%pressure, ahead, ok)
+            if (ok) call read_liquid_slopes(self, state%slot, state%temperature - step, state%pressure, behind, ok)
             dlog_conductivity = state%tangents%dlog_conductivity_dtemperature
             unit = self%temperature_scale
         end if
         if (ok) then
-            slope_pressure = (ahead%liquid_dpressure - behind%liquid_dpressure)/(2.0_real64*step)
-            slope_temperature = (ahead%liquid_dtemperature - behind%liquid_dtemperature)/(2.0_real64*step)
+            slope_pressure = (ahead(1) - behind(1))/(2.0_real64*step)
+            slope_temperature = (ahead(2) - behind(2))/(2.0_real64*step)
         end if
         temperature_gradient = 0.0_real64
         if (self%temperature_component > 0) temperature_gradient = self%temperature_scale*state%temperature_unknown_gradient
@@ -172,6 +170,19 @@ contains
                 *(dlog_conductivity*matmul(mobility, driver) + matmul(mobility, change)) &
                 *unit*row_scale
     end subroutine add_value_block
+
+    !> \((\partial p_l/\partial p_w,\partial p_l/\partial T)\) at one state: the phase split alone.
+    subroutine read_liquid_slopes(self, slot, temperature, pressure, slopes, ok)
+        implicit none (type, external)
+        class(type_ftcms_physics), intent(inout) :: self
+        integer(int32), intent(in) :: slot
+        real(real64), intent(in) :: temperature, pressure
+        real(real64), intent(inout) :: slopes(2)
+        logical, intent(inout) :: ok
+
+        call self%closure%evaluate(self%free_point, slot, temperature, pressure, NO_PARTS, .false., ok)
+        if (ok) slopes = [self%free_point%response%liquid_dpressure, self%free_point%response%liquid_dtemperature]
+    end subroutine read_liquid_slopes
 
     !> \(\mathbf M=\mathbf\Lambda^{-1}\) of a row-major inverse mobility.
     pure function invert_inverse_mobility(inverse_mobility) result(mobility)

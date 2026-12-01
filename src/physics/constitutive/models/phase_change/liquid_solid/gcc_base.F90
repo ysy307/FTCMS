@@ -81,6 +81,32 @@ contains
         end if
     end subroutine deriv_pressure_holder
 
+    module subroutine calc_with_slopes_holder(self, state, suction, dsuction_dP, dsuction_dT)
+        implicit none (type, external)
+        class(holder_gccs), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
+
+        if (allocated(self%p)) then
+            call self%p%calc_with_slopes(state, suction, dsuction_dP, dsuction_dT)
+        else
+            suction = 0.0_real64
+            dsuction_dP = 0.0_real64
+            dsuction_dT = 0.0_real64
+        end if
+    end subroutine calc_with_slopes_holder
+
+    module subroutine calc_with_slopes_abst_gcc(self, state, suction, dsuction_dP, dsuction_dT)
+        implicit none (type, external)
+        class(abst_gcc), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
+
+        call self%calc(state, suction)
+        call self%deriv_pressure(state, dsuction_dP)
+        call self%deriv_temperature(state, dsuction_dT)
+    end subroutine calc_with_slopes_abst_gcc
+
     !>
     !> @brief Initialize the abstract GCC base.
     !>
@@ -118,6 +144,29 @@ contains
         ! makes its smooth maximum create ice in warm, nearly saturated soil.
         call FREEZING_SUCTION%evaluate(lf, Tf0_K, max(temperature_K, 1.0_real64), rho_water, suction)
     end subroutine calc_gcc_nonseg
+
+    !> The suction and both its slopes from one reading of the state.
+    module subroutine calc_with_slopes_gcc_nonseg(self, state, suction, dsuction_dP, dsuction_dT)
+        implicit none (type, external)
+        class(type_gcc_non_segregation), intent(in) :: self
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
+
+        real(real64) :: temperature_K, rho_water, drho_dP, drho_dT, slopes(2), same
+
+        suction = 0.0_real64
+        dsuction_dP = 0.0_real64
+        dsuction_dT = 0.0_real64
+        if (.not. self%nonseg_state(state, temperature_K, rho_water)) return
+        call self%calc_drho_water_dP(state, drho_dP)
+        call self%calc_drho_water_dT(state, drho_dT)
+        call FREEZING_SUCTION%evaluate(lf, Tf0_K, max(temperature_K, 1.0_real64), rho_water, suction)
+        call FREEZING_SUCTION%evaluate_tangent(lf, Tf0_K, max(temperature_K, 1.0_real64), [0.0_real64, 1.0_real64], &
+                                               rho_water, [drho_dP, drho_dT], same, slopes)
+        dsuction_dP = slopes(1)
+        ! Below 1 K the suction is held at its 1 K value.
+        if (temperature_K > 1.0_real64) dsuction_dT = slopes(2)
+    end subroutine calc_with_slopes_gcc_nonseg
 
     !> The absolute temperature and the liquid density the non-segregated
     !> suction is evaluated at, and whether they are usable.

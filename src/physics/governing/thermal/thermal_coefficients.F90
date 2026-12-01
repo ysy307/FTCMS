@@ -40,11 +40,7 @@ contains
         real(real64) :: drho_w(2), dc_w(2), drho_i(2), dc_i(2), dc_v(2), dLv(2)
         logical :: with_tangent, has_water, has_ice, has_vapor
 
-        call state%get(temperature=temperature)
-        call state%get(porosity=porosity)
-        call state%get(water_content=Qw)
-        call state%get(ice_content=Qi)
-        call state%get(vapor_content=Qv)
+        call state%get(temperature=temperature, porosity=porosity, water_content=Qw, ice_content=Qi, vapor_content=Qv)
 
         with_tangent = present(tangent)
         dT = [0.0_real64, 0.0_real64]
@@ -53,12 +49,9 @@ contains
         dQi(:) = 0.0_real64
         dQv(:) = 0.0_real64
         if (with_tangent) then
-            call state%get(dQw_dP=dQw(tangent_pressure))
-            call state%get(dQw_dT=dQw(tangent_temperature))
-            call state%get(dQi_dP=dQi(tangent_pressure))
-            call state%get(dQi_dT=dQi(tangent_temperature))
-            call state%get(dQv_dP=dQv(tangent_pressure))
-            call state%get(dQv_dT=dQv(tangent_temperature))
+            call state%get(dQw_dP=dQw(tangent_pressure), dQw_dT=dQw(tangent_temperature), &
+                           dQi_dP=dQi(tangent_pressure), dQi_dT=dQi(tangent_temperature), &
+                           dQv_dP=dQv(tangent_pressure), dQv_dT=dQv(tangent_temperature))
         end if
 
         ! A phase contributes once it is present, or once its content moves:
@@ -238,9 +231,19 @@ contains
         end select
     end subroutine compute_diffusion_term_thermal
 
-    ! ==========================================================================
-    ! Enthalpy Cache Management
-    ! ==========================================================================
+    !> \((\partial\lambda_0/\partial p_w,\partial\lambda_0/\partial T)\) of the isotropic conductivity
+    !> alone, for a caller that holds the tensor already.
+    module subroutine compute_conductivity_tangent_thermal(self, material_id, state, isotropic_tangent)
+        implicit none (type, external)
+        class(type_thermal), intent(in) :: self
+        integer(int32), intent(in) :: material_id
+        type(type_state), intent(in) :: state
+        real(real64), intent(inout) :: isotropic_tangent(2)
+
+        real(real64) :: lambda_0
+
+        call self%physics%calc_thermal_conductivity(material_id, state, lambda_0, isotropic_tangent)
+    end subroutine compute_conductivity_tangent_thermal
 
     module subroutine calc_specific_heat_water_thermal(self, state, c_w)
         implicit none (type, external)

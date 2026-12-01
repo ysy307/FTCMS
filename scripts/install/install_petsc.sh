@@ -66,7 +66,7 @@ export PETSC_ARCH
     --with-mpiexec="$MPIEXEC" \
     --with-debugging=0 \
     --with-make-np="$MAKE_NP" \
-    --with-blaslapack-dir=/opt/intel/oneapi/mkl/2026.0 \
+    --with-blaslapack-dir="$MKLROOT" \
     --download-hypre \
     --download-mumps \
     --download-scalapack \

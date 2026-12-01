@@ -18,11 +18,7 @@ submodule(app_ftcms) ftcms_output
     use :: module_input, only:input_translator
     use :: core_interop_petscfe, only: type_petscfe_probe
     use :: app_ftcms_darcy, only:PLANE_DIMENSION
-    use :: app_ftcms_closure, only:type_closure_response, type_closure_tangents, eval_closure_response, &
-                                   eval_closure_tangents, closure_saturated_conductivity
-    use :: app_ftcms_kernels, only:AUX_MATERIAL, AUX_INVERSE_MOBILITY
-    use :: app_ftcms_kernels_lagrange, only:compute_lagrange_darcy_flux
-    use :: app_ftcms_nodal_flux, only:compute_nodal_cell_flux
+    use :: app_ftcms_closure, only:AUX_MATERIAL, AUX_INVERSE_MOBILITY
     use :: core_constants_ids, only: COMP_TYPES_XZ_2D, FILE_FORMATS_HDF5, FILE_FORMATS_NONE, OUTPUT_TYPES_FIELD, &
             OUTPUT_TYPES_HISTORY
     implicit none (type, external)
@@ -439,8 +435,7 @@ contains
         real(real64), intent(inout) :: sample(NUM_SAMPLES)
         logical, intent(inout) :: ok
 
-        type(type_closure_response) :: response
-        type(type_closure_tangents) :: tangents
+        real(real64) :: description(6)
         type(c_ptr) :: dm, local
         type(type_petscfe_probe) :: probe
         real(c_double) :: points(PLANE_DIMENSION, 1), values(PLANE_DIMENSION, 1), divergence(1)
@@ -449,7 +444,6 @@ contains
         real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION), flux(PLANE_DIMENSION)
         integer(int32) :: slot
         integer(c_int) :: cerr
-        PetscErrorCode :: ierr
 
         sample = 0.0_real64
         ok = .false.
@@ -478,15 +472,15 @@ contains
         if (cerr /= 0) return
 
         call cell_coefficients(self, cell, slot, inverse_mobility)
-        call eval_closure_response(slot, sample(S_TEMPERATURE), sample(S_PRESSURE), response, ok)
-        if (ok) call eval_closure_tangents(slot, sample(S_TEMPERATURE), sample(S_PRESSURE), tangents, ok)
+        description = 0.0_real64
+        call self%physics%describe_state(slot, sample(S_TEMPERATURE), sample(S_PRESSURE), description, ok)
         if (.not. ok) return
-        sample(S_WATER) = response%liquid_content
-        sample(S_ICE) = response%ice_content
-        sample(S_VAPOR) = response%vapor_content
-        sample(S_THERMAL_CONDUCTIVITY) = response%thermal_conductivity
-        sample(S_HEAT_CAPACITY) = tangents%denthalpy_dtemperature
-        sample(S_HYDRAULIC_CONDUCTIVITY) = response%relative_conductivity*closure_saturated_conductivity(slot)
+        sample(S_WATER) = description(1)
+        sample(S_ICE) = description(2)
+        sample(S_VAPOR) = description(3)
+        sample(S_THERMAL_CONDUCTIVITY) = description(4)
+        sample(S_HEAT_CAPACITY) = description(5)
+        sample(S_HYDRAULIC_CONDUCTIVITY) = description(6)
 
         flux = 0.0_real64
         if (self%flux_field >= 0) then
@@ -495,12 +489,11 @@ contains
             flux = self%flux_scale*values(:, 1)
             ok = cerr == 0
         else if (self%nodal_flux) then
-            ierr = 0
-            call compute_nodal_cell_flux(self%dm, self%local_solution, cell, flux, ok, ierr)
-            ok = ok .and. ierr == 0
+            call self%physics%compute_nodal_cell_flux(local, int(cell, c_int), flux, ok, cerr)
+            ok = ok .and. cerr == 0
         else if (self%pressure_field >= 0) then
-            call compute_lagrange_darcy_flux(slot, sample(S_TEMPERATURE), sample(S_PRESSURE), temperature_gradient, &
-                                             pressure_gradient, inverse_mobility, self%density, self%gravity, flux, ok)
+            call self%physics%compute_darcy_flux(slot, sample(S_TEMPERATURE), sample(S_PRESSURE), temperature_gradient, &
+                                                 pressure_gradient, inverse_mobility, flux, ok)
         end if
         sample(S_FLUX_X) = flux(1)
         sample(S_FLUX_Z) = flux(2)

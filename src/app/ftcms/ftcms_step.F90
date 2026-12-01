@@ -6,12 +6,8 @@ submodule(app_ftcms) ftcms_step
     use, intrinsic :: iso_fortran_env, only: int64
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use :: stdlib_logger, only:global_logger
-    use :: app_ftcms_kernels, only:AUX_TEMPERATURE_OLD, AUX_PRESSURE_OLD, AUX_TEMPERATURE_OLDER, &
-                                   AUX_PRESSURE_OLDER, clear_kernel_fault, &
-                                   kernel_fault_recorded, kernel_fault_report
-    use :: app_ftcms_boundary_registry, only:set_boundary_time, boundary_data
+    use :: app_ftcms_closure, only:AUX_TEMPERATURE_OLD, AUX_PRESSURE_OLD, AUX_TEMPERATURE_OLDER, AUX_PRESSURE_OLDER
     use :: module_boundary, only:BC_DATA_SIZE
-    use :: app_ftcms_closure, only:closure_work_counters
     implicit none (type, external)
 
 contains
@@ -68,7 +64,7 @@ contains
         end do
         call write_output(self, force=.true.)
         call report_progress(self, 0, .true.)
-        call report_closure_work()
+        call report_closure_work(self)
     end subroutine run_ftcms
 
     !> The BDF order and weights of a step of length `dt`.
@@ -217,20 +213,19 @@ contains
         end subroutine divided
     end function local_error
 
-    !> How much constitutive work the run asked for and how much the memo saved.
-    subroutine report_closure_work()
+    !> How much constitutive work the run did on this rank.
+    subroutine report_closure_work(self)
         implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
 
-        integer(int64) :: requests, evaluations, asked, responses, publications
+        integer(int64) :: evaluations, tangent_evaluations, publications
 
-        requests = 0
         evaluations = 0
-        asked = 0
-        responses = 0
+        tangent_evaluations = 0
         publications = 0
-        call closure_work_counters(requests, evaluations, asked, responses, publications)
-        call global_logger%log_information("closure: responses "//long_text(responses)//" of "//long_text(asked)// &
-                                           " asked, tangents "//long_text(evaluations)//" of "//long_text(requests)// &
+        call self%physics%get_work(evaluations, tangent_evaluations, publications)
+        call global_logger%log_information("closure: asked "//long_text(evaluations)// &
+                                           ", asked with tangents "//long_text(tangent_evaluations)// &
                                            ", phase splits "//long_text(publications))
     end subroutine report_closure_work
 
@@ -298,9 +293,10 @@ contains
         self%dt = dt
         ierr = 0
         call store_constants(self, ierr)
-        if (ierr /= 0) error stop "PETSc rejected the run constants"
-        call clear_kernel_fault()
-        call set_boundary_time(self%time + dt)
+        if (ierr /= 0) error stop "The physics rejected the run constants"
+        call self%physics%clear_fault()
+        call self%physics%set_time(self%time + dt)
+        call hold_essential_values(self)
         if (self%num_seepage > 0) call update_seepage_bounds(self)
 
         call SNESSolve(self%snes, PETSC_NULL_VEC, self%solution, ierr)
@@ -312,11 +308,40 @@ contains
             converged = ierr == 0 .and. ieee_is_finite(norm)
         end if
         if (.not. converged) then
-            call report_kernel_fault()
+            call report_fault(self)
             call discard_failed_factorization(self, reason)
             call refuse_step(self)
         end if
     end subroutine attempt_step
+
+    !> Read the essential values of the step about to be solved.
+    !>
+    !> They follow the time alone, so one projection of the boundary data serves
+    !> every residual and Jacobian of the step. The entries PETSc overwrites in a
+    !> vector of a value no data takes are the constrained ones.
+    subroutine hold_essential_values(self)
+        implicit none (type, external)
+        class(type_ftcms), intent(inout) :: self
+
+        real(real64), parameter :: UNTOUCHED = huge(1.0_real64)
+        Vec :: local
+        PetscScalar, pointer :: raw(:)
+        PetscErrorCode :: ierr
+        integer(int32) :: k
+
+        call DMGetLocalVector(self%dm, local, ierr)
+        if (ierr == 0) call VecSet(local, UNTOUCHED, ierr)
+        if (ierr == 0) call DMPlexInsertBoundaryValues(self%dm, PETSC_TRUE, local, self%time + self%dt, PETSC_NULL_VEC, &
+                                                       PETSC_NULL_VEC, PETSC_NULL_VEC, ierr)
+        nullify (raw)
+        if (ierr == 0) call VecGetArray(local, raw, ierr)
+        if (ierr /= 0 .or. .not. associated(raw)) error stop "PETSc could not insert the essential values"
+        self%essential_dofs = pack([(k, k=1, size(raw, kind=int32))], .not. raw >= UNTOUCHED)
+        self%essential_values = raw(self%essential_dofs)
+        call VecRestoreArray(local, raw, ierr)
+        if (ierr == 0) call DMRestoreLocalVector(self%dm, local, ierr)
+        if (ierr /= 0) error stop "PETSc could not read the essential values"
+    end subroutine hold_essential_values
 
     !> Hold every seepage face's pressure between its data's bounds at the new time.
     !>
@@ -345,7 +370,7 @@ contains
         call VecGetArray(upper_local, upper_raw, ierr)
         if (ierr /= 0) error stop "PETSc could not open the variable bounds"
         do face = 1, self%num_seepage
-            call boundary_data(self%seepage_slots(face), values)
+            call self%physics%get_boundary_data(self%seepage_slots(face), values)
             if (stratum_is_empty(self%dm, self%seepage_ids(face))) cycle
             call DMGetStratumIS(self%dm, "Face Sets", self%seepage_ids(face), facets, ierr)
             call ISGetIndices(facets, points, ierr)
@@ -386,7 +411,7 @@ contains
         call VecCopy(self%old_solution, self%solution, ierr)
         if (ierr == 0) call VecCopy(self%accepted_auxiliary, self%auxiliary, ierr)
         if (ierr /= 0) error stop "PETSc could not restore the accepted state"
-        call set_boundary_time(self%time)
+        call self%physics%set_time(self%time)
     end subroutine refuse_step
 
     !> Make the solved state the accepted one and shift the history.
@@ -422,21 +447,22 @@ contains
         if (ierr == 0) call KSPReset(ksp, ierr)
     end subroutine discard_failed_factorization
 
-    !> Name the state the closure could not answer for, if a kernel recorded one.
-    subroutine report_kernel_fault()
+    !> Name the state the closure could not answer for, if an integrand recorded one.
+    subroutine report_fault(self)
         implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
 
         integer(int32) :: slot
         real(real64) :: temperature, pressure
 
-        if (.not. kernel_fault_recorded()) return
+        if (.not. self%physics%has_fault()) return
         slot = 0
         temperature = 0.0_real64
         pressure = 0.0_real64
-        call kernel_fault_report(slot, temperature, pressure)
+        call self%physics%get_fault(slot, temperature, pressure)
         call global_logger%log_warning("The closure has no state for material slot "//to_text(slot)// &
                                        " at T = "//real_text(temperature)//" C, p_w = "//real_text(pressure)//" Pa")
-    end subroutine report_kernel_fault
+    end subroutine report_fault
 
     !> Copy the accepted potentials into the auxiliary history fields.
     !>
@@ -453,13 +479,12 @@ contains
                                                        self%time, PETSC_NULL_VEC, &
                                                        PETSC_NULL_VEC, PETSC_NULL_VEC, ierr)
         if (ierr /= 0) return
+        call self%physics%shift_storage_history()
         if (self%temperature_field >= 0) call shift_history(self, AUX_TEMPERATURE_OLD, AUX_TEMPERATURE_OLDER, ierr)
         if (ierr == 0 .and. self%pressure_field >= 0) call shift_history(self, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, ierr)
         if (ierr /= 0) return
-        if (self%temperature_field >= 0) call copy_field(self, self%temperature_field, AUX_TEMPERATURE_OLD, &
-                                                         self%temperature_scale, ierr)
-        if (ierr == 0 .and. self%pressure_field >= 0) call copy_field(self, self%pressure_field, AUX_PRESSURE_OLD, &
-                                                                      self%pressure_scale, ierr)
+        if (self%temperature_field >= 0) call copy_field(self, self%temperature_field, AUX_TEMPERATURE_OLD, ierr)
+        if (ierr == 0 .and. self%pressure_field >= 0) call copy_field(self, self%pressure_field, AUX_PRESSURE_OLD, ierr)
     end subroutine publish_accepted_state
 
     !> Auxiliary field `older` takes the values of auxiliary field `old`.
@@ -487,13 +512,12 @@ contains
         call VecRestoreArray(self%auxiliary, raw, ierr)
     end subroutine shift_history
 
-    !> Auxiliary field `aux` takes the physical values of solution field `field`.
-    subroutine copy_field(self, field, aux, scale, ierr)
+    !> Auxiliary field `aux` takes the values of solution field `field`, in its unit.
+    subroutine copy_field(self, field, aux, ierr)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscInt, intent(in) :: field
         integer(int32), intent(in) :: aux
-        real(real64), intent(in) :: scale
         PetscErrorCode, intent(inout) :: ierr
 
         PetscSection :: section, aux_section
@@ -513,8 +537,7 @@ contains
             if (aux_dofs /= num_dofs) error stop "An auxiliary history field does not match its solution field"
             call PetscSectionGetFieldOffset(section, point, field, offset, ierr)
             call PetscSectionGetFieldOffset(aux_section, point, aux - 1, aux_offset, ierr)
-            aux_raw(aux_offset + 1:aux_offset + num_dofs) = scale &
-                                                            *solution_raw(offset + 1:offset + num_dofs)
+            aux_raw(aux_offset + 1:aux_offset + num_dofs) = solution_raw(offset + 1:offset + num_dofs)
         end do
         call VecRestoreArray(self%auxiliary, aux_raw, ierr)
         call VecRestoreArrayRead(self%local_solution, solution_raw, ierr)

@@ -28,26 +28,26 @@
 !>
 !> ## Ownership
 !>
-!> The closure, the boundary registry and the nodal flux are module state,
-!> because PETSc pointwise functions carry no typed context. One engine may be
-!> live per rank.
+!> The closure, the boundary conditions and the nodal flux belong to the
+!> engine's physics, which PETSc reaches through the engine's own address: an
+!> engine must be a target and must not move between `initialize` and `destroy`.
 module app_ftcms
-    use, intrinsic :: iso_c_binding, only: c_double, c_int32_t
+    use, intrinsic :: iso_c_binding, only: c_double, c_int32_t, c_null_ptr, c_ptr
     use :: petscsnes, only: dmclone, dmcreateds, dmcreateglobalvector, dmcreatelabel, dmcreatelocalvector, dmdestroy, &
             dmgetboundingbox, dmgetcoordinatedim, dmgetcoordinatedm, dmgetcoordinatesection, dmgetcoordinateslocal, &
-            dmgetdimension, dmgetds, dmgetfield, dmgetglobalvector, dmgetlabel, dmgetlabelvalue, dmgetlocalsection, &
+            dmgetdimension, dmgetfield, dmgetglobalvector, dmgetlabel, dmgetlabelvalue, dmgetlocalsection, &
             dmgetlocalvector, DMGetStratumIS, DMGetStratumSize, dmglobaltolocalbegin, dmglobaltolocalend, dmlabelclearvalue, &
             dmlocaltoglobalbegin, dmlocaltoglobalend, dmrestoreglobalvector, dmrestorelocalvector, dmsetauxiliaryvec, &
             dmsetfield, dmsetlabelvalue, dmview, ePetscFileMode, eSNESConvergedReason, file_mode_write, insert_values, &
-            isdestroy, isgetindices, isrestoreindices, kspreset, norm_2, &
+            isdestroy, isgetindices, isrestoreindices, kspreset, matzeroentries, norm_2, &
             norm_infinity, petsc_comm_world, petsc_false, petsc_infinity, petsc_ninfinity, petsc_null_character, &
             petsc_null_dmlabel, petsc_null_integer, petsc_null_options, petsc_null_vec, petsc_true, petsc_viewer_hdf5_viz, &
-            petscdssetconstants, petscfecopyquadrature, petscfecreatedefault, petscfecreatelagrange, petscfedestroy, &
+            petscfecopyquadrature, petscfecreatedefault, petscfecreatelagrange, petscfedestroy, &
             petscobjectcast, petscobjectsetname, petscoptionshasname, petscoptionssetvalue, petscsectiongetchart, &
             petscsectiongetfielddof, petscsectiongetfieldoffset, petscsectiongetoffset, petscviewerdestroy, &
             petscviewerpopformat, petscviewerpushformat, petscviewervtkopen, snes_diverged_linear_solve, snescreate, &
             snesdestroy, snesgetconvergedreason, snesgetiterationnumber, snesgetksp, snessetdm, snessetfromoptions, &
-            snessetoptionsprefix, snessolve, snesvisetvariablebounds, tDM, tDMLabel, tIS, tKSP, tPetscDS, tPetscFE, &
+            snessetoptionsprefix, snessolve, snesvisetvariablebounds, tDM, tDMLabel, tIS, tKSP, tMat, tPetscFE, &
             tPetscObject, tPetscSection, tPetscViewer, tSNES, tVec, vecabs, vecaypx, veccopy, vecdestroy, vecduplicate, &
             vecgetarray, vecgetarrayread, vecnorm, vecpointwisedivide, vecpointwisemax, vecpointwisemult, vecrestorearray, &
             vecrestorearrayread, vecscale, vecset, vecsum, vecview, vecwaxpy, veczeroentries
@@ -59,8 +59,8 @@ module app_ftcms
     use :: module_core, only:PHYSICS_TYPES
     use :: core_parallel_mpi, only: type_communicator
     use :: module_input, only:type_input
-    use :: app_ftcms_kernels, only:NUM_CONSTANTS
-    use :: app_ftcms_boundary_registry, only:MAX_BOUNDARY_SLOTS
+    use :: core_interop_petscfe_volume, only:type_face_assembler, type_volume_assembler
+    use :: app_ftcms_closure, only:MAX_BOUNDARY_SLOTS, type_ftcms_physics
     use :: governing_atmosphere, only:type_assimilation_controller
     use :: core_constants_ids, only: PHYSICS_TYPES_COUNT
     implicit none (type, external)
@@ -80,6 +80,7 @@ module app_ftcms
 
     !> One field of the system.
     type :: type_field_entry
+        private
         !> `PHYSICS_TYPES` id of the equation the field belongs to.
         integer(int32) :: physics_id = 0
         !> `ROLE_POTENTIAL` or `ROLE_FLUX`.
@@ -92,6 +93,7 @@ module app_ftcms
 
     !> How the length of the next step is chosen.
     type :: type_step_control
+        private
         !> The length the first step is attempted at, the floor and the cap, s.
         real(real64) :: initial = 300.0_real64
         real(real64) :: minimum = 1.0_real64
@@ -107,6 +109,7 @@ module app_ftcms
 
     !> The local-error control of `Conditions.json`.
     type :: type_error_control
+        private
         logical :: active = .false.
         real(real64) :: relative_tolerance = 1.0e-2_real64
         real(real64) :: temperature_tolerance = 1.0e-3_real64
@@ -122,6 +125,7 @@ module app_ftcms
 
     !> One observation point and where it lies in the local mesh.
     type :: type_observation
+        private
         !> Physical coordinates (x, y, z) as `Output.json` gives them, m.
         real(real64) :: coordinate(3) = 0.0_real64
         !> The same point in the two intrinsic coordinates, m.
@@ -132,6 +136,7 @@ module app_ftcms
 
     !> One time series of `Output.json` written at the observation points.
     type :: type_history_series
+        private
         !> The `Output.json` variable name.
         character(len=32) :: variable = ""
         !> Fortran unit of its file on rank 0, -1 elsewhere.
@@ -140,9 +145,18 @@ module app_ftcms
         integer(int32) :: width = 1
     end type type_history_series
 
+    !> The C handles an assembly is called with.
+    type :: type_assembly_handles
+        private
+        type(c_ptr) :: dm = c_null_ptr
+        type(c_ptr) :: aux_dm = c_null_ptr
+        type(c_ptr) :: auxiliary = c_null_ptr
+    end type type_assembly_handles
+
     type :: type_ftcms
-        !> The project input; the engine reads it and does not own it.
-        type(type_input), pointer :: input => null()
+        private
+        !> The project the engine was built from.
+        type(type_input) :: input
 
         ! ---- Problem ----
         !> Which governing equations are solved, by `PHYSICS_TYPES` id.
@@ -177,19 +191,25 @@ module app_ftcms
         real(real64) :: initial_temperature = 0.0_real64
         real(real64) :: initial_pressure = 0.0_real64
 
+        !> The weak form and the cell and face loops that integrate it.
+        type(type_ftcms_physics) :: physics
+        type(type_volume_assembler) :: volume
+        type(type_face_assembler) :: faces
+
         ! ---- PETSc objects ----
         !> PETSc's communicator.
         type(type_communicator) :: comm
         DM :: dm
         DM :: aux_dm
-        PetscDS :: ds
         Vec :: solution
         Vec :: old_solution
         Vec :: local_solution
         Vec :: auxiliary
         Vec :: accepted_auxiliary
-        Vec :: boundary_auxiliary(MAX_BOUNDARY_SLOTS)
-        integer(int32) :: num_boundary_auxiliary = 0
+        !> The constrained entries of a local state and the essential values the
+        !> step being solved holds them at.
+        integer(int32), allocatable :: essential_dofs(:)
+        real(real64), allocatable :: essential_values(:)
         SNES :: snes
         !> Seepage faces: their slots and "Face Sets" values, and the variable
         !> bounds the solve holds their pressure between.
@@ -198,7 +218,6 @@ module app_ftcms
         integer(int32) :: num_seepage = 0
         Vec :: lower_bound
         Vec :: upper_bound
-        PetscScalar :: constants(NUM_CONSTANTS) = 0.0_real64
         logical :: nodal_flux = .false.
 
         ! ---- Time ----
@@ -303,6 +322,39 @@ module app_ftcms
             class(type_ftcms), intent(inout) :: self
             PetscErrorCode, intent(inout) :: ierr
         end subroutine store_constants
+
+        !> DMSNES local boundary: the essential values of the step into a local state.
+        module function insert_essential(dm, local_x, context) bind(C, name="ftcms_insert_essential") result(ierr)
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            type(c_ptr), value :: local_x
+            type(c_ptr), value :: context
+            PetscErrorCode :: ierr
+        end function insert_essential
+
+        !> DMSNES local residual: the volume, the boundary and the cell terms.
+        module function assemble_residual(dm, local_x, local_f, context) &
+            bind(C, name="ftcms_assemble_residual") result(ierr)
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            type(c_ptr), value :: local_x
+            type(c_ptr), value :: local_f
+            type(c_ptr), value :: context
+            PetscErrorCode :: ierr
+        end function assemble_residual
+
+        !> DMSNES local Jacobian, into the preconditioning matrix and, where PETSc
+        !> was asked for a separate one, into the Jacobian matrix too.
+        module function assemble_jacobian(dm, local_x, jacobian, preconditioner, context) &
+            bind(C, name="ftcms_assemble_jacobian") result(ierr)
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            type(c_ptr), value :: local_x
+            type(c_ptr), value :: jacobian
+            type(c_ptr), value :: preconditioner
+            type(c_ptr), value :: context
+            PetscErrorCode :: ierr
+        end function assemble_jacobian
 
         ! ---- ftcms_step ----
         module subroutine run_ftcms(self)

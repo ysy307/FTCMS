@@ -1,44 +1,48 @@
 {
-    "name": "FTCMS",
-    "dockerFile": "Dockerfile",
-    "build": {
-        "args": {
-            "USERNAME": "devuser"
-        }
-    },
-    "mounts": [
-        "source=${localWorkspaceFolder}/.fortls,target=/home/devuser/.fortls,type=bind,consistency=cached",
-        "source=ftcms-build-vol,target=${containerWorkspaceFolder}/CMakeBuild,type=volume",
-        "source=ftcms-git-vol,target=${containerWorkspaceFolder}/.git,type=volume"
-    ],
-    "runArgs": [
-        "--hostname=ftcms-dev",
-        "--shm-size=4g",
-        "--privileged",
-        "--cap-add=SYS_ADMIN",
-        "--cap-add=SYS_PTRACE",
-        "--security-opt",
-        "seccomp=unconfined",
-        "-v",
-        "/sys/kernel/debug:/sys/kernel/debug"
-    ],
-    "remoteUser": "devuser",
-    "customizations": {
-        "vscode": {
-            "extensions": [
-                "MS-CEINTL.vscode-language-pack-ja",
-                "ms-vscode.cpptools",
-                "ms-azuretools.vscode-docker",
-                "fortran-lang.linter-gfortran",
-                "PKief.material-icon-theme",
-                "ms-python.python",
-                "tamasfe.even-better-toml",
-                "ritwickdey.LiveServer",
-                "ms-vscode.cmake-tools",
-                "openai.chatgpt",
-                "Anthropic.claude-code"
-            ]
-        }
-    },
-    "postCreateCommand": "sudo chown -R devuser:devuser /workspaces"
+    "name":  "FTCMS",
+    "mounts":  [
+                   "source=${localWorkspaceFolder}/.fortls,target=/home/devuser/.fortls,type=bind",
+                   "source=ftcms-build-vol,target=/workspaces/FTCMS/CMakeBuild,type=volume",
+                   "source=C:/Research/FTCMS/project,target=/workspaces/FTCMS/project,type=bind",
+                   "source=C:/Research/FTCMS/project_backup,target=/workspaces/FTCMS/project_backup,type=bind",
+                   "source=C:/Research/FTCMS/output,target=/workspaces/FTCMS/output,type=bind",
+                   "source=C:/Research/FTCMS/log,target=/workspaces/FTCMS/log,type=bind",
+                   "source=${localEnv:LOCALAPPDATA}/ClaudeCode/FTCMS,target=/home/devuser/.claude,type=bind"
+               ],
+    "runArgs":  [
+                    "--hostname=ftcms-dev",
+                    "--shm-size=4g",
+                    "--privileged",
+                    "--cap-add=SYS_ADMIN",
+                    "--cap-add=SYS_PTRACE",
+                    "--security-opt",
+                    "seccomp=unconfined",
+                    "-v",
+                    "/sys/kernel/debug:/sys/kernel/debug"
+                ],
+    "remoteUser":  "devuser",
+    "customizations":  {
+                           "vscode":  {
+                                          "extensions":  [
+                                                             "MS-CEINTL.vscode-language-pack-ja",
+                                                             "ms-vscode.cpptools",
+                                                             "ms-azuretools.vscode-docker",
+                                                             "fortran-lang.linter-gfortran",
+                                                             "PKief.material-icon-theme",
+                                                             "ms-python.python",
+                                                             "tamasfe.even-better-toml",
+                                                             "ritwickdey.LiveServer",
+                                                             "ms-vscode.cmake-tools",
+                                                             "openai.chatgpt",
+                                                             "Anthropic.claude-code"
+                                                         ]
+                                      }
+                       },
+    "image":  "scientific-dev:0.2.0",
+    "workspaceFolder":  "/workspaces/FTCMS",
+    "workspaceMount":  "source=${localWorkspaceFolder},target=/workspaces/FTCMS,type=bind",
+    "postCreateCommand":  "sudo chown devuser:devuser /workspaces/FTCMS/CMakeBuild",
+    "containerEnv":  {
+                         "CLAUDE_CONFIG_DIR":  "/home/devuser/.claude"
+                     }
 }

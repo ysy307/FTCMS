@@ -15,7 +15,7 @@ set(FYPP_DEFAULT_OPTS
     --line-length=132
     --line-numbering
     --line-numbering-mode=full
-    --line-marker-format=std
+    --line-marker-format=gfortran5
     --create-parents
 )
 
