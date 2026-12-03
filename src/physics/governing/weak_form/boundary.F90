@@ -10,6 +10,12 @@
 !> | H(div)     | natural on the flux row          | essential on the flux (normal) |
 !> | broken     | weak, on every row of the form   | natural on every row of the form |
 !>
+!> A condition that needs a potential on the face which the unknowns of the form do
+!> not hold there, a flux that depends on the state where the flux is an unknown or
+!> the potential a cell value, and a seepage face of a potential without unknowns on
+!> its faces, has a face unknown \(\hat\varphi\) of its own: the form takes it as a
+!> prescribed potential, and its row balances the condition against the form's flux.
+!>
 !> ## Sign and scale
 !>
 !> `flux_value` is the inflow per unit area, positive into the domain (heat in
@@ -20,8 +26,8 @@
 module physics_governing_weak_form_boundary
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: type_config_bc
-    use :: core_constants_ids, only: PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, SLOT_INFLOW, &
-            SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL
+    use :: core_constants_ids, only: PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, SLOT_FACE_INFLOW, &
+            SLOT_FACE_SEEPAGE, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL
     use :: module_boundary, only: type_bc_manager, type_bc_result
     use :: governing_atmosphere, only: type_assimilation_controller
     use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, MAX_BOUNDARY_SLOTS
@@ -270,7 +276,8 @@ contains
         integer(int32), intent(in) :: slot
         logical :: natural
 
-        natural = any(self%slots(slot)%kind == [SLOT_INFLOW, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, SLOT_OPEN_FLUX])
+        natural = any(self%slots(slot)%kind == [SLOT_INFLOW, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, SLOT_OPEN_FLUX, &
+                                                SLOT_FACE_INFLOW, SLOT_FACE_SEEPAGE])
     end function is_slot_natural
 
     !> How many slots are registered.

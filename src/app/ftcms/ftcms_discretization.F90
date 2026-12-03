@@ -2,7 +2,8 @@
 submodule(app_ftcms) ftcms_discretization
     use :: stdlib_logger, only:global_logger
     use, intrinsic :: iso_c_binding, only: c_int, c_null_ptr
-    use :: module_core, only:FE_SPACES, COEFFICIENT_EVALUATIONS
+    use :: module_core, only:FE_SPACES, COEFFICIENT_EVALUATIONS, type_config_bc
+    use :: module_input, only:BOUNDARY_TRANSLATOR
     use :: core_constants_ids, only: COEFFICIENT_EVALUATIONS_NODAL, COEFFICIENT_EVALUATIONS_QUADRATURE, &
             FE_SPACES_CROUZEIX_RAVIART, FE_SPACES_LAGRANGE, FLUX_SPACES_BREZZI_DOUGLAS_MARINI, &
             PENALTY_SYMMETRIES_NONSYMMETRIC, PENALTY_SYMMETRIES_SYMMETRIC, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
@@ -120,8 +121,10 @@ contains
         end associate
     end subroutine check_pair
 
+    !> The face unknowns of every equation a condition of which needs them follow
+    !> the fields of the table, in the same order of equations.
     module procedure build_field_table
-        integer(int32) :: id
+        integer(int32) :: id, next
 
         self%field_table%num_fields = 0
         do id = 1, PHYSICS_TYPES_COUNT
@@ -131,9 +134,45 @@ contains
             call add_field(self, id, ROLE_POTENTIAL)
             if (self%space(id) == FE_SPACES_ENRICHED_GALERKIN) call add_field(self, id, ROLE_CONSTANT)
         end do
+        next = self%field_table%num_fields
+        do id = 1, PHYSICS_TYPES_COUNT
+            if (.not. (self%is_active(id) .and. needs_face_unknowns(self, id))) cycle
+            self%field_numbers(ROLE_FACE, id) = next
+            next = next + 1
+        end do
         self%nodal_flux = self%is_active(PHYSICS_TYPES_HYDRAULIC) .and. &
                           self%evaluation(PHYSICS_TYPES_HYDRAULIC) == COEFFICIENT_EVALUATIONS_NODAL
     end procedure build_field_table
+
+    !> Whether a condition of equation `id` needs a face unknown.
+    logical function needs_face_unknowns(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        type(type_config_bc), allocatable :: configs(:)
+        integer(int32) :: condition, bc_kind
+
+        needs_face_unknowns = .false.
+        call BOUNDARY_TRANSLATOR%execute(self%input, id, configs)
+        if (.not. allocated(configs)) return
+        do condition = 1, size(configs)
+            call configs(condition)%get_values(bc_kind=bc_kind)
+            needs_face_unknowns = needs_face_unknowns .or. takes_face_unknown(self, id, bc_kind)
+        end do
+    end function needs_face_unknowns
+
+    !> The degree of the face unknowns of equation `id`: that of the normal component of
+    !> a flux that is an unknown, which they pair with, or else that of the potential.
+    pure function face_degree(self, id) result(degree)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+        integer(int32) :: degree
+
+        degree = self%degree(id)
+        if (has_flux(self, id) .and. self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) degree = degree + 1
+    end function face_degree
 
     subroutine add_field(self, id, role)
         implicit none (type, external)
@@ -200,9 +239,10 @@ contains
         character(len=32) :: name
 
         character(len=*), parameter :: HEAT(NUM_ROLES) = [character(len=32) :: "temperature", "heat_flux", &
-                                                          "temperature_gradient", "temperature_constant"]
+                                                          "temperature_gradient", "temperature_constant", &
+                                                          "temperature_face"]
         character(len=*), parameter :: WATER(NUM_ROLES) = [character(len=32) :: "pressure", "water_flux", &
-                                                           "pressure_gradient", "pressure_constant"]
+                                                           "pressure_gradient", "pressure_constant", "pressure_face"]
 
         if (id == PHYSICS_TYPES_THERMAL) then
             name = HEAT(role)
@@ -216,7 +256,7 @@ contains
     !> The quadrature the fields share integrates the square of the largest polynomials
     !> exactly on an affine cell, which the mass of the flux needs.
     module procedure build_fields
-        integer(int32) :: f, degree
+        integer(int32) :: f, degree, id, face_number
         integer(c_int) :: ierr
 
         ierr = 0
@@ -249,6 +289,13 @@ contains
         self%quadrature_order = 2*degree
         call self%field_table%elements%attach(self%quadrature_order, ierr)
         if (ierr /= 0) error stop "PETSc could not build the elements of the fields"
+        do id = 1, PHYSICS_TYPES_COUNT
+            if (self%field_numbers(ROLE_FACE, id) < 0) cycle
+            call self%field_table%elements%add_face_field(face_degree(self, id), face_number)
+            if (face_number /= self%field_numbers(ROLE_FACE, id) - self%field_table%num_fields) then
+                error stop "The face unknowns are not numbered after the fields"
+            end if
+        end do
     end procedure build_fields
 
     !> Heat is conducted, and carried by the liquid wherever water moves unless

@@ -90,7 +90,7 @@ contains
         whole = u
         if (layout%enriched) call fold_potentials(layout%forms, 1_int32, whole)
         call conditions%get_role(boundary, kind, component)
-        if (kind == SLOT_WEAK_POTENTIAL .or. kind == SLOT_OPEN_FLUX) then
+        if (is_weak(layout, kind, component)) then
             call self%compute_face_weak_residual(layout, evaluator, conditions, boundary, x, normal, center, extent, whole, &
                                                  u_x, a, f0, f1, ok)
         else
@@ -98,6 +98,21 @@ contains
         end if
         if (layout%enriched) call unfold_rows(layout%forms, 1_int32, f0)
     end subroutine compute_face_residual
+
+    !> Whether a slot enters every row of a form whose cells meet across faces, as a
+    !> potential held weakly: a prescribed one, or the face unknown of such a form.
+    pure function is_weak(layout, kind, component) result(weak)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        integer(int32), intent(in) :: kind
+        integer(int32), intent(in) :: component
+        logical :: weak
+
+        weak = kind == SLOT_WEAK_POTENTIAL .or. kind == SLOT_OPEN_FLUX
+        if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
+            weak = layout%forms(law_of(layout%forms, component))%jump /= JUMP_NONE
+        end if
+    end function is_weak
 
     !> A condition that enters the rows of one potential or of one flux.
     pure subroutine add_natural_residual(layout, evaluator, conditions, boundary, normal, u, a, f0, ok)
@@ -121,6 +136,8 @@ contains
             call conditions%compute_inflow(boundary, u(component), f0(component), slope)
         case (SLOT_SEEPAGE)
             call conditions%compute_seepage_flux(boundary, f0(component))
+        case (SLOT_FACE_INFLOW, SLOT_FACE_SEEPAGE)
+            call add_face_residual(layout, conditions, boundary, normal, u, f0)
         case (SLOT_POTENTIAL)
             law = tangent_pressure
             if (component == layout%forms(tangent_temperature)%potential) law = tangent_temperature
@@ -145,6 +162,35 @@ contains
             error stop "An essential slot has no boundary integrand"
         end select
     end subroutine add_natural_residual
+
+    !> The rows of a face unknown \(\hat\varphi\) of a law whose flux is an unknown.
+    !>
+    !> The flux row takes \(\hat\varphi\,\mathbf n/\varphi_s\), as it takes a
+    !> prescribed potential, and the face row is
+    !> \(q_\mathrm{out}(\hat\varphi)\,s_\mathrm{row}-\mathbf q_h\cdot\mathbf n\,s_\mathrm{row}\):
+    !> the condition's outflow, or a seepage face's potential flux, against the flux.
+    pure subroutine add_face_residual(layout, conditions, slot, normal, u, f0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        class(type_boundary_terms), intent(inout) :: conditions
+        integer(int32), intent(in) :: slot
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(inout) :: f0(:)
+
+        real(real64) :: row, slope
+        integer(int32) :: kind, component, d
+
+        call conditions%get_role(slot, kind, component)
+        associate (form => layout%forms(law_of(layout%forms, component)))
+            do d = 1, PLANE_DIMENSION
+                f0(form%flux + d - 1) = u(component)*normal(d)
+            end do
+            call compute_face_condition(conditions, slot, kind, u(component), row, slope)
+            f0(component) = row - dot_product(u(form%flux:form%flux + PLANE_DIMENSION - 1), normal)*form%flux_scale &
+                            *form%row_scale
+        end associate
+    end subroutine add_face_residual
 
     !> The temperature of a face point of one slot: the one prescribed there, where the
     !> unknown has no trace, and the unknown's otherwise.
@@ -197,13 +243,39 @@ contains
         whole = u
         if (layout%enriched) call fold_potentials(layout%forms, 1_int32, whole)
         call conditions%get_role(boundary, kind, component)
-        if (kind == SLOT_WEAK_POTENTIAL .or. kind == SLOT_OPEN_FLUX) then
+        if (is_weak(layout, kind, component)) then
             call self%compute_face_weak_jacobian(layout, evaluator, conditions, boundary, x, normal, center, extent, whole, &
                                                  u_x, a, g0, g1, g2, g3, ok)
         else if (kind == SLOT_INFLOW) then
             call conditions%compute_inflow(boundary, whole(component), row, g0(component, component))
+        else if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
+            call add_face_jacobian(layout, conditions, boundary, normal, whole, g0)
         end if
         if (layout%enriched) call unfold_slopes(layout%forms, 1_int32, g0, g1, g2)
     end subroutine compute_face_jacobian
+
+    !> The Jacobian of `add_face_residual`.
+    pure subroutine add_face_jacobian(layout, conditions, slot, normal, u, g0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        class(type_boundary_terms), intent(inout) :: conditions
+        integer(int32), intent(in) :: slot
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(inout) :: g0(:, :)
+
+        real(real64) :: row, slope
+        integer(int32) :: kind, component, d
+
+        call conditions%get_role(slot, kind, component)
+        associate (form => layout%forms(law_of(layout%forms, component)))
+            do d = 1, PLANE_DIMENSION
+                g0(form%flux + d - 1, component) = g0(form%flux + d - 1, component) + normal(d)
+                g0(component, form%flux + d - 1) = g0(component, form%flux + d - 1) - normal(d)*form%flux_scale*form%row_scale
+            end do
+            call compute_face_condition(conditions, slot, kind, u(component), row, slope)
+            g0(component, component) = g0(component, component) + slope
+        end associate
+    end subroutine add_face_jacobian
 
 end submodule weak_form_face

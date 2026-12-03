@@ -874,10 +874,12 @@
             ('POTENTIAL',             4, 'potential', r'Prescribed potential on a flux row, natural'), &
             ('SEEPAGE',               5, 'seepage', r'Potential flux of a seepage face, natural'), &
             ('WEAK_POTENTIAL',        6, 'weak_potential', r'Prescribed potential of a discontinuous field, weak'), &
-            ('OPEN_FLUX',             7, 'open_flux', r'Inflow of a law whose flux is discontinuous, natural') &
+            ('OPEN_FLUX',             7, 'open_flux', r'Inflow of a law whose flux is discontinuous, natural'), &
+            ('FACE_INFLOW',           8, 'face_inflow', r'Inflow at the potential of a face unknown, on its own row'), &
+            ('FACE_SEEPAGE',          9, 'face_seepage', r'Seepage face whose potential is a face unknown between bounds') &
         ], &
-        'num' : 7, &
-        'id_range' : [1, 7] &
+        'num' : 9, &
+        'id_range' : [1, 9] &
     }
 
     #:set SAMPLE = { &

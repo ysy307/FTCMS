@@ -15,12 +15,16 @@
  */
 #include "petscfe_space.h"
 #include <petscsf.h>
+#include <petscsnes.h>
 
 /* The kinds of element, as in petscfe_space.F90: what the degrees of freedom are. */
 #define FTCMS_ELEMENT_VALUE       0 /* point values of a scalar */
 #define FTCMS_ELEMENT_FLUX        1 /* normal components, H(div) */
 #define FTCMS_ELEMENT_CIRCULATION 2 /* tangential components, H(curl) */
 #define FTCMS_ELEMENT_FACET       3 /* values at the middle of the faces, Crouzeix-Raviart */
+
+/* The most DSs a DM has: the default and one region per further cell shape. */
+#define FTCMS_MAX_DS 8
 
 /*
  * The label that holds the number of each constrained point of a field, NULL
@@ -35,6 +39,22 @@ static PetscErrorCode get_constraint_label(DM dm, PetscInt field, PetscBool crea
 
   PetscFunctionBegin;
   PetscCall(PetscSNPrintf(name, sizeof(name), "ftcms_essential_%" PetscInt_FMT, field));
+  PetscCall(PetscObjectQuery((PetscObject)dm, name, (PetscObject *)label));
+  if (!*label && create) {
+    PetscCall(DMLabelCreate(PETSC_COMM_SELF, name, label));
+    PetscCall(PetscObjectCompose((PetscObject)dm, name, (PetscObject)*label));
+    PetscCall(PetscObjectDereference((PetscObject)*label));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The label that marks with one the faces that carry face field `index`, NULL where none does; composed like the constraints. */
+static PetscErrorCode get_face_field_label(DM dm, PetscInt index, PetscBool create, DMLabel *label)
+{
+  char name[64];
+
+  PetscFunctionBegin;
+  PetscCall(PetscSNPrintf(name, sizeof(name), "ftcms_face_field_%" PetscInt_FMT, index));
   PetscCall(PetscObjectQuery((PetscObject)dm, name, (PetscObject *)label));
   if (!*label && create) {
     PetscCall(DMLabelCreate(PETSC_COMM_SELF, name, label));
@@ -514,21 +534,19 @@ static PetscErrorCode get_constraint(DMLabel label, PetscInt point, PetscInt *nu
 }
 
 /*
- * Make the marks of a field the same on every rank that holds a point. Collective.
+ * Make the marks of a label the same on every rank that holds a point. Collective.
  *
  * A vertex of a constrained face is shared with ranks that may hold no such face.
  */
-static PetscErrorCode share_constraints(DM dm, PetscInt field)
+static PetscErrorCode share_marks(DM dm, DMLabel label)
 {
-  DMLabel   label;
   PetscSF   sf;
   PetscInt *marks, p_start, p_end, p, num_roots;
 
   PetscFunctionBegin;
   PetscCall(DMGetPointSF(dm, &sf));
   PetscCall(PetscSFGetGraph(sf, &num_roots, NULL, NULL, NULL));
-  PetscCall(get_constraint_label(dm, field, PETSC_FALSE, &label));
-  if (num_roots < 0 || !label) PetscFunctionReturn(PETSC_SUCCESS); /* one rank, or no condition on any */
+  if (num_roots < 0 || !label) PetscFunctionReturn(PETSC_SUCCESS); /* one rank, or no mark on any */
   PetscCall(DMPlexGetChart(dm, &p_start, &p_end));
   PetscCheck(p_start == 0, PETSC_COMM_SELF, PETSC_ERR_SUP, "The points of the mesh do not start at zero");
   PetscCall(PetscMalloc1(p_end, &marks));
@@ -546,6 +564,45 @@ static PetscErrorCode share_constraints(DM dm, PetscInt field)
     PetscCall(DMLabelSetValue(label, p, marks[p]));
   }
   PetscCall(PetscFree(marks));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Make the constraints of a field the same on every rank that holds a point. Collective. */
+static PetscErrorCode share_constraints(DM dm, PetscInt field)
+{
+  DMLabel label;
+
+  PetscFunctionBegin;
+  PetscCall(get_constraint_label(dm, field, PETSC_FALSE, &label));
+  PetscCall(share_marks(dm, label));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * Let face field `index` carry unknowns on the faces of one label value.
+ *
+ * Call it before the section is built, on every rank, whether or not it holds such a face.
+ */
+PetscErrorCode ftcms_space_place(DM dm, PetscInt index, const char label_name[], PetscInt value)
+{
+  DMLabel         label, marks;
+  IS              points;
+  const PetscInt *indices;
+  PetscInt        f_start, f_end, n = 0, i;
+
+  PetscFunctionBegin;
+  PetscCall(get_face_field_label(dm, index, PETSC_TRUE, &marks));
+  PetscCall(DMGetLabel(dm, label_name, &label));
+  PetscCheck(label, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG, "The DM has no label %s", label_name);
+  PetscCall(DMPlexGetHeightStratum(dm, 1, &f_start, &f_end));
+  PetscCall(DMLabelGetStratumIS(label, value, &points));
+  if (!points) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(ISGetLocalSize(points, &n));
+  PetscCall(ISGetIndices(points, &indices));
+  for (i = 0; i < n; ++i)
+    if (indices[i] >= f_start && indices[i] < f_end) PetscCall(DMLabelSetValue(marks, indices[i], 1));
+  PetscCall(ISRestoreIndices(points, &indices));
+  PetscCall(ISDestroy(&points));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -616,14 +673,80 @@ static PetscErrorCode set_symmetries(DM dm, PetscFE fe, PetscInt field, PetscSec
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* Give face field `index`, field `field` of the section, degree + 1 unknowns on every face it was placed on. Collective. */
+static PetscErrorCode add_face_field(DM dm, PetscSection section, PetscInt index, PetscInt field, PetscInt degree)
+{
+  DMLabel  marks;
+  char     name[64];
+  PetscInt f_start, f_end, p;
+
+  PetscFunctionBegin;
+  PetscCall(get_face_field_label(dm, index, PETSC_TRUE, &marks));
+  PetscCall(share_marks(dm, marks));
+  PetscCall(PetscSNPrintf(name, sizeof(name), "face_field_%" PetscInt_FMT, index));
+  PetscCall(PetscSectionSetFieldName(section, field, name));
+  PetscCall(PetscSectionSetFieldComponents(section, field, 1));
+  PetscCall(DMPlexGetHeightStratum(dm, 1, &f_start, &f_end));
+  for (p = f_start; p < f_end; ++p) {
+    PetscInt mark;
+
+    PetscCall(DMLabelGetValue(marks, p, &mark));
+    if (mark < 1) continue;
+    PetscCall(PetscSectionSetFieldDof(section, p, field, degree + 1));
+    PetscCall(PetscSectionAddDof(section, p, degree + 1));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /*
- * Build the DM's local section from its elements and its constraints.
+ * Give the DM a section with more fields than its elements, keeping its DSs.
+ *
+ * DMSetLocalSection gives the DM one field per field of the section, a container
+ * for each it lacks, and adding a field clears the DSs; the elements' DSs, which
+ * do not hold the face fields, are put back as they were.
+ */
+static PetscErrorCode set_section_keeping_ds(DM dm, PetscSection section)
+{
+  DMLabel  labels[FTCMS_MAX_DS];
+  IS       fields[FTCMS_MAX_DS];
+  PetscDS  ds[FTCMS_MAX_DS], ds_in[FTCMS_MAX_DS];
+  PetscInt num_ds, s;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetNumDS(dm, &num_ds));
+  PetscCheck(num_ds <= FTCMS_MAX_DS, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "The DM has %" PetscInt_FMT " DSs, more than %d", num_ds, FTCMS_MAX_DS);
+  for (s = 0; s < num_ds; ++s) {
+    PetscCall(DMGetRegionNumDS(dm, s, &labels[s], &fields[s], &ds[s], &ds_in[s]));
+    PetscCall(PetscObjectReference((PetscObject)labels[s]));
+    PetscCall(PetscObjectReference((PetscObject)fields[s]));
+    PetscCall(PetscObjectReference((PetscObject)ds[s]));
+    PetscCall(PetscObjectReference((PetscObject)ds_in[s]));
+  }
+  PetscCall(DMSetLocalSection(dm, section));
+  for (s = 0; s < num_ds; ++s) {
+    PetscCall(DMSetRegionDS(dm, labels[s], fields[s], ds[s], ds_in[s]));
+    PetscCall(DMLabelDestroy(&labels[s]));
+    PetscCall(ISDestroy(&fields[s]));
+    PetscCall(PetscDSDestroy(&ds[s]));
+    PetscCall(PetscDSDestroy(&ds_in[s]));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * Build the DM's local section from its elements, its constraints and its face fields.
  *
  * A point of the mesh carries the unknowns its dimension has in the elements, a
  * cell those of its own shape. Fails when two shapes do not agree on a shared
  * point, which the families of one kind and degree do.
+ *
+ * A face field has no element: its unknowns, degree + 1 per face it was placed on,
+ * follow those of the elements, so a cell's closure starts with what the elements
+ * hold. A DM with face fields cannot make its own matrix: see ftcms_space_give_matrix.
+ *
+ *   degrees : num_face_fields, the degree of each face field
  */
-PetscErrorCode ftcms_space_build_section(DM dm)
+PetscErrorCode ftcms_space_build_section(DM dm, PetscInt num_face_fields, const PetscInt degrees[])
 {
   MPI_Comm     comm = PetscObjectComm((PetscObject)dm);
   PetscSection section;
@@ -638,7 +761,7 @@ PetscErrorCode ftcms_space_build_section(DM dm)
   PetscCall(PetscDSGetNumFields(first, &num_fields));
   PetscCall(DMPlexGetChart(dm, &p_start, &p_end));
   PetscCall(PetscSectionCreate(comm, &section));
-  PetscCall(PetscSectionSetNumFields(section, num_fields));
+  PetscCall(PetscSectionSetNumFields(section, num_fields + num_face_fields));
   PetscCall(PetscSectionSetChart(section, p_start, p_end));
   for (f = 0; f < num_fields; ++f) {
     PetscFE         fe;
@@ -691,6 +814,7 @@ PetscErrorCode ftcms_space_build_section(DM dm)
       }
     }
   }
+  for (f = 0; f < num_face_fields; ++f) PetscCall(add_face_field(dm, section, f, num_fields + f, degrees[f]));
   PetscCall(PetscSectionSetUp(section));
   for (p = p_start; p < p_end; ++p) {
     PetscInt num_dof, num_constrained, position = 0, count = 0;
@@ -720,8 +844,43 @@ PetscErrorCode ftcms_space_build_section(DM dm)
     PetscCall(PetscSectionSetConstraintIndices(section, p, indices));
     PetscCall(PetscFree(indices));
   }
-  PetscCall(DMSetLocalSection(dm, section));
+  if (num_face_fields > 0) PetscCall(set_section_keeping_ds(dm, section));
+  else PetscCall(DMSetLocalSection(dm, section));
   PetscCall(PetscSectionDestroy(&section));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * Give a solver the matrix of a DM with face fields. Collective.
+ *
+ * DMCreateMatrix reads data PETSc keeps per field for the fields its DSs were made
+ * with, which are those of the elements alone, so it cannot serve a section with
+ * more fields. This is the matrix DMPlex makes when it skips the preallocation:
+ * its nonzeros come from the first assembly.
+ */
+PetscErrorCode ftcms_space_give_matrix(DM dm, SNES snes)
+{
+  PetscSection           global_section;
+  ISLocalToGlobalMapping map;
+  MatType                type;
+  Mat                    matrix;
+  PetscInt               size;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetGlobalSection(dm, &global_section));
+  PetscCall(PetscSectionGetConstrainedStorageSize(global_section, &size));
+  PetscCall(MatCreate(PetscObjectComm((PetscObject)dm), &matrix));
+  PetscCall(MatSetSizes(matrix, size, size, PETSC_DETERMINE, PETSC_DETERMINE));
+  PetscCall(DMGetMatType(dm, &type));
+  PetscCall(MatSetType(matrix, type));
+  PetscCall(MatSetFromOptions(matrix));
+  PetscCall(DMGetLocalToGlobalMapping(dm, &map));
+  PetscCall(MatSetLocalToGlobalMapping(matrix, map, map));
+  PetscCall(MatSetUp(matrix));
+  PetscCall(MatSetDM(matrix, dm));
+  /* No function: the DM's own assembly stays the solver's. */
+  PetscCall(SNESSetJacobian(snes, matrix, matrix, NULL, NULL));
+  PetscCall(MatDestroy(&matrix));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

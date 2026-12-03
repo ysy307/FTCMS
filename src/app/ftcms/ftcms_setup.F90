@@ -15,14 +15,14 @@ submodule(app_ftcms) ftcms_setup
     use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
     use :: core_interop_petscfe_space, only: scalar_element
     use :: core_interop_petscplex, only: couple_plex
-    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, FE_SPACES_CROUZEIX_RAVIART, FE_SPACES_LAGRANGE, &
-            HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
+    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, HYDRAULIC_BC_TYPES_DIRICHLET, &
             HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_UNIFORM, IC_TARGETS_HYDRAULIC, IC_TARGETS_POROSITY, IC_TARGETS_THERMAL, &
             PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_DIRICHLET, &
-            THERMAL_BC_TYPES_FLUX, AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, &
+            AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, &
             AUX_PRESSURE_OLDER_CONSTANT, AUX_PRESSURE_OLD_CONSTANT, AUX_SOURCE, AUX_TEMPERATURE_OLD, &
             AUX_TEMPERATURE_OLDER, AUX_TEMPERATURE_OLDER_CONSTANT, AUX_TEMPERATURE_OLD_CONSTANT, SLOT_ESSENTIAL_FLUX, &
-            SLOT_ESSENTIAL_POTENTIAL, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL
+            SLOT_ESSENTIAL_POTENTIAL, SLOT_FACE_INFLOW, SLOT_FACE_SEEPAGE, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, &
+            SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
 
@@ -360,9 +360,8 @@ contains
 
     !> Register every condition of `Conditions.json` in the role its space gives it.
     !>
-    !> Fails by `error stop` naming the condition when its role has no
-    !> implementation in that space: a state-dependent flux of an equation whose flux
-    !> is continuous, or seepage where the potential has no unknowns on the faces.
+    !> A condition that needs a potential on its faces which the unknowns of the
+    !> space do not hold there gets face unknowns on its faces.
     subroutine add_boundaries(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
@@ -417,8 +416,8 @@ contains
         end if
     end subroutine add_potential_condition
 
-    !> An inflow: an essential value of the flux where the flux is an unknown,
-    !> otherwise a term of the potential's row.
+    !> An inflow: the row of a face unknown where it needs one, an essential value of
+    !> the flux where the flux is an unknown, otherwise a term of the potential's row.
     subroutine add_flux_condition(self, id, condition, bc_kind, boundary_id)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
@@ -426,8 +425,9 @@ contains
 
         integer(int32) :: slot
 
-        if (has_flux(self, id)) then
-            if (.not. is_constant_flux(bc_kind)) call refuse_condition(id, boundary_id)
+        if (takes_face_unknown(self, id, bc_kind)) then
+            slot = add_face_slot(self, id, condition, SLOT_FACE_INFLOW, boundary_id)
+        else if (has_flux(self, id)) then
             slot = add_slot(self, id, condition, ROLE_FLUX, SLOT_ESSENTIAL_FLUX, boundary_label(id), boundary_id)
             call add_essential(self, slot, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), &
                                boundary_label(id), boundary_id)
@@ -438,8 +438,9 @@ contains
         end if
     end subroutine add_flux_condition
 
-    !> A seepage face of a pressure with unknowns on it: its flux enters
-    !> naturally and the variable bounds of the solve switch it to a pressure.
+    !> A seepage face: its flux enters naturally, the potential flux on the row of
+    !> the pressure or of its face unknowns, and the variable bounds of the solve hold
+    !> the unknowns on the face between the bounds.
     subroutine add_seepage_condition(self, id, condition, boundary_id)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
@@ -447,24 +448,34 @@ contains
 
         integer(int32) :: slot
 
-        if (id /= PHYSICS_TYPES_HYDRAULIC .or. .not. any(self%space(id) == [FE_SPACES_LAGRANGE, FE_SPACES_CROUZEIX_RAVIART])) then
-            call refuse_condition(id, boundary_id)
+        if (takes_face_unknown(self, id, HYDRAULIC_BC_TYPES_SEEPAGE)) then
+            slot = add_face_slot(self, id, condition, SLOT_FACE_SEEPAGE, boundary_id)
+        else
+            slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_SEEPAGE, boundary_label(id), boundary_id)
         end if
-        slot = add_slot(self, id, condition, ROLE_POTENTIAL, SLOT_SEEPAGE, boundary_label(id), boundary_id)
         self%num_seepage = self%num_seepage + 1
         self%seepage_slots(self%num_seepage) = slot
         self%seepage_ids(self%num_seepage) = boundary_id
     end subroutine add_seepage_condition
 
-    !> Stop on a condition whose role has no implementation in the space of its equation.
-    subroutine refuse_condition(physics_id, boundary)
+    !> Register a condition on the face unknowns of its equation, and give them unknowns on its faces.
+    function add_face_slot(self, id, condition, kind, boundary_id) result(slot)
         implicit none (type, external)
-        integer(int32), intent(in) :: physics_id, boundary
+        class(type_ftcms), intent(inout), target :: self
+        integer(int32), intent(in) :: id, condition
+        !> `SLOT_FACE_*`.
+        integer(int32), intent(in) :: kind
+        integer(int32), intent(in) :: boundary_id
+        integer(int32) :: slot
 
-        write (*, '(a,i0)') "Not implemented: this "//PHYSICS_TYPES%to_name(physics_id)// &
-            " condition in its space, on boundary ", boundary
-        error stop "A boundary condition has no implementation in the space of its equation"
-    end subroutine refuse_condition
+        integer(c_int) :: ierr
+
+        slot = add_slot(self, id, condition, ROLE_FACE, kind, boundary_label(id), boundary_id)
+        ierr = 0
+        call self%field_table%elements%place(field_of(self, id, ROLE_FACE) - self%field_table%num_fields, boundary_label(id), &
+                                             boundary_id, ierr)
+        if (ierr /= 0) error stop "PETSc could not place the face unknowns of a boundary condition"
+    end function add_face_slot
 
     !> Log how many facets of the whole mesh carry a condition's boundary id.
     !>
@@ -501,14 +512,6 @@ contains
             role_of = CONDITION_FLUX
         end if
     end function role_of
-
-    !> Whether an inflow condition does not depend on the state.
-    pure logical function is_constant_flux(kind)
-        implicit none (type, external)
-        integer(int32), intent(in) :: kind
-
-        is_constant_flux = (kind == THERMAL_BC_TYPES_FLUX .or. kind == HYDRAULIC_BC_TYPES_FLUX)
-    end function is_constant_flux
 
     !> The zero-based number of the table field of equation `id` and `role`.
     function field_of(self, id, role) result(number)
@@ -707,6 +710,10 @@ contains
         if (ierr /= 0) error stop FAILED
         call fill_field(section, self%temperature_field, self%initial_temperature/self%temperature_scale, raw)
         call fill_field(section, self%pressure_field, self%initial_pressure/self%pressure_scale, raw)
+        call fill_field(section, self%field_numbers(ROLE_FACE, PHYSICS_TYPES_THERMAL), &
+                        self%initial_temperature/self%temperature_scale, raw)
+        call fill_field(section, self%field_numbers(ROLE_FACE, PHYSICS_TYPES_HYDRAULIC), &
+                        self%initial_pressure/self%pressure_scale, raw)
         call VecRestoreArray(local, raw, ierr)
         call check_status(ierr, FAILED)
         call DMLocalToGlobalBegin(self%dm, local, INSERT_VALUES, self%solution, ierr)
@@ -832,6 +839,7 @@ contains
         class(type_ftcms), intent(inout), target :: self
 
         PetscErrorCode :: ierr
+        integer(c_int) :: cerr
         character(len=16) :: count
         character(len=:), allocatable :: petsc_options
         integer(int32) :: max_iterations
@@ -840,7 +848,12 @@ contains
         call insert_prefixed_options(petsc_options)
         write (count, '(i0)') max_iterations
         if (max_iterations > 0) call set_default_option("-"//SOLVER_PREFIX//"snes_max_it", trim(count))
-        if (self%num_seepage > 0) then
+        if (self%num_seepage > 0 .and. self%field_numbers(ROLE_FACE, PHYSICS_TYPES_HYDRAULIC) >= 0) then
+            ! Seepage faces are bounds on the pressure: a variational inequality. The reduced-space method takes a
+            ! bound as active by the row of the unknown it holds, and the row of a face unknown of a law whose flux is
+            ! an unknown does not hold it: the semismooth method needs no such row.
+            call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonssls")
+        else if (self%num_seepage > 0) then
             ! Seepage faces are bounds on the pressure: a variational inequality.
             call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonrsls")
         else
@@ -858,6 +871,9 @@ contains
         call check_status(ierr, "PETSc could not set up the nonlinear solver")
         call SNESSetDM(self%snes, self%dm, ierr)
         call check_status(ierr, "PETSc could not set up the nonlinear solver")
+        cerr = 0
+        call self%field_table%elements%give_matrix(transfer(self%snes%v, c_null_ptr), cerr)
+        call check_status(cerr, "PETSc could not give the nonlinear solver its matrix")
         call SNESSetFromOptions(self%snes, ierr)
         call check_status(ierr, "PETSc could not set up the nonlinear solver")
         call install_assembly(self)

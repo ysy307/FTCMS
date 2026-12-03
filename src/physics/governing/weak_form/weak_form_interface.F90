@@ -62,8 +62,9 @@ module physics_governing_weak_form
     use :: physics_governing_weak_form_nodal, only: type_nodal_flux
     use :: core_constants_ids, only: CLOSURE_CARRIED, CLOSURE_CONDUCTIVITY, CLOSURE_COUNT, CLOSURE_ENTHALPY, &
             CLOSURE_ICE, CLOSURE_LIQUID, CLOSURE_LIQUID_PRESSURE, CLOSURE_SLOPES_COUNT, CLOSURE_THERMAL, &
-            CLOSURE_VAPOR, CLOSURE_WATER, JUMP_LOCAL, JUMP_NONE, JUMP_PENALTY, JUMP_TWO_POINT, SLOT_INFLOW, &
-            SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, tangent_pressure, tangent_temperature
+            CLOSURE_VAPOR, CLOSURE_WATER, JUMP_LOCAL, JUMP_NONE, JUMP_PENALTY, JUMP_TWO_POINT, SLOT_FACE_INFLOW, &
+            SLOT_FACE_SEEPAGE, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, &
+            tangent_pressure, tangent_temperature
     use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, MAX_CELL_NODES, PLANE_DIMENSION
     implicit none (type, external)
     private
@@ -81,8 +82,9 @@ module physics_governing_weak_form
     !> What lies between a potential of the history and the number per cell it is the sum with.
     integer(int32), parameter :: A_TO_CONSTANT = 4
 
-    !> How many fields the laws may hold: a potential, a flux, a gradient and a number per cell each.
-    integer(int32), parameter :: MAX_LAW_FIELDS = 8
+    !> How many fields the laws may hold: a potential, a flux, a gradient, a number per
+    !> cell and a field of unknowns on boundary faces alone each.
+    integer(int32), parameter :: MAX_LAW_FIELDS = 10
 
     !> No value beyond what the phase split gives.
     logical, parameter :: NO_PARTS(CLOSURE_COUNT) = .false.
@@ -100,6 +102,10 @@ module physics_governing_weak_form
         integer(int32) :: gradient = 0
         !> Component of the number per cell the potential is the sum with; zero for none.
         integer(int32) :: constant = 0
+        !> Component of the potential \(\hat\varphi\) on boundary faces, the temperature or the
+        !> liquid pressure, at which a condition of the law there is evaluated; zero for
+        !> none. Only a face holds it.
+        integer(int32) :: face = 0
         !> What the law stores and conducts with, by `CLOSURE_*`.
         integer(int32) :: storage = 0
         integer(int32) :: coefficient = 0
@@ -212,6 +218,10 @@ module physics_governing_weak_form
         !> On the boundary, the \(\varphi_D\) of the law whose condition it is and its slope in \(T\).
         real(real64) :: prescribed = 0.0_real64
         real(real64) :: prescribed_slope = 0.0_real64
+        !> Where \(\varphi_D\) is \(\hat\varphi\), its slope in the face unknown of its law, in their units.
+        real(real64) :: face_slope = 0.0_real64
+        !> The face unknowns of the water and the heat law on the boundary, in their units, at (law).
+        real(real64) :: faces(2) = 0.0_real64
     end type type_face_sides
 
     !> A scalar at one point of a face and its slopes in what the sides hold.
@@ -224,6 +234,8 @@ module physics_governing_weak_form
         real(real64) :: gradients(PLANE_DIMENSION, 2, 2) = 0.0_real64
         !> In the flux that is an unknown of its law, of each side, at (d, side).
         real(real64) :: fluxes(PLANE_DIMENSION, 2) = 0.0_real64
+        !> In the face unknown of the law whose flux it is, on the boundary.
+        real(real64) :: face = 0.0_real64
     end type type_face_value
 
     !> How the two laws are discretised, and the rows each gives at a point.
@@ -469,12 +481,13 @@ module physics_governing_weak_form
 
         !> Name the fields of the state, as zero-based field numbers, -1 when absent.
         !>
-        !> The fields are numbered as the DS numbers them; a potential carries one
-        !> component, as its number per cell does, and a flux or a gradient `PLANE_DIMENSION`.
+        !> The fields are numbered as the section numbers them; a potential carries one
+        !> component, as its number per cell and its face unknown do, and a flux or a
+        !> gradient `PLANE_DIMENSION`. Face unknowns follow every field of cells.
         module subroutine set_weak_form_layout(self, heat_fields, water_fields, heat_advection, nodal)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
-            !> The potential, the flux, the gradient and the number per cell of each law.
+            !> The potential, the flux, the gradient, the number per cell and the face unknown of each law.
             integer(int32), intent(in) :: heat_fields(MAX_LAW_FIELDS/2)
             integer(int32), intent(in) :: water_fields(MAX_LAW_FIELDS/2)
             !> Whether heat is carried by the liquid.
@@ -906,12 +919,13 @@ module physics_governing_weak_form
 
         !> Name the fields of the state, as zero-based field numbers, -1 when absent.
         !>
-        !> The fields are numbered as the DS numbers them; a potential carries one
-        !> component, as its number per cell does, and a flux or a gradient `PLANE_DIMENSION`.
+        !> The fields are numbered as the section numbers them; a potential carries one
+        !> component, as its number per cell and its face unknown do, and a flux or a
+        !> gradient `PLANE_DIMENSION`. Face unknowns follow every field of cells.
         module subroutine set_layout(self, heat_fields, water_fields, heat_advection, nodal)
             implicit none (type, external)
             class(type_law_layout), intent(inout) :: self
-            !> The potential, the flux, the gradient and the number per cell of each law.
+            !> The potential, the flux, the gradient, the number per cell and the face unknown of each law.
             integer(int32), intent(in) :: heat_fields(MAX_LAW_FIELDS/2)
             integer(int32), intent(in) :: water_fields(MAX_LAW_FIELDS/2)
             !> Whether heat is carried by the liquid.
@@ -1542,6 +1556,38 @@ contains
         mobility(2, 1) = -inverse_mobility(3)/determinant
         mobility(2, 2) = inverse_mobility(1)/determinant
     end function mobility_of
+
+    !> The law whose potential, or whose face unknown, one component is.
+    pure function law_of(forms, component) result(law)
+        implicit none (type, external)
+        type(type_law_form), intent(in) :: forms(2)
+        integer(int32), intent(in) :: component
+        integer(int32) :: law
+
+        law = tangent_pressure
+        if (component == forms(tangent_temperature)%potential .or. component == forms(tangent_temperature)%face) then
+            law = tangent_temperature
+        end if
+    end function law_of
+
+    !> \(q_\mathrm{out}\,s_\mathrm{row}\) of a face slot at its face unknown, and its slope in it:
+    !> the outflow of an inflow condition, or the potential flux of a seepage face.
+    pure subroutine compute_face_condition(conditions, slot, kind, unknown, row, slope)
+        implicit none (type, external)
+        class(type_boundary_terms), intent(inout) :: conditions
+        integer(int32), intent(in) :: slot
+        integer(int32), intent(in) :: kind
+        real(real64), intent(in) :: unknown
+        real(real64), intent(inout) :: row
+        real(real64), intent(inout) :: slope
+
+        slope = 0.0_real64
+        if (kind == SLOT_FACE_INFLOW) then
+            call conditions%compute_inflow(slot, unknown, row, slope)
+        else
+            call conditions%compute_seepage_flux(slot, row)
+        end if
+    end subroutine compute_face_condition
 
     !> Give the gradient of a discontinuous temperature: the one its flux conducts down.
     pure subroutine set_conducted_gradient(heat, state)

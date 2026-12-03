@@ -256,7 +256,7 @@ contains
         integer(int32) :: kind, component, law
 
         call conditions%get_role(slot, kind, component)
-        law = law_of(layout, component)
+        law = law_of(layout%forms, component)
         call read_boundary_side(layout, evaluator, x, normal, center, extent, u, u_x, a, .false., sides, ok)
         if (.not. ok) return
         if (kind == SLOT_OPEN_FLUX) then
@@ -267,6 +267,13 @@ contains
         call prescribe_potential(layout, evaluator, conditions, slot, law, sides, ok)
         if (.not. ok) return
         call add_jump_rows(layout, law, sides, f0, f1)
+        if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
+            call compute_face_condition(conditions, slot, kind, u(component), row, slope)
+            carried = face_flux(layout, law, sides)
+            associate (form => layout%forms(law))
+                f0(form%face) = f0(form%face) + row - carried%value*form%row_scale
+            end associate
+        end if
         if (law == tangent_temperature .and. carries_upwind(layout)) then
             call compute_boundary_flux(layout, evaluator, conditions, slot, sides, carried)
             call add_upwind_rows(layout, sides, carried, f0)
@@ -300,7 +307,7 @@ contains
         integer(int32) :: kind, component, law
 
         call conditions%get_role(slot, kind, component)
-        law = law_of(layout, component)
+        law = law_of(layout%forms, component)
         call read_boundary_side(layout, evaluator, x, normal, center, extent, u, u_x, a, .true., sides, ok)
         if (.not. ok) return
         if (kind == SLOT_OPEN_FLUX) then
@@ -311,22 +318,18 @@ contains
         call prescribe_potential(layout, evaluator, conditions, slot, law, sides, ok)
         if (.not. ok) return
         call add_jump_slopes(layout, law, sides, g0, g1, g2)
+        if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
+            call compute_face_condition(conditions, slot, kind, u(component), row, slope)
+            associate (form => layout%forms(law))
+                call add_value_slopes(layout, sides, face_flux(layout, law, sides), law, form%face, -form%row_scale, g0, g1)
+                g0(form%face, form%face) = g0(form%face, form%face) + slope
+            end associate
+        end if
         if (law == tangent_temperature .and. carries_upwind(layout)) then
             call compute_boundary_flux(layout, evaluator, conditions, slot, sides, carried)
             call add_upwind_slopes(layout, sides, carried, g0, g1)
         end if
     end subroutine compute_face_weak_jacobian
-
-    !> The law whose potential one component is.
-    pure function law_of(layout, component) result(law)
-        implicit none (type, external)
-        class(type_law_layout), intent(in) :: layout
-        integer(int32), intent(in) :: component
-        integer(int32) :: law
-
-        law = tangent_pressure
-        if (component == layout%forms(tangent_temperature)%potential) law = tangent_temperature
-    end function law_of
 
     !> Read the one side of a point of the boundary, and evaluate the closure there.
     pure subroutine read_boundary_side(layout, evaluator, x, normal, center, extent, u, u_x, a, with_tangents, sides, ok)
@@ -345,12 +348,18 @@ contains
         type(type_face_sides), intent(inout) :: sides
         logical, intent(inout) :: ok
 
+        integer(int32) :: law
+
         sides%num_sides = 1
         sides%x = x
         sides%normal = normal
         sides%centers(:, 1) = center
         sides%extent = extent
         call layout%read_point(1_int32, 1_int32, u, u_x, a, sides%states(1))
+        ! A face holds the face unknowns only where a face field has unknowns on it.
+        do law = 1, size(layout%forms, kind=int32)
+            if (layout%forms(law)%face > 0 .and. layout%forms(law)%face <= size(u)) sides%faces(law) = u(layout%forms(law)%face)
+        end do
         ok = .false.
         associate (state => sides%states(1))
             call evaluator%evaluate_free(state%slot, state%temperature, state%pressure, face_parts(layout), with_tangents, &
@@ -359,10 +368,12 @@ contains
         call finish_side(layout, evaluator, 1_int32, with_tangents, sides, ok)
     end subroutine read_boundary_side
 
-    !> Give a boundary point the \(\varphi_D\) of a condition, and its slope in the temperature of the cell.
+    !> Give a boundary point the \(\varphi_D\) of a condition, and its slopes in the
+    !> temperature of the cell and in the face unknown.
     !>
     !> A prescribed pore pressure is a liquid pressure at the temperature prescribed
-    !> on the same face, or else at the cell's own.
+    !> on the same face, or else at the cell's own. A face slot's \(\varphi_D\) is
+    !> its face unknown \(\hat\varphi\), a potential itself.
     pure subroutine prescribe_potential(layout, evaluator, conditions, slot, law, sides, ok)
         implicit none (type, external)
         class(type_law_layout), intent(in) :: layout
@@ -374,9 +385,16 @@ contains
         logical, intent(inout) :: ok
 
         real(real64) :: values(CLOSURE_COUNT), slopes(2, CLOSURE_SLOPES_COUNT), temperature, pressure
-        integer(int32) :: beside
+        integer(int32) :: beside, kind, component
 
         sides%prescribed_slope = 0.0_real64
+        sides%face_slope = 0.0_real64
+        call conditions%get_role(slot, kind, component)
+        if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
+            sides%prescribed = layout%forms(law)%potential_scale*sides%faces(law)
+            sides%face_slope = 1.0_real64
+            return
+        end if
         call conditions%compute_potential(slot, sides%prescribed)
         if (law == tangent_temperature) return
         pressure = sides%prescribed
@@ -549,6 +567,9 @@ contains
                                              + jump%states(w, other)*layout%forms(w)%potential_scale*directions(:, side)
                     end do
                 end do
+                if (form%face > 0 .and. abs(jump%face) > 0.0_real64) then
+                    g2(:, row, form%face) = g2(:, row, form%face) + jump%face*form%potential_scale*directions(:, side)
+                end if
             end do
         end associate
     end subroutine add_adjoint_slopes
@@ -583,6 +604,11 @@ contains
             g0(row, j:j + PLANE_DIMENSION - 1) = g0(row, j:j + PLANE_DIMENSION - 1) &
                                                  + weight*layout%forms(flux_law)%flux_scale*value%fluxes(:, side)
         end do
+        associate (form => layout%forms(flux_law))
+            if (form%face > 0 .and. abs(value%face) > 0.0_real64) then
+                g0(row, form%face) = g0(row, form%face) + weight*value%face*form%potential_scale
+            end if
+        end associate
     end subroutine add_value_slopes
 
     !> Add what a row gets from \(\nabla v\) of one side, given its slope in it.
@@ -696,6 +722,7 @@ contains
         end do
         if (sides%num_sides == 1) then
             total%states(tangent_temperature, 1) = total%states(tangent_temperature, 1) - factor*strength*sides%prescribed_slope
+            total%face = total%face - factor*strength*sides%face_slope
         end if
     end subroutine add_weighted_jump
 
@@ -777,6 +804,7 @@ contains
         if (sides%num_sides == 1) then
             potential%value = sides%prescribed
             potential%states(tangent_temperature, 1) = sides%prescribed_slope
+            potential%face = sides%face_slope
             return
         end if
         side = potential_side(sides)
@@ -839,6 +867,9 @@ contains
                 capacity = sides%states(side)%values(CLOSURE_CARRIED)*OUTWARD(side)*heat%row_scale
                 call add_value_slopes(layout, sides, carried, tangent_pressure, row, capacity*outer_excess(side, sides), g0, g1)
                 g0(row, row) = g0(row, row) - capacity*carried%value*heat%potential_scale
+                if (sides%num_sides == 1 .and. heat%face > 0 .and. sides%face_slope > 0.0_real64) then
+                    g0(row, heat%face) = g0(row, heat%face) + capacity*carried%value*heat%potential_scale*sides%face_slope
+                end if
                 if (sides%num_sides == 1) cycle
                 g0(row, heat%potential + (2 - side)*n) = g0(row, heat%potential + (2 - side)*n) &
                                                          + capacity*carried%value*heat%potential_scale
@@ -893,6 +924,10 @@ contains
         flux = type_face_value()
         associate (water => layout%forms(tangent_pressure))
             beside = conditions%find_beside(slot, SLOT_WEAK_POTENTIAL, water%potential)
+            if (beside == 0 .and. water%jump /= JUMP_NONE .and. water%face > 0) then
+                beside = conditions%find_beside(slot, SLOT_FACE_INFLOW, water%face)
+                if (beside == 0) beside = conditions%find_beside(slot, SLOT_FACE_SEEPAGE, water%face)
+            end if
             if (beside > 0) then
                 wet = sides
                 ok = .true.

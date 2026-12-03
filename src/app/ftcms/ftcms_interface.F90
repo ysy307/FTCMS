@@ -59,8 +59,10 @@ module app_ftcms
     use :: module_output, only: type_field_writer, type_history_writer
     use :: module_weak_form, only: type_weak_form
     use :: governing_atmosphere, only:type_assimilation_controller
-    use :: core_constants_ids, only: FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, FE_SPACES_EXPANDED_MIXED, &
-            FE_SPACES_FINITE_VOLUME, FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_MIXED, PHYSICS_TYPES_COUNT
+    use :: core_constants_ids, only: FE_SPACES_CROUZEIX_RAVIART, FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, &
+            FE_SPACES_EXPANDED_MIXED, FE_SPACES_FINITE_VOLUME, FE_SPACES_LAGRANGE, FE_SPACES_LOCAL_DISCONTINUOUS, &
+            FE_SPACES_MIXED, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_SEEPAGE, &
+            PHYSICS_TYPES_COUNT, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX
     use :: core_constants_sizes, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION
     implicit none (type, external)
     private
@@ -72,7 +74,9 @@ module app_ftcms
     integer(int32), parameter :: ROLE_FLUX = 2
     integer(int32), parameter :: ROLE_GRADIENT = 3
     integer(int32), parameter :: ROLE_CONSTANT = 4
-    integer(int32), parameter :: NUM_ROLES = 4
+    !> Unknowns on the faces of some conditions alone; no field of the table, it follows them.
+    integer(int32), parameter :: ROLE_FACE = 5
+    integer(int32), parameter :: NUM_ROLES = 5
 
     !> How many fields one table may hold: every role of every equation.
     integer(int32), parameter :: MAX_FIELDS = NUM_ROLES*PHYSICS_TYPES_COUNT
@@ -520,6 +524,31 @@ contains
         has_jumps = any(self%space(id) == [FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, &
                                            FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_FINITE_VOLUME])
     end function has_jumps
+
+    !> Whether a condition of equation `id` needs a face unknown: a potential on its
+    !> faces that the unknowns of the space do not hold there.
+    !>
+    !> A flux that depends on the state needs one where the flux is an unknown, whose
+    !> row takes a potential on the face, and where the potential is a cell value,
+    !> which is none on the face; the trace of a discontinuous polynomial is one. A
+    !> seepage face needs one wherever the potential has no unknowns on its faces to
+    !> hold between the bounds.
+    pure logical function takes_face_unknown(self, id, bc_kind)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+        !> `THERMAL_BC_TYPES` or `HYDRAULIC_BC_TYPES` id.
+        integer(int32), intent(in) :: bc_kind
+
+        if (bc_kind == HYDRAULIC_BC_TYPES_SEEPAGE) then
+            takes_face_unknown = .not. any(self%space(id) == [FE_SPACES_LAGRANGE, FE_SPACES_CROUZEIX_RAVIART])
+        else if (any(bc_kind == [THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_DIRICHLET, &
+                                 HYDRAULIC_BC_TYPES_FLUX])) then
+            takes_face_unknown = .false.
+        else
+            takes_face_unknown = has_flux(self, id) .or. self%space(id) == FE_SPACES_FINITE_VOLUME
+        end if
+    end function takes_face_unknown
 
     pure function to_text(value) result(text)
         implicit none (type, external)

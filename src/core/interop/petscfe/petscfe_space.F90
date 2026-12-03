@@ -7,9 +7,10 @@
 !>
 !> 1. `initialize` finds the cell shapes,
 !> 2. `add_field`, once per field, and `attach`,
-!> 3. `constrain`, once per essential condition,
+!> 3. `constrain`, once per essential condition, and `add_face_field` and
+!>    `place`, once per field of unknowns on faces alone and per label value it holds on,
 !> 4. `build_section`,
-!> 5. `get_constrained`, once per field with conditions.
+!> 5. `get_constrained`, once per field with conditions, and `give_matrix` to the solver.
 module core_interop_petscfe_space
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use, intrinsic :: iso_c_binding, only: c_char, c_double, c_int, c_null_char, c_null_ptr, c_ptr
@@ -82,6 +83,8 @@ module core_interop_petscfe_space
         integer(c_int) :: shapes(MAX_CELL_SHAPES) = 0
         integer(c_int) :: num_shapes = 0
         type(type_space_field), allocatable :: fields(:)
+        !> Degree of each field of unknowns on faces alone, which follow the fields.
+        integer(c_int), allocatable :: face_degrees(:)
     contains
         ! ---- Lifecycle ----
         procedure, public, pass(self) :: initialize => initialize_petscfe_space
@@ -89,7 +92,10 @@ module core_interop_petscfe_space
         procedure, public, pass(self) :: add_field
         procedure, public, pass(self) :: attach
         procedure, public, pass(self) :: constrain
+        procedure, public, pass(self) :: add_face_field
+        procedure, public, pass(self) :: place
         procedure, public, pass(self) :: build_section
+        procedure, public, pass(self) :: give_matrix
         ! ---- Inquiry ----
         procedure, public, pass(self) :: has_tensor_cells
         procedure, public, pass(self) :: is_affine
@@ -164,12 +170,31 @@ module core_interop_petscfe_space
             integer(c_int) :: ierr
         end function ftcms_space_constrain
 
-        function ftcms_space_build_section(dm) bind(c, name="ftcms_space_build_section") result(ierr)
+        function ftcms_space_place(dm, face_field, label_name, value) bind(c, name="ftcms_space_place") result(ierr)
+            import :: c_char, c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: face_field, value
+            character(kind=c_char), intent(in) :: label_name(*)
+            integer(c_int) :: ierr
+        end function ftcms_space_place
+
+        function ftcms_space_build_section(dm, num_face_fields, degrees) bind(c, name="ftcms_space_build_section") result(ierr)
             import :: c_int, c_ptr
             implicit none (type, external)
             type(c_ptr), value :: dm
+            integer(c_int), value :: num_face_fields
+            integer(c_int), intent(in) :: degrees(*)
             integer(c_int) :: ierr
         end function ftcms_space_build_section
+
+        function ftcms_space_give_matrix(dm, snes) bind(c, name="ftcms_space_give_matrix") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            type(c_ptr), value :: snes
+            integer(c_int) :: ierr
+        end function ftcms_space_give_matrix
 
         function ftcms_space_constrained(dm, field, count, dofs, numbers, weights) &
             bind(c, name="ftcms_space_constrained") result(ierr)
@@ -257,6 +282,8 @@ contains
         self%num_shapes = int(MAX_CELL_SHAPES, c_int)
         if (allocated(self%fields)) deallocate (self%fields)
         allocate (self%fields(0))
+        if (allocated(self%face_degrees)) deallocate (self%face_degrees)
+        allocate (self%face_degrees(0))
         ierr = ftcms_space_shapes(dm, self%num_shapes, self%shapes)
     end subroutine initialize_petscfe_space
 
@@ -334,15 +361,78 @@ contains
         ierr = ftcms_space_constrain(self%dm, int(field, c_int), name, int(value, c_int), int(number, c_int))
     end subroutine constrain
 
-    !> Build the DM's section from its fields and constraints. Collective.
+    !> Append a field of unknowns on faces alone, independent polynomials of one
+    !> degree on each face it is placed on, and return its number from zero.
+    !>
+    !> Its field number in the section is the number of fields of elements plus that number.
+    subroutine add_face_field(self, degree, face_field)
+        implicit none (type, external)
+        class(type_petscfe_space), intent(inout) :: self
+        !> Degree of the polynomials on each face.
+        integer(int32), intent(in) :: degree
+        !> Number of the face field, from zero.
+        integer(int32), intent(inout) :: face_field
+
+        integer(c_int), allocatable :: grown(:)
+
+        if (.not. allocated(self%face_degrees)) error stop "A face field is added to a space before it is initialised"
+        face_field = size(self%face_degrees, kind=int32)
+        allocate (grown, source=[self%face_degrees, int(degree, c_int)])
+        call move_alloc(grown, self%face_degrees)
+    end subroutine add_face_field
+
+    !> Let face field `face_field` carry unknowns on the faces of one label value.
+    !>
+    !> Every rank calls it, whether or not it holds such a face. Costs \(O(N_F)\)
+    !> in the faces of the value.
+    subroutine place(self, face_field, label, value, ierr)
+        implicit none (type, external)
+        class(type_petscfe_space), intent(in) :: self
+        !> Number of the face field, from zero.
+        integer(int32), intent(in) :: face_field
+        !> The label and value of the faces.
+        character(len=*), intent(in) :: label
+        integer(int32), intent(in) :: value
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        character(kind=c_char, len=len_trim(label) + 1) :: name
+
+        if (face_field < 0 .or. face_field >= size(self%face_degrees)) error stop "A face field is placed before it is added"
+        name = trim(label)//c_null_char
+        ierr = ftcms_space_place(self%dm, int(face_field, c_int), name, int(value, c_int))
+    end subroutine place
+
+    !> Build the DM's section from its fields, constraints and face fields. Collective.
     subroutine build_section(self, ierr)
         implicit none (type, external)
         class(type_petscfe_space), intent(in) :: self
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
-        ierr = ftcms_space_build_section(self%dm)
+        integer(c_int) :: none(1)
+
+        none = 0
+        if (size(self%face_degrees) == 0) then
+            ierr = ftcms_space_build_section(self%dm, 0_c_int, none)
+        else
+            ierr = ftcms_space_build_section(self%dm, size(self%face_degrees, kind=c_int), self%face_degrees)
+        end if
     end subroutine build_section
+
+    !> Give a solver of the DM its matrix where the DM has face fields, of which
+    !> PETSc's own matrices know nothing; otherwise leave it to make its own. Collective.
+    subroutine give_matrix(self, snes, ierr)
+        implicit none (type, external)
+        class(type_petscfe_space), intent(in) :: self
+        !> The solver, as its C handle; its DM must be this one.
+        type(c_ptr), intent(in) :: snes
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        if (size(self%face_degrees) == 0) return
+        ierr = ftcms_space_give_matrix(self%dm, snes)
+    end subroutine give_matrix
 
     ! ---- Getter ----
 

@@ -173,7 +173,9 @@ PetscErrorCode ftcms_assembly_owned(DM dm, PetscInt num_points, const PetscInt p
  *
  * The positions are read off the closure of a vector that counts its entries,
  * so they follow PETSc's own closure order and orientation flips. A closure
- * that is not a signed permutation of the vector is refused.
+ * that is not a signed permutation of the vector is refused. A closure is
+ * field-major, so the face fields that follow the fields of the elements come
+ * last, and only the first num_dofs are read.
  */
 PetscErrorCode ftcms_assembly_closure_map(DM dm, PetscInt num_cells, const PetscInt cells[], PetscInt num_dofs, PetscInt dofs[],
                                           PetscReal signs[], PetscInt rows[])
@@ -196,8 +198,8 @@ PetscErrorCode ftcms_assembly_closure_map(DM dm, PetscInt num_cells, const Petsc
     PetscInt     size    = 0;
 
     PetscCall(DMPlexVecGetClosure(dm, section, counter, cells[c], &size, &closure));
-    PetscCheck(size == num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
-               "Cell %" PetscInt_FMT " has a closure of %" PetscInt_FMT " dofs, not %" PetscInt_FMT, cells[c], size, num_dofs);
+    PetscCheck(size >= num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+               "Cell %" PetscInt_FMT " has a closure of %" PetscInt_FMT " dofs, fewer than %" PetscInt_FMT, cells[c], size, num_dofs);
     for (k = 0; k < num_dofs; ++k) {
       const PetscReal mark     = PetscRealPart(closure[k]);
       const PetscInt  position = (PetscInt)(PetscAbsReal(mark) + 0.5);
@@ -212,8 +214,8 @@ PetscErrorCode ftcms_assembly_closure_map(DM dm, PetscInt num_cells, const Petsc
       PetscInt *indices = NULL;
 
       PetscCall(DMPlexGetClosureIndices(dm, section, global_section, cells[c], PETSC_TRUE, &size, &indices, NULL, NULL));
-      PetscCheck(size == num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
-                 "Cell %" PetscInt_FMT " has %" PetscInt_FMT " matrix rows, not %" PetscInt_FMT, cells[c], size, num_dofs);
+      PetscCheck(size >= num_dofs, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+                 "Cell %" PetscInt_FMT " has %" PetscInt_FMT " matrix rows, fewer than %" PetscInt_FMT, cells[c], size, num_dofs);
       for (k = 0; k < num_dofs; ++k) rows[c * num_dofs + k] = indices[k];
       PetscCall(DMPlexRestoreClosureIndices(dm, section, global_section, cells[c], PETSC_TRUE, &size, &indices, NULL, NULL));
     }
@@ -617,6 +619,71 @@ PetscErrorCode ftcms_assembly_trace_basis(DM dm, PetscInt cell, PetscInt num_poi
   PetscCall(DMRestoreWorkArray(dm, num_points, MPIU_REAL, &detJ));
   PetscCall(DMRestoreWorkArray(dm, num_points * dim * dim, MPIU_REAL, &invJ));
   PetscCall(DMRestoreWorkArray(dm, num_points * dim * dim, MPIU_REAL, &J));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The fields of unknowns on faces alone: first is the number of the first, which
+ * follows the fields of the elements, and count how many there are.
+ */
+PetscErrorCode ftcms_assembly_face_fields(DM dm, PetscInt *first, PetscInt *count)
+{
+  PetscSection section;
+  PetscDS      ds;
+  PetscInt     num_fields;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetDS(dm, &ds));
+  PetscCall(PetscDSGetNumFields(ds, first));
+  PetscCall(DMGetLocalSection(dm, &section));
+  PetscCall(PetscSectionGetNumFields(section, &num_fields));
+  *count = num_fields - *first;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The unknowns one face field has on one face, and the ends of the face.
+ *
+ *   positions : count, position in a local vector, from one
+ *   rows      : count, row of a matrix from DMCreateMatrix
+ *   ends      : 2 * dim, the first and the second vertex of the face's cone  [end][d]
+ *
+ * The unknowns are the values at points spaced evenly from the first end to the
+ * second, both included, or at the middle of a face of one unknown. On entry count
+ * is the capacity of positions and rows; on return it is the number of unknowns,
+ * zero where the field has none on the face.
+ */
+PetscErrorCode ftcms_assembly_face_unknowns(DM dm, PetscInt face, PetscInt field, PetscInt *count, PetscInt positions[], PetscInt rows[],
+                                            PetscReal ends[])
+{
+  PetscSection           section, coordinate_section;
+  ISLocalToGlobalMapping map;
+  Vec                    coordinates;
+  const PetscScalar     *raw;
+  const PetscInt        *cone;
+  PetscInt               dim, num_dof, offset, k, v, d, coordinate_offset, capacity = *count;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMGetLocalSection(dm, &section));
+  PetscCall(PetscSectionGetFieldDof(section, face, field, &num_dof));
+  *count = num_dof;
+  if (!num_dof) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCheck(num_dof <= capacity, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ, "Face %" PetscInt_FMT " has %" PetscInt_FMT " unknowns of field %" PetscInt_FMT ", more than %" PetscInt_FMT, face, num_dof, field, capacity);
+  PetscCall(PetscSectionGetFieldOffset(section, face, field, &offset));
+  for (k = 0; k < num_dof; ++k) positions[k] = offset + k;
+  PetscCall(DMGetLocalToGlobalMapping(dm, &map));
+  PetscCall(ISLocalToGlobalMappingApply(map, num_dof, positions, rows));
+  for (k = 0; k < num_dof; ++k) positions[k] += 1;
+  PetscCall(DMPlexGetCone(dm, face, &cone));
+  PetscCall(DMGetCoordinatesLocal(dm, &coordinates));
+  PetscCall(DMGetCoordinateSection(dm, &coordinate_section));
+  PetscCall(VecGetArrayRead(coordinates, &raw));
+  for (v = 0; v < 2; ++v) {
+    PetscCall(PetscSectionGetOffset(coordinate_section, cone[v], &coordinate_offset));
+    for (d = 0; d < dim; ++d) ends[v * dim + d] = PetscRealPart(raw[coordinate_offset + d]);
+  }
+  PetscCall(VecRestoreArrayRead(coordinates, &raw));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

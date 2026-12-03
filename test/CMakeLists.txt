@@ -246,15 +246,31 @@ set(FTCMS_VERIFICATION_CASES
     refuse_symmetry_lagrange
     refuse_penalty_volume
     refuse_basis_mixed
-    refuse_discontinuous_seepage
     refuse_bdm_quadrilaterals
     refuse_flux_space_lagrange
     refuse_nodal_mixed_heat
-    refuse_mixed_heat_robin
-    refuse_expanded_seepage
     refuse_nodal_isothermal
     refuse_vapour
     refuse_segregation
+    seepage_forms
+    seepage_cells
+    seepage_triangles
+    exchanging_water_forms
+    exchanging_water_cells
+    exchanging_water_triangles
+    exchanging_heat_forms
+    exchanging_heat_cells
+    radiating_flux_forms
+    radiating_cells
+    atmosphere_forms
+    jacobian_exchange_mixed_mixed_seepage
+    jacobian_exchange_mixed_mixed_robin
+    jacobian_exchange_expanded_expanded_robin
+    jacobian_exchange_volume_volume_robin
+    jacobian_exchange_volume_volume_seepage
+    jacobian_exchange_discontinuous_discontinuous_seepage
+    jacobian_exchange_local_local_seepage
+    jacobian_exchange_enriched_mixed_seepage
 )
 foreach(case IN LISTS FTCMS_VERIFICATION_CASES)
     add_test(NAME ftcms_${case}
@@ -282,7 +298,8 @@ if(ENABLE_MPI)
                           order_heat_mixed_1 order_water_expanded cells_expanded_1 carried_forms frozen_lowest frozen_face
                           cells_discontinuous_2 cells_enriched_2 cells_local_2 cells_volume cells_crouzeix_raviart
                           order_heat_discontinuous_2 order_water_enriched carried_faces carried_volumes unlisted_faces
-                          field_file_discontinuous unlisted_carried)
+                          field_file_discontinuous unlisted_carried seepage_forms seepage_cells exchanging_water_forms
+                          exchanging_heat_cells radiating_flux_forms)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

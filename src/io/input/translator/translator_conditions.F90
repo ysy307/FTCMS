@@ -1,7 +1,8 @@
 submodule(io_input) translator_conditions
     use :: core_allocate, only: allocate_array
     use :: core_constants_ids, only: BC_DATA_PROVIDERS_CONSTANT, HYDRAULIC_BC_TYPES_ATMOSPHERIC, HYDRAULIC_BC_TYPES_DIRICHLET, &
-            HYDRAULIC_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_FROM_FILE, IC_METHODS_UNIFORM, IC_TARGETS_POROSITY, &
+            HYDRAULIC_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_ROBIN, HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_FROM_FILE, &
+            IC_METHODS_UNIFORM, IC_TARGETS_POROSITY, &
             PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_ATMOSPHERIC, THERMAL_BC_TYPES_CONVECTIVE, &
             THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, THERMAL_BC_TYPES_RADIATION, THERMAL_BC_TYPES_ROBIN
     implicit none (type, external)
@@ -84,7 +85,7 @@ contains
                 values(1, i) = physics_data%values(i)%value
             end do
 
-        case (THERMAL_BC_TYPES_ROBIN, THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_RADIATION)
+        case (THERMAL_BC_TYPES_ROBIN, THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_RADIATION, HYDRAULIC_BC_TYPES_ROBIN)
             ! Two values, or five for a Robin coefficient that switches with the surface value.
             num_variables = 2
             if (allocated(physics_data%values(1)%values)) then

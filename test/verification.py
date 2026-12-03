@@ -462,6 +462,78 @@ def sides_unlisted(case: dict) -> dict:
                                                       if entry["id"] not in (2, 4)]
     return case
 
+
+SEEPING_BASE = 5000.0
+SEEPAGE = {"type": "seepage", "value_type": "constant", "values": [0.0, -1.0e9, 0.0]}
+
+
+def seeping(form: str, base: float) -> dict:
+    """Water alone between a pressure held at the base and a seepage face at the top, observed at the centres of cells.
+
+    Above SEEPING_BASE the hydrostatic pressure would pass zero below the top: the face seeps, the column is saturated and
+    its pressure falls linearly to zero there. Below it the face stays dry and the water rests.
+    """
+    case = isothermal("lagrange", 1, "quadrature", SEEPAGE, 1.0)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
+    case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
+                                                                      "values": [base]}
+    case["Conditions.json"]["initial_conditions.hydraulic.value"] = base
+    case = steady(case)
+    # In one step, so long that what the dry column still stores is no flux: a step of the bounded solve that starts at
+    # its solution does not get its residual below round-off.
+    case["Conditions.json"]["time_controls.simulation_period"]["end"] = 1.0e14
+    case["Conditions.json"]["time_controls.time_stepping"] |= {"initial_step": 1.0e14, "max_step": 1.0e14}
+    interval = {"unit": "second", "value": 1.0e14}
+    case["Output.json"] |= {"history_output.output_interval": interval, "field_output.output_interval": interval}
+    return observed(case, ["pressure", "water_flux", "hydraulic_conductivity"], [(0.04, z) for z in CENTRES])
+
+
+def seepage_pairs(forms: tuple) -> list[dict]:
+    """Each form with the face seeping and with it dry."""
+    return [seeping(form, base) for form in forms for base in (SEEPING_BASE, REST_PRESSURE)]
+
+
+def exchanging_water(form: str) -> dict:
+    """Saturated water rising from 10 kPa at the base and leaving through a Robin face at the top."""
+    robin = {"type": "robin", "value_type": "constant", "values": [3.0e-10, 1000.0]}
+    case = isothermal("lagrange", 1, "quadrature", robin, 1.0)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
+    case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
+                                                                      "values": [10000.0]}
+    case["Conditions.json"]["initial_conditions.hydraulic.value"] = 10000.0
+    return observed(steady(case), ["pressure", "hydraulic_conductivity"], [(0.04, z) for z in CENTRES])
+
+
+def exchanging_heat(form: str, kind: str = "robin") -> dict:
+    """Heat alone between 2 C at the base and an exchange with air at 20 C at the top, observed at the centres of cells."""
+    case = conduction()
+    case["Basic.json"]["discretization_settings.thermal"] = settings_of(form)
+    case["Conditions.json"]["boundary_conditions"][3]["thermal"] = {"type": kind, "value_type": "constant",
+                                                                    "values": [5.0, 20.0]}
+    return observed(steady(case), ["temperature", "thermal_conductivity"], [(0.04, z) for z in CENTRES])
+
+
+def radiating_at_centres(form: str) -> dict:
+    """The long-wave exchange of the top observed at the centres of cells, where a number per cell is the value."""
+    return observed(radiating(form), ["temperature", "thermal_conductivity"], [(0.04, z) for z in CENTRES])
+
+
+def jacobian_exchange(thermal: str, hydraulic: str, water: dict) -> dict:
+    """One short step at the onset of freezing, the top radiating and `water` its water's condition, Jacobians checked."""
+    case = jacobian_in_forms(thermal, hydraulic)
+    case["Conditions.json"]["boundary_conditions"][3]["thermal"] = {"type": "radiation", "value_type": "constant",
+                                                                    "values": [0.95, -10.0]}
+    case["Conditions.json"]["boundary_conditions"][3]["hydraulic"] = water
+    return case
+
+
+WATER_ROBIN = {"type": "robin", "value_type": "constant", "values": [3.0e-10, -30000.0]}
+
+
+def atmosphere_in_forms(thermal: str, hydraulic: str) -> dict:
+    """The assimilated surface with each equation in one of its forms: the heat exchanged with the air, the water seeping."""
+    return in_forms({"Basic.json": {}}, thermal, hydraulic)
+
 # name: (project, changes, check), or (project, changes, check, mesh of MESHES)
 CASES: dict[str, tuple] = {
     "conduction": ("soil-column", [conduction()], "linear_temperature"),
@@ -610,8 +682,6 @@ CASES: dict[str, tuple] = {
                                  "refused"),
     "refuse_penalty_volume": ("soil-layers", [with_keys(layers_in_form("volume"), "hydraulic", penalty=10.0)], "refused"),
     "refuse_basis_mixed": ("soil-layers", [with_keys(layers_in_form("mixed"), "hydraulic", basis="reduced")], "refused"),
-    "refuse_discontinuous_seepage": ("soil-column", [isothermal("discontinuous", 1, "quadrature", {
-        "type": "seepage", "value_type": "constant", "values": [2.0e-7, -1.0e9, 0.0]}, 1.0)], "refused"),
     # What a field file says about its own mesh: point data in the default format, cell data in the one it names.
     "field_file_points": ("soil-column", [heat(1)], "field_file_points", "distorted"),
     "field_file_cells": ("soil-layers", [still_layers()], "field_file_cells", "distorted"),
@@ -620,13 +690,41 @@ CASES: dict[str, tuple] = {
     "refuse_flux_space_lagrange": ("soil-layers", [layers_flux("lagrange", 1, RAVIART_THOMAS)], "refused"),
     "refuse_nodal_mixed_heat": ("soil-column", [chilled({"Basic.json": {
         "discretization_settings.thermal": discretization("mixed", 1, "quadrature")}, "Conditions.json": {}}, 2.0)], "refused"),
-    "refuse_mixed_heat_robin": ("soil-column", [in_forms(freezing({}), "mixed", "mixed")], "refused"),
-    "refuse_expanded_seepage": ("soil-column", [isothermal("expanded_mixed", 0, "quadrature", {
-        "type": "seepage", "value_type": "constant", "values": [2.0e-7, -1.0e9, 0.0]}, 1.0)], "refused"),
     "refuse_nodal_isothermal": ("soil-column", [isothermal("lagrange", 1, "nodal", ZERO_FLUX, 1.0)], "refused"),
     "refuse_vapour": ("soil-column", [{"Basic.json": {"analysis_controls.enable_vapor_transport": True}}],
                       "refused"),
     "refuse_segregation": ("soil-column", [{"Basic.json": {"materials": None}}], "refused_segregation"),
+    # Every condition in every form: where a condition needs a potential on its faces that the form has no unknowns of
+    # there, a face unknown carries it. Linear profiles, which every form of degree one holds, and lowest degrees at the
+    # centres of rectangles, where their numbers are the values.
+    "seepage_forms": ("soil-column", seepage_pairs(("lagrange", "discontinuous", "enriched", "local", "mixed_1",
+                                                    "expanded_1")), "seepage", "distorted"),
+    "seepage_cells": ("soil-column", seepage_pairs(("volume", "mixed", "expanded")), "seepage", "rectangles"),
+    "seepage_triangles": ("soil-column", seepage_pairs(("crouzeix_raviart",)), "seepage"),
+    "exchanging_water_forms": ("soil-column", [exchanging_water(form) for form in (
+        "lagrange", "discontinuous", "enriched", "local", "mixed_1", "expanded_1")], "exchanging", "distorted"),
+    "exchanging_water_cells": ("soil-column", [exchanging_water(form) for form in ("volume", "mixed", "expanded")],
+                               "exchanging", "rectangles"),
+    "exchanging_water_triangles": ("soil-column", [exchanging_water("lagrange"), exchanging_water("crouzeix_raviart")],
+                                   "exchanging"),
+    "exchanging_heat_forms": ("soil-column", [exchanging_heat(form) for form in (
+        "lagrange", "mixed_1", "expanded_1", "discontinuous")] + [exchanging_heat("mixed_1", "convective")],
+                              "exchanging", "distorted"),
+    "exchanging_heat_cells": ("soil-column", [exchanging_heat(form) for form in ("volume", "mixed", "expanded")],
+                              "exchanging", "rectangles"),
+    "radiating_flux_forms": ("soil-column", [radiating(form) for form in ("lagrange", "mixed_1", "expanded_1")],
+                             "radiating", "distorted"),
+    "radiating_cells": ("soil-column", [radiating_at_centres(form) for form in ("volume", "mixed", "expanded")],
+                        "radiating", "rectangles"),
+    # Pairs of discontinuous forms stop at the step floor on this surface with or without a face unknown (G3).
+    "atmosphere_forms": ("atmosphere-surface", [atmosphere_in_forms(*forms) for forms in (
+        ("mixed_1", "mixed_1"), ("mixed", "local"), ("lagrange", "expanded"))], "finite"),
+    **{f"jacobian_exchange_{thermal}_{hydraulic}_{water['type']}": (
+        "soil-column", [jacobian_exchange(thermal, hydraulic, water)], "jacobian_faces", "tiny")
+       for thermal, hydraulic, water in (("mixed", "mixed", SEEPAGE), ("mixed", "mixed", WATER_ROBIN),
+                                         ("expanded", "expanded", WATER_ROBIN), ("volume", "volume", WATER_ROBIN),
+                                         ("volume", "volume", SEEPAGE), ("discontinuous", "discontinuous", SEEPAGE),
+                                         ("local", "local", SEEPAGE), ("enriched", "mixed", SEEPAGE))},
 }
 
 
@@ -815,6 +913,43 @@ def check_agreement(directories: list[Path], tolerances: dict[str, float]) -> bo
     return ok
 
 
+def check_surface_balance(directory: Path, tolerance: float) -> bool:
+    """What the column conducts through its top is the inflow its condition gives at the value there.
+
+    The profile is linear at steady state: the two highest observations give its slope and the value at the top, and
+    the conductivity observed beside them what that slope conducts, a temperature or a head.
+    """
+    inputs = directory / "Input"
+    heights = [point["z"] for point in json.loads((inputs / "Output.json").read_text())["history_output"]["coordinates"]]
+    water = not json.loads((inputs / "Basic.json").read_text())["analysis_controls"].get("calculate_thermal", True)
+    top = next(entry for entry in json.loads((inputs / "Conditions.json").read_text())["boundary_conditions"]
+               if entry["id"] == 5)["hydraulic" if water else "thermal"]
+    values, conductivity = last_row(directory, "P" if water else "T"), last_row(directory, "K" if water else "TC")[1]
+    slope = (values[1] - values[2]) / (heights[0] - heights[1])
+    surface = values[1] + slope * (HEIGHT - heights[0])
+    conducted = conductivity * (slope / (DENSITY * GRAVITY) + 1.0) if water else conductivity * slope
+    coefficient, outside = top["values"][:2]
+    if top["type"] == "radiation":
+        inflow = -coefficient * 5.670374419e-8 * ((surface + 273.15) ** 4 - (outside + 273.15) ** 4)
+    else:
+        inflow = coefficient * (outside - surface)
+    return expect("conducted inflow at the surface", conducted, inflow, tolerance * abs(inflow))
+
+
+def check_seepage(wet: Path, dry: Path) -> bool:
+    """A seeping face holds the pressure at zero and lets the rising water out; a dry one holds no water back."""
+    conductivity = last_row(wet, "K")[1]
+    rising = conductivity * (SEEPING_BASE / (DENSITY * GRAVITY * HEIGHT) - 1.0)
+    return all([expect(f"seeping p(z={z}) [Pa]", p, SEEPING_BASE * (1.0 - z / HEIGHT), 1.0e-3)
+                for z, p in zip(CENTRES, last_row(wet, "P")[1:])]
+               + [expect(f"seeping q_z(z={z}) [m/s]", q, rising, 1.0e-6 * rising)
+                  for z, q in zip(CENTRES, last_row(wet, "Flux")[3::3])]
+               + [expect(f"dry p(z={z}) [Pa]", p, REST_PRESSURE - DENSITY * GRAVITY * z, 1.0e-3)
+                  for z, p in zip(CENTRES, last_row(dry, "P")[1:])]
+               + [expect(f"dry q_z(z={z}) [m/s]", q, 0.0, 1.0e-6 * rising)
+                  for z, q in zip(CENTRES, last_row(dry, "Flux")[3::3])])
+
+
 def expect(name: str, actual: float, expected: float, tolerance: float) -> bool:
     ok = math.isfinite(actual) and abs(actual - expected) <= tolerance
     print(f"{name}: expected {expected:.6g} +- {tolerance:.3g}, actual {actual:.6g} -> {'pass' if ok else 'FAIL'}")
@@ -871,6 +1006,13 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         return check_agreement(directories, {"T": 1.0e-6, "P": 1.0e-6, "Flux": 1.0e-15})
     if kind == "radiating":
         return check_agreement(directories, {"T": 1.0e-6}) and check("radiation_balance", directories, results, ftcms)
+    if kind == "exchanging":
+        # What crosses the top is the condition's flux at the value there, in every form, and the forms agree.
+        code = "P" if "P" in {path.name[5:-4] for path in (directories[0] / "Output").glob("obsf_*.dat")} else "T"
+        return all([check_surface_balance(directory, 1.0e-6) for directory in directories]) and \
+            check_agreement(directories, {code: 1.0e-3 if code == "P" else 1.0e-6})
+    if kind == "seepage":
+        return all([check_seepage(wet, dry) for wet, dry in zip(directories[::2], directories[1::2])])
     if kind == "same_lowest":
         return check_agreement(directories, {"T": 1.0e-4, "Qi": 1.0e-5, "P": 1.0, "Flux": 1.0e-11})
     if kind == "same_first":
@@ -901,14 +1043,7 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
                     for directory in directories for k, value in enumerate(last_row(directory, "Flux")[1:])
                     for axis in ["xyz"[k % 3]]])
     if kind == "radiation_balance":
-        temperature = last_row(directories[0], "T")
-        conductivity = last_row(directories[0], "TC")
-        # Observations at z = 0.19 and 0.10 m; the profile is linear at steady state.
-        gradient = (temperature[1] - temperature[2]) / (0.19 - 0.10)
-        surface = temperature[1] + gradient * (0.20 - 0.19)
-        conducted = conductivity[1] * gradient
-        radiated = -0.95 * 5.670374419e-8 * ((surface + 273.15) ** 4 - (0.0 + 273.15) ** 4)
-        return expect("conducted heat at the surface [W/m2]", conducted, radiated, 0.02 * abs(radiated))
+        return all([check_surface_balance(directory, 0.02) for directory in directories])
     if kind == "hydrostatic":
         pressure = last_row(directories[0], "P")
         head_difference = -DENSITY * GRAVITY * (0.19 - 0.01)
@@ -956,9 +1091,9 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
             tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": 5.0e-8, "expanded_mixed": 5.0e-6}[space]
         return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0, tolerance)
     if kind == "finite":
-        temperature = last_row(directories[0], "T")
-        ok = all(math.isfinite(value) for value in temperature)
-        print(f"finite observations {temperature} -> {'pass' if ok else 'FAIL'}")
+        temperatures = [last_row(directory, "T") for directory in directories]
+        ok = all(math.isfinite(value) for temperature in temperatures for value in temperature)
+        print(f"finite observations {temperatures} -> {'pass' if ok else 'FAIL'}")
         return ok
     raise ValueError(kind)
 

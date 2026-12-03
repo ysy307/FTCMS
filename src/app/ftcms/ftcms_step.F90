@@ -358,7 +358,9 @@ contains
     !> Hold every seepage face's pressure between its data's bounds at the new time.
     !>
     !> values(2) and values(3) of a seepage condition are the drying and the
-    !> saturation pressure; every other degree of freedom is unbounded.
+    !> saturation pressure; every other degree of freedom is unbounded. The pressure
+    !> on a face is the liquid pressure of the water's face unknowns where it has them,
+    !> on the faces of its conditions, and the pressure's own unknowns on the face otherwise.
     subroutine update_seepage_bounds(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
@@ -369,7 +371,7 @@ contains
         PetscScalar, pointer :: lower_raw(:), upper_raw(:)
         PetscErrorCode :: ierr
         real(real64) :: values(BC_DATA_SIZE)
-        integer(int32) :: face
+        integer(int32) :: face, field
 
         call DMGetLocalVector(self%dm, lower_local, ierr)
         call check_status(ierr, FAILED)
@@ -385,10 +387,13 @@ contains
         if (ierr /= 0) error stop FAILED
         call VecGetArray(upper_local, upper_raw, ierr)
         if (ierr /= 0) error stop FAILED
+        field = self%field_numbers(ROLE_FACE, PHYSICS_TYPES_HYDRAULIC)
+        if (field < 0) field = self%pressure_field
         do face = 1, self%num_seepage
             call self%physics%read_boundary_data(self%seepage_slots(face), values)
             if (stratum_is_empty(self%dm, self%seepage_ids(face))) cycle
-            call bound_face(self, section, self%seepage_ids(face), values(2:3)/self%pressure_scale, lower_raw, upper_raw)
+            call bound_face(self, section, field, self%seepage_ids(face), values(2:3)/self%pressure_scale, lower_raw, &
+                            upper_raw)
         end do
         call VecRestoreArray(lower_local, lower_raw, ierr)
         call check_status(ierr, FAILED)
@@ -410,11 +415,13 @@ contains
         call check_status(ierr, "PETSc rejected the variable bounds")
     end subroutine update_seepage_bounds
 
-    !> Hold the pressure unknowns on the closure of the faces of one "Face Sets" value between two bounds.
-    subroutine bound_face(self, section, face_id, bounds, lower_raw, upper_raw)
+    !> Hold the unknowns of one field on the closure of the faces of one "Face Sets" value between two bounds.
+    subroutine bound_face(self, section, field, face_id, bounds, lower_raw, upper_raw)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         PetscSection, intent(in) :: section
+        !> Zero-based field number
+        integer(int32), intent(in) :: field
         !> "Face Sets" value of the faces
         integer(int32), intent(in) :: face_id
         !> The lower and the upper bound, in the solution's unit
@@ -437,10 +444,10 @@ contains
             call DMPlexGetTransitiveClosure(self%dm, points(k), PETSC_TRUE, closure_size, closure, ierr)
             if (ierr /= 0) error stop FAILED
             do c = 1, closure_size
-                call PetscSectionGetFieldDof(section, closure(2*c - 1), self%pressure_field, num_dofs, ierr)
+                call PetscSectionGetFieldDof(section, closure(2*c - 1), field, num_dofs, ierr)
                 call check_status(ierr, FAILED)
                 if (num_dofs <= 0) cycle
-                call PetscSectionGetFieldOffset(section, closure(2*c - 1), self%pressure_field, offset, ierr)
+                call PetscSectionGetFieldOffset(section, closure(2*c - 1), field, offset, ierr)
                 call check_status(ierr, FAILED)
                 lower_raw(offset + 1:offset + num_dofs) = bounds(1)
                 upper_raw(offset + 1:offset + num_dofs) = bounds(2)

@@ -113,7 +113,7 @@ contains
 
         do slot = 1, self%boundary%get_num_slots()
             call self%boundary%get_role(slot, kind, component)
-            if (.not. any(kind == [SLOT_INFLOW, SLOT_WEAK_POTENTIAL, SLOT_OPEN_FLUX])) cycle
+            if (.not. any(kind == [SLOT_INFLOW, SLOT_WEAK_POTENTIAL, SLOT_OPEN_FLUX, SLOT_FACE_INFLOW, SLOT_FACE_SEEPAGE])) cycle
             call self%boundary%get_faces(slot, label, label_value)
             call faces%compute_jacobian(self, slot, label, label_value, local_x, matrix, ok, ierr, local_a)
             if (ierr /= 0) return
@@ -130,7 +130,8 @@ contains
         do slot = 1, self%boundary%get_num_slots()
             if (ierr /= 0) return
             call self%boundary%get_role(slot, kind, component)
-            if (component /= water .or. .not. self%boundary%is_natural(slot)) cycle
+            ! The water's rows on a face of its face unknown are those of a prescribed potential.
+            if (all(component /= [water, self%layout%forms(tangent_pressure)%face]) .or. .not. self%boundary%is_natural(slot)) cycle
             call self%boundary%get_faces(slot, label, label_value)
             call faces%add_moments(self, slot, label, label_value, water, local_x, moments, ok, ierr, local_a)
         end do

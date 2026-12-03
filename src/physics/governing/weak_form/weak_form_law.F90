@@ -38,10 +38,11 @@ contains
 
     module procedure set_layout
         integer(int32), parameter :: COMPONENTS(MAX_LAW_FIELDS) = [1_int32, PLANE_DIMENSION, PLANE_DIMENSION, 1_int32, &
-                                                                   1_int32, PLANE_DIMENSION, PLANE_DIMENSION, 1_int32]
+                                                                   1_int32, 1_int32, PLANE_DIMENSION, PLANE_DIMENSION, &
+                                                                   1_int32, 1_int32]
         integer(int32) :: fields(MAX_LAW_FIELDS), first(MAX_LAW_FIELDS), k, offset
 
-        ! The components of a point are numbered field by field in DS order.
+        ! The components of a point are numbered field by field in the section's order.
         fields = [heat_fields, water_fields]
         first = 0
         offset = 1
@@ -61,18 +62,21 @@ contains
             heat%flux = first(2)
             heat%gradient = first(3)
             heat%constant = first(4)
+            heat%face = first(5)
             heat%storage = CLOSURE_ENTHALPY
             heat%coefficient = CLOSURE_THERMAL
-            water%potential = first(5)
-            water%flux = first(6)
-            water%gradient = first(7)
-            water%constant = first(8)
+            water%potential = first(6)
+            water%flux = first(7)
+            water%gradient = first(8)
+            water%constant = first(9)
+            water%face = first(10)
             water%storage = CLOSURE_WATER
             water%coefficient = CLOSURE_CONDUCTIVITY
             water%nodal = nodal
             if (any(self%forms%potential == 0 .and. self%forms%flux > 0)) error stop "A flux of the layout has no potential"
             if (any(self%forms%flux == 0 .and. self%forms%gradient > 0)) error stop "A gradient of the layout has no flux"
             if (any(self%forms%potential == 0 .and. self%forms%constant > 0)) error stop "A number per cell has no potential"
+            if (any(self%forms%potential == 0 .and. self%forms%face > 0)) error stop "A face unknown has no potential"
             self%enriched = any(self%forms%constant > 0)
             if (nodal .and. (heat%potential /= 1 .or. water%potential /= 2)) then
                 error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"

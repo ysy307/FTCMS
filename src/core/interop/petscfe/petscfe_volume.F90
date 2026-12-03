@@ -32,6 +32,9 @@ module core_interop_petscfe_volume
     public :: type_face_assembler
     public :: type_interior_assembler
 
+    !> The most unknowns one face field may have on a face.
+    integer(c_int), parameter :: MAX_FACE_UNKNOWNS = 8_c_int
+
     !> Pointwise integrands of a weak form, requested once per quadrature point.
     !>
     !> For the components \(u_1,\dots,u_n\) of every field, numbered field by
@@ -40,7 +43,11 @@ module core_interop_petscfe_volume
     !> \[
     !>   R_i(v)=\int_\Omega v_i\,f_{0,i}+\sum_d \partial_d v_i\,f_{1,di}\,dx,
     !> \]
-    !> and its Jacobian is assembled from
+    !> A boundary face also holds the components of the fields of unknowns on faces
+    !> alone, one per field after those of the elements; a field without unknowns on
+    !> the face has its component zero there, and it has none inside cells.
+    !>
+    !> Its Jacobian is assembled from
     !> \(g_{0,ij}=\partial f_{0,i}/\partial u_j\),
     !> \(g_{1,dij}=\partial f_{0,i}/\partial(\partial_d u_j)\),
     !> \(g_{2,eij}=\partial f_{1,ei}/\partial u_j\) and
@@ -1190,12 +1197,145 @@ contains
                     call read_elements(self%dm, self%dim, c_start, block, pack(cells, shapes == block%shape), ierr, &
                                        faces=pack(faces, shapes == block%shape))
                 end if
+                if (ierr == 0) call add_face_unknowns(self%dm, block, pack(faces, shapes == block%shape), ierr)
             end associate
         end do
         call move_alloc(grown, self%sets)
     end subroutine find_set
 
     ! ---- Helpers ----
+
+    !> Append to the faces of a block the unknowns the face fields have on them.
+    !>
+    !> Each face field adds one component after those of the elements, so that a
+    !> component is the same on every face, and its basis on a face is the Lagrange
+    !> polynomials of the points its unknowns are the values at. Faces no face field
+    !> holds are left as they are. Costs \(O(N_F N_q n)\) for \(n\) unknowns per face.
+    subroutine add_face_unknowns(dm, block, faces, ierr)
+        implicit none (type, external)
+        type(c_ptr), intent(in) :: dm
+        type(type_element_block), intent(inout) :: block
+        !> PETSc point numbers of the block's faces.
+        integer(c_int), intent(in), contiguous :: faces(:)
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int) :: first, num_fields, field, count, positions(MAX_FACE_UNKNOWNS), rows(MAX_FACE_UNKNOWNS)
+        integer(c_int), allocatable :: counts(:)
+        real(c_double) :: ends(size(block%elements%coordinates, 1), 2)
+        integer(int32) :: e, q, k, base
+
+        first = 0
+        num_fields = 0
+        call PETSCFE_ASSEMBLY%get_face_fields(dm, first, num_fields, ierr)
+        if (ierr /= 0 .or. num_fields == 0 .or. size(faces) == 0) return
+        allocate (counts(num_fields), source=0_c_int)
+        do field = 1, num_fields
+            call PETSCFE_ASSEMBLY%get_face_unknowns(dm, faces(1), first + field - 1_c_int, counts(field), positions, rows, &
+                                                    ends, ierr)
+            if (ierr /= 0) return
+        end do
+        if (sum(counts) == 0) return
+        base = block%state%num_dofs
+        call grow_layout(block%state, counts)
+        call grow_table(block%elements, block%state%num_dofs)
+        associate (table => block%elements)
+            do e = 1, table%num_elements
+                k = base
+                do field = 1, num_fields
+                    if (counts(field) == 0) cycle
+                    call PETSCFE_ASSEMBLY%get_face_unknowns(dm, faces(e), first + field - 1_c_int, count, positions, rows, &
+                                                            ends, ierr)
+                    if (ierr /= 0) return
+                    if (count /= counts(field)) error stop "A face field holds on some faces of a label value and not on others"
+                    table%dofs(k + 1:k + count, e) = positions(1:count)
+                    table%rows(k + 1:k + count, e) = rows(1:count)
+                    do q = 1, table%num_points
+                        table%values(1, k + 1:k + count, q, e) = lagrange_on_face(int(count, int32), ends, &
+                                                                                  table%coordinates(:, q, e))
+                    end do
+                    k = k + count
+                end do
+            end do
+        end associate
+    end subroutine add_face_unknowns
+
+    !> A closure layout with the unknowns of the face fields after its own: one component per field.
+    pure subroutine grow_layout(layout, counts)
+        implicit none (type, external)
+        type(type_closure_layout), intent(inout) :: layout
+        !> Unknowns of each face field on a face.
+        integer(c_int), intent(in) :: counts(:)
+
+        integer(int32), allocatable :: offsets(:), components(:)
+        integer(int32) :: field, k
+
+        allocate (offsets(layout%num_dofs + sum(counts)))
+        allocate (components(layout%num_dofs + sum(counts)), source=1_int32)
+        offsets(1:layout%num_dofs) = layout%dof_offset
+        components(1:layout%num_dofs) = layout%dof_components
+        k = layout%num_dofs
+        do field = 1, size(counts, kind=int32)
+            offsets(k + 1:k + counts(field)) = layout%num_components + field - 1_int32
+            k = k + int(counts(field), int32)
+        end do
+        call move_alloc(offsets, layout%dof_offset)
+        call move_alloc(components, layout%dof_components)
+        layout%num_dofs = k
+        layout%num_components = layout%num_components + size(counts, kind=int32)
+        layout%max_components = max(layout%max_components, 1_int32)
+    end subroutine grow_layout
+
+    !> The arrays of a table, with room for more dofs per element: zero basis, unit signs.
+    pure subroutine grow_table(table, num_dofs)
+        implicit none (type, external)
+        type(type_element_table), intent(inout) :: table
+        integer(int32), intent(in) :: num_dofs
+
+        real(real64), allocatable :: values(:, :, :, :), gradients(:, :, :, :, :), signs(:, :)
+        integer(c_int), allocatable :: dofs(:, :), rows(:, :)
+        integer(int32) :: n
+
+        n = size(table%dofs, 1, kind=int32)
+        allocate (values(size(table%values, 1), num_dofs, table%num_points, table%num_elements), source=0.0_real64)
+        allocate (gradients(size(table%gradients, 1), size(table%gradients, 2), num_dofs, table%num_points, &
+                            table%num_elements), source=0.0_real64)
+        allocate (signs(num_dofs, table%num_elements), source=1.0_real64)
+        allocate (dofs(num_dofs, table%num_elements), rows(num_dofs, table%num_elements), source=0_c_int)
+        values(:, 1:n, :, :) = table%values
+        gradients(:, :, 1:n, :, :) = table%gradients
+        signs(1:n, :) = table%signs
+        dofs(1:n, :) = table%dofs
+        rows(1:n, :) = table%rows
+        call move_alloc(values, table%values)
+        call move_alloc(gradients, table%gradients)
+        call move_alloc(signs, table%signs)
+        call move_alloc(dofs, table%dofs)
+        call move_alloc(rows, table%rows)
+    end subroutine grow_table
+
+    !> The Lagrange polynomials of `n` points spaced evenly from the first end of a
+    !> face to the second, both included, or of its middle for one, at a point of it.
+    pure function lagrange_on_face(n, ends, x) result(values)
+        implicit none (type, external)
+        integer(int32), intent(in) :: n
+        !> The ends at (d, end).
+        real(c_double), intent(in) :: ends(:, :)
+        real(real64), intent(in) :: x(:)
+        real(real64) :: values(n)
+
+        real(real64) :: along, nodes(n)
+        integer(int32) :: j, m
+
+        values = 1.0_real64
+        if (n == 1) return
+        along = dot_product(x - ends(:, 1), ends(:, 2) - ends(:, 1))/sum((ends(:, 2) - ends(:, 1))**2)
+        nodes = [(real(j - 1, real64)/real(n - 1, real64), j=1, n)]
+        do j = 1, n
+            do m = 1, n
+                if (m /= j) values(j) = values(j)*(along - nodes(m))/(nodes(j) - nodes(m))
+            end do
+        end do
+    end function lagrange_on_face
 
     !> Read the closure layout and the cell quadrature of every shape, with no elements.
     subroutine read_layouts(dm, dim, blocks, ierr, aux_dm)

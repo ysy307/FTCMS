@@ -241,6 +241,29 @@ module core_interop_petscfe_assembly
             real(c_double), intent(inout) :: gradients(*)
             integer(c_int) :: ierr
         end function ftcms_assembly_face_basis
+
+        function ftcms_assembly_face_fields(dm, first, count) bind(c, name="ftcms_assembly_face_fields") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), intent(inout) :: first
+            integer(c_int), intent(inout) :: count
+            integer(c_int) :: ierr
+        end function ftcms_assembly_face_fields
+
+        function ftcms_assembly_face_unknowns(dm, face, field, count, positions, rows, ends) &
+            bind(c, name="ftcms_assembly_face_unknowns") result(ierr)
+            import :: c_double, c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: face
+            integer(c_int), value :: field
+            integer(c_int), intent(inout) :: count
+            integer(c_int), intent(inout) :: positions(*)
+            integer(c_int), intent(inout) :: rows(*)
+            real(c_double), intent(inout) :: ends(*)
+            integer(c_int) :: ierr
+        end function ftcms_assembly_face_unknowns
     end interface
 
     !> The per-cell PETSc calls of a volume assembly. Stateless: use `PETSCFE_ASSEMBLY`.
@@ -268,6 +291,8 @@ module core_interop_petscfe_assembly
         procedure, public, pass(self) :: get_interior_faces
         procedure, public, pass(self) :: get_trace_basis
         procedure, public, pass(self) :: get_face_geometry
+        procedure, public, pass(self) :: get_face_fields
+        procedure, public, pass(self) :: get_face_unknowns
     end type type_petscfe_assembly
 
     !> The one instance the calls are made through.
@@ -697,5 +722,44 @@ contains
 
         ierr = ftcms_assembly_face_geometry(dm, face, size(cells, kind=c_int), cells, centers, extent)
     end subroutine get_face_geometry
+
+    !> The number of the first field of unknowns on faces alone, and how many there are.
+    subroutine get_face_fields(self, dm, first, count, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> Zero-based number of the first face field: the number of fields of elements.
+        integer(c_int), intent(inout) :: first
+        integer(c_int), intent(inout) :: count
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_assembly_face_fields(dm, first, count)
+    end subroutine get_face_fields
+
+    !> The unknowns of one face field on one face, values at points spaced evenly
+    !> from the first end to the second, and the ends.
+    subroutine get_face_unknowns(self, dm, face, field, count, positions, rows, ends, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point number of the face.
+        integer(c_int), intent(in) :: face
+        !> Zero-based field number.
+        integer(c_int), intent(in) :: field
+        !> How many unknowns the field has there, zero for none.
+        integer(c_int), intent(inout) :: count
+        !> Positions in a local vector, from one, and matrix rows; as long as the most a face may have.
+        integer(c_int), intent(inout), contiguous :: positions(:), rows(:)
+        !> The first and the second vertex of the face at (d, end).
+        real(c_double), intent(inout) :: ends(:, :)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        count = size(positions, kind=c_int)
+        ierr = ftcms_assembly_face_unknowns(dm, face, field, count, positions, rows, ends)
+    end subroutine get_face_unknowns
 
 end module core_interop_petscfe_assembly
