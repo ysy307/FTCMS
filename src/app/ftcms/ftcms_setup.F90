@@ -75,8 +75,8 @@ contains
         call build_solver(self)
         self%ready = .true.
 
-        call initialize_assimilation(self)
         call initialize_output(self)
+        call initialize_assimilation(self)
         call write_output(self, force=.true.)
     end subroutine initialize_ftcms
 

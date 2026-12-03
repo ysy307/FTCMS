@@ -56,7 +56,7 @@ module app_ftcms
     use :: module_input, only:type_input
     use :: core_interop_petscfe_space, only: type_element_description, type_petscfe_space
     use :: core_interop_petscfe_volume, only:type_face_assembler, type_interior_assembler, type_volume_assembler
-    use :: module_output, only: type_field_writer, type_history_writer
+    use :: module_output, only: type_field_writer, type_history_writer, type_output_directory
     use :: module_weak_form, only: type_weak_form
     use :: governing_atmosphere, only:type_assimilation_controller
     use :: core_constants_ids, only: FE_SPACES_CROUZEIX_RAVIART, FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, &
@@ -152,9 +152,10 @@ module app_ftcms
         procedure, public, pass(self) :: destroy => destroy_assemblers
     end type type_assemblers
 
-    !> The writers of the output: the fields and the time series.
+    !> The writers of the output: the fields and the time series, and the directory of every file the run writes.
     type :: type_output_writers
         private
+        type(type_output_directory) :: directory
         type(type_field_writer) :: fields
         type(type_history_writer) :: history
     contains

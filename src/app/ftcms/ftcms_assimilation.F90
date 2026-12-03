@@ -54,7 +54,8 @@ contains
                                latitude=latitude, longitude=longitude, tau_atm=tau_atm, &
                                utc_offset_hours=utc_offset_hours)
         call self%assimilation%initialize(config, bc_entity_thermal=self%surface_boundary, &
-                                          bc_entity_hydraulic=self%surface_boundary)
+                                          bc_entity_hydraulic=self%surface_boundary, &
+                                          directory=self%writers%directory)
         call global_logger%log_information("Data assimilation on boundary "//trim(int_text(self%surface_boundary)))
     end subroutine initialize_assimilation
 

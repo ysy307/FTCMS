@@ -16,7 +16,7 @@ submodule(app_ftcms) ftcms_output
     use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
     use :: core_interop_petscfe_space, only: scalar_element
     use :: petscdmplex, only: DMPlexGetConeSize
-    use :: module_output, only: type_output_directory, type_output_quantity
+    use :: module_output, only: type_output_quantity
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
 
@@ -26,7 +26,6 @@ contains
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
-        type(type_output_directory) :: directory
         logical :: print_progress, available(SAMPLE_COUNT)
         real(real64) :: progress_interval
         real(real64), allocatable :: points(:, :)
@@ -38,10 +37,10 @@ contains
         axes = [1, 2]
         if (self%computation_type == COMP_TYPES_XZ_2D) axes = [1, 3]
 
-        call directory%initialize(self%comm)
-        call self%writers%fields%initialize(self%input, directory, available, self%time)
+        call self%writers%directory%initialize(self%comm)
+        call self%writers%fields%initialize(self%input, self%writers%directory, available, self%time)
         if (self%writers%fields%is_active()) call build_output_dm(self)
-        call self%writers%history%initialize(self%input, directory, available, axes, self%time)
+        call self%writers%history%initialize(self%input, self%writers%directory, available, axes, self%time)
         allocate (points, source=self%writers%history%get_points())
         allocate (self%observation_cells(size(points, 2)))
         do k = 1, size(points, 2, kind=int32)

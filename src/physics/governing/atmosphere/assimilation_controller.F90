@@ -9,6 +9,7 @@ module physics_governing_atmosphere_controller
     use :: physics_governing_atmosphere_observation, only: type_observation_manager
     use :: physics_governing_atmosphere_etkf, only: type_etkf_solver
     use :: physics_governing_boundary_manager, only: type_bc_manager
+    use :: io_output_directory, only: type_output_directory
     implicit none (type, external)
     private
 
@@ -95,6 +96,8 @@ module physics_governing_atmosphere_controller
         integer(int32) :: log_io_unit   = -1
         real(real64)   :: last_log_time = -9999.0_real64
         real(real64)   :: log_interval_s = 300.0_real64
+        ! Time the atmospheric column was last propagated to (unset before the first cycle)
+        real(real64)   :: propagated_time = -9999.0_real64
         ! Stored atmospheric state from last ETKF cycle (for inter-cycle logging)
         real(real64)   :: Ta_last = 0.0_real64
         real(real64)   :: qa_last = 0.0_real64
@@ -120,15 +123,16 @@ module physics_governing_atmosphere_controller
 
 contains
 
-    subroutine initialize_da_controller(self, config, bc_entity_thermal, bc_entity_hydraulic)
+    subroutine initialize_da_controller(self, config, bc_entity_thermal, bc_entity_hydraulic, directory)
         implicit none (type, external)
         class(type_assimilation_controller), intent(inout) :: self
         type(type_da_config), intent(in) :: config
         integer(int32), intent(in) :: bc_entity_thermal
         integer(int32), intent(in) :: bc_entity_hydraulic
+        !> The output directory, whose writing rank writes the surface log.
+        type(type_output_directory), intent(in) :: directory
 
-        character(len=512) :: project_path, log_path
-        integer(int32) :: status_env, stat, tmp_io_unit
+        integer(int32) :: stat
 
         self%z0                  = config%z0
         self%eps_s               = config%emissivity
@@ -156,18 +160,13 @@ contains
 
         call self%etkf_solver%initialize(config%ensemble_size)
 
-        ! Open surface state log
-        call get_environment_variable('FTCMS_PROJECT_PATH', project_path, status=status_env)
-        if (status_env == 0) then
-            log_path = trim(project_path)//'/Output/da_surface.csv'
-            open (newunit=tmp_io_unit, file=trim(log_path), status='replace', &
+        if (directory%is_root()) then
+            open (newunit=self%log_io_unit, file=directory%get_path()//'da_surface.csv', status='replace', &
                   action='write', iostat=stat)
-            if (stat == 0) then
-                self%log_io_unit = tmp_io_unit
-                write (self%log_io_unit, '(A)') &
-                    'time_s,DOY,Ta,qa,Ua,Ts,Rs,Rnet,H,LE,G_ast,h_eff,T_ref,E_pot_ms,precip,q_pot'
-                flush (self%log_io_unit)
-            end if
+            if (stat /= 0) error stop "The surface log could not be opened"
+            write (self%log_io_unit, '(A)') &
+                'time_s,DOY,Ta,qa,Ua,Ts,Rs,Rnet,H,LE,G_ast,h_eff,T_ref,E_pot_ms,precip,q_pot'
+            flush (self%log_io_unit)
         end if
 
         self%is_initialized = .true.
@@ -660,12 +659,10 @@ contains
         real(real64) :: dt, Kz
         real(real64) :: u_ast, r_H, r_v
 
-        if (self%last_log_time < -9000.0_real64) then
-            self%last_log_time = current_time
-            return
-        end if
-        dt = current_time - self%last_log_time
+        if (self%propagated_time < -9000.0_real64) self%propagated_time = current_time
+        dt = current_time - self%propagated_time
         if (dt <= 0.0_real64) return
+        self%propagated_time = current_time
 
         do k = 1, self%ensemble%get_num_members()
             ! Estimate eddy diffusivity Kz from surface friction
