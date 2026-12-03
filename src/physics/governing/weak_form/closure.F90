@@ -85,12 +85,15 @@ module physics_governing_weak_form_closure
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use :: core_physical_constants, only: gravity_acceleration
     use :: module_core, only: type_state, type_config_hcf
-    use :: module_input, only: type_input, input_translator
-    use :: constitutive_constants, only: celsius_to_kelvin, tangent_pressure, tangent_temperature, &
+    use :: module_input, only: type_input, MODEL_TRANSLATOR
+    use :: constitutive_constants, only: celsius_to_kelvin, &
         rh_gas_constant => universal_gas_constant, rh_molar_mass_water => molar_mass_water, &
         rh_reference_water_density => reference_water_density
     use :: physics_governing_thermal, only: type_thermal
     use :: physics_governing_hydraulic, only: type_hydraulic
+    use :: core_constants_ids, only: CLOSURE_CARRIED, CLOSURE_CONDUCTIVITY, CLOSURE_COUNT, CLOSURE_ENTHALPY, &
+            CLOSURE_ICE, CLOSURE_LIQUID, CLOSURE_LIQUID_PRESSURE, CLOSURE_SLOPES_COUNT, CLOSURE_THERMAL, &
+            CLOSURE_VAPOR, CLOSURE_WATER, tangent_pressure, tangent_temperature
     implicit none (type, external)
     private
 
@@ -98,22 +101,8 @@ module physics_governing_weak_form_closure
     public :: type_closure_point
     public :: type_closure_fault
 
-    ! What the closure gives at a state, as positions in an array of values. The
-    ! first `NUM_CLOSURE_SLOPES` of them have slopes in the unknowns.
-    integer(int32), parameter, public :: CLOSURE_WATER = 1           !< \(W\), total stored water, dimensionless.
-    integer(int32), parameter, public :: CLOSURE_ENTHALPY = 2        !< \(U\), enthalpy density, J/m3.
-    integer(int32), parameter, public :: CLOSURE_LIQUID_PRESSURE = 3 !< \(p_l=-\psi_{\mathrm{eff}}\), Pa.
-    integer(int32), parameter, public :: CLOSURE_CONDUCTIVITY = 4    !< \(k_r\), positive; its slopes are \(\ln k_r\)'s.
-    integer(int32), parameter, public :: CLOSURE_THERMAL = 5         !< \(\lambda\), of an isotropic tensor, W/(m K).
-    integer(int32), parameter, public :: CLOSURE_LIQUID = 6          !< \(\theta_w\), liquid water content.
-    integer(int32), parameter, public :: CLOSURE_ICE = 7             !< \(\theta_i\), ice content.
-    integer(int32), parameter, public :: CLOSURE_VAPOR = 8           !< \(\theta_v\), vapour content.
-    integer(int32), parameter, public :: CLOSURE_CARRIED = 9         !< \(\rho_wc_w\), J/(m3 K).
-    integer(int32), parameter, public :: NUM_CLOSURE_VALUES = 9
-    integer(int32), parameter, public :: NUM_CLOSURE_SLOPES = 5
-
     !> The values the phase split itself gives, known wherever a state is published.
-    logical, parameter :: FROM_SPLIT(NUM_CLOSURE_VALUES) = &
+    logical, parameter :: FROM_SPLIT(CLOSURE_COUNT) = &
         [.false., .false., .true., .false., .false., .true., .true., .true., .false.]
 
     !> Installation probe pressure, Pa; not a conductivity normalisation state.
@@ -134,11 +123,11 @@ module physics_governing_weak_form_closure
         real(real64) :: temperature = 0.0_real64
         real(real64) :: pressure = 0.0_real64
         !> The values evaluated at the published state, by `CLOSURE_*`, and which are known.
-        real(real64) :: values(NUM_CLOSURE_VALUES) = 0.0_real64
-        logical :: has_value(NUM_CLOSURE_VALUES) = .false.
+        real(real64) :: values(CLOSURE_COUNT) = 0.0_real64
+        logical :: has_value(CLOSURE_COUNT) = .false.
         !> Their slopes at (`tangent_pressure` or `tangent_temperature`, `CLOSURE_*`).
-        real(real64) :: slopes(2, NUM_CLOSURE_SLOPES) = 0.0_real64
-        logical :: has_slope(NUM_CLOSURE_VALUES) = .false.
+        real(real64) :: slopes(2, CLOSURE_SLOPES_COUNT) = 0.0_real64
+        logical :: has_slope(CLOSURE_COUNT) = .false.
     end type type_closure_point
 
     !> The first state the closure could not answer since the last clear.
@@ -267,8 +256,8 @@ contains
         integer(int32) :: m, count
         type(type_config_hcf) :: conductivity_function
         type(type_closure_point) :: reference
-        real(real64) :: values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES)
-        logical :: everything(NUM_CLOSURE_VALUES)
+        real(real64) :: values(CLOSURE_COUNT), slopes(2, CLOSURE_SLOPES_COUNT)
+        logical :: everything(CLOSURE_COUNT)
         logical :: ok
 
         if (allocated(self%material_ids)) error stop "A closure is initialised twice"
@@ -281,15 +270,15 @@ contains
                 error stop "A closure material needs a porosity strictly between zero and one"
             end if
         end do
-        self%material_ids = ids
-        self%porosity = porosities
+        allocate (self%material_ids, source=ids)
+        allocate (self%porosity, source=porosities)
         allocate (self%saturated_conductivity(count))
         allocate (self%thermal, self%hydraulic)
         call self%thermal%initialize(input, ids)
         call self%hydraulic%initialize(input, ids)
         do m = 1, count
             call conductivity_function%reset()
-            call input_translator%execute(input, material_index(input, ids(m)), conductivity_function)
+            call MODEL_TRANSLATOR%execute(input, material_index(input, ids(m)), conductivity_function)
             call conductivity_function%get_hcf_values(k_sat=self%saturated_conductivity(m))
             if (.not. ieee_is_finite(self%saturated_conductivity(m))) then
                 error stop "Nonfinite saturated conductivity in the closure"
@@ -297,8 +286,8 @@ contains
             if (self%saturated_conductivity(m) <= 0.0_real64) then
                 error stop "Nonpositive saturated conductivity in the closure"
             end if
-            call self%hydraulic%hold_unfrozen_saturation(ids(m), porosities(m))
         end do
+        call self%hydraulic%hold_unfrozen_saturation(ids, porosities)
         everything = .true.
         ok = .false.
         call self%evaluate(reference, 1_int32, REFERENCE_TEMPERATURE, REFERENCE_PRESSURE, everything, .false., values, &
@@ -337,7 +326,7 @@ contains
     !> the freezing model's domain, a conductivity that is not positive and
     !> finite, an anisotropic thermal conductivity, and a value or tangent that
     !> is not finite. A failed value stays unknown.
-    subroutine evaluate_closure(self, point, slot, temperature, pressure, parts, with_tangents, values, slopes, ok)
+    pure subroutine evaluate_closure(self, point, slot, temperature, pressure, parts, with_tangents, values, slopes, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         !> The point the state belongs to; keeps the values for the next evaluation there.
@@ -349,19 +338,19 @@ contains
         !> Total-water-equivalent pore pressure \(p_w\), Pa.
         real(real64), intent(in) :: pressure
         !> The values asked for, by `CLOSURE_*`.
-        logical, intent(in) :: parts(NUM_CLOSURE_VALUES)
+        logical, intent(in) :: parts(CLOSURE_COUNT)
         !> Whether their slopes are asked for too.
         logical, intent(in) :: with_tangents
         !> What the closure gives, by `CLOSURE_*`. An entry that was not asked for
         !> and that the phase split does not give is meaningless; unchanged on failure.
-        real(real64), intent(inout) :: values(NUM_CLOSURE_VALUES)
+        real(real64), intent(inout) :: values(CLOSURE_COUNT)
         !> Its slopes at (`tangent_pressure` or `tangent_temperature`, `CLOSURE_*`),
         !> under the same condition; the liquid pressure's are always known.
-        real(real64), intent(inout) :: slopes(2, NUM_CLOSURE_SLOPES)
+        real(real64), intent(inout) :: slopes(2, CLOSURE_SLOPES_COUNT)
         !> True when every model supplied a usable value.
         logical, intent(inout) :: ok
 
-        logical :: missing(NUM_CLOSURE_VALUES)
+        logical :: missing(CLOSURE_COUNT)
 
         if (with_tangents) then
             self%tangent_evaluations = self%tangent_evaluations + 1_int64
@@ -405,7 +394,7 @@ contains
     !> outside the domain the freezing model is defined on. An iterate that
     !> leaves the domain is refused, never clamped onto its boundary: a clamped
     !> state would be reported as an answer for a state the solver never visited.
-    subroutine publish_closure_state(self, point, slot, temperature, pressure, ok)
+    pure subroutine publish_closure_state(self, point, slot, temperature, pressure, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         type(type_closure_point), intent(inout) :: point
@@ -445,7 +434,7 @@ contains
     !>
     !> `compute_diffusion_term` forms \(K/(\rho_w g)\); multiplying the same two
     !> quantities back recovers the model's own conductivity without restating it.
-    subroutine evaluate_flow(self, point, with_tangents, ok)
+    pure subroutine evaluate_flow(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         type(type_closure_point), intent(inout) :: point
@@ -478,7 +467,7 @@ contains
     !> \(\lambda\) of the published state, the scalar of an isotropic tensor, and its tangents.
     !>
     !> Fails with `ok = .false.` for a tensor that is not finite, positive and isotropic.
-    subroutine evaluate_heat(self, point, with_tangents, ok)
+    pure subroutine evaluate_heat(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         type(type_closure_point), intent(inout) :: point
@@ -510,7 +499,7 @@ contains
     end subroutine evaluate_heat
 
     !> \(W\) of the published state, and its tangents.
-    subroutine evaluate_water(self, point, with_tangents, ok)
+    pure subroutine evaluate_water(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         type(type_closure_point), intent(inout) :: point
@@ -535,7 +524,7 @@ contains
     end subroutine evaluate_water
 
     !> \(U\) of the published state, and its tangents.
-    subroutine evaluate_enthalpy(self, point, with_tangents, ok)
+    pure subroutine evaluate_enthalpy(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         type(type_closure_point), intent(inout) :: point
@@ -560,7 +549,7 @@ contains
     end subroutine evaluate_enthalpy
 
     !> \(\rho_wc_w\) of the published state. The advection lags it, so it has no tangent.
-    subroutine evaluate_carried_heat(self, point, with_tangents, ok)
+    pure subroutine evaluate_carried_heat(self, point, with_tangents, ok)
         implicit none (type, external)
         class(type_closure), intent(inout) :: self
         type(type_closure_point), intent(inout) :: point

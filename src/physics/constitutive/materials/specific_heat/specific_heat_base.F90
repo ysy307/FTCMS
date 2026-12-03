@@ -31,7 +31,7 @@ contains
 
     end subroutine initialize_holder_sphs
 
-    module subroutine calc_sph_2(specific_heat_soil, phi_soil, &
+    pure module subroutine calc_sph_2(specific_heat_soil, phi_soil, &
                                  specific_heat_water, phi_water, specific_heat)
         implicit none (type, external)
         real(real64), intent(in) :: specific_heat_soil
@@ -44,7 +44,7 @@ contains
                         + specific_heat_water * phi_water
     end subroutine calc_sph_2
 
-    module subroutine calc_sph_3(specific_heat_soil, phi_soil, &
+    pure module subroutine calc_sph_3(specific_heat_soil, phi_soil, &
                                  specific_heat_water, phi_water, &
                                  specific_heat_ice, phi_ice, specific_heat)
         implicit none (type, external)
@@ -62,7 +62,7 @@ contains
 
     end subroutine calc_sph_3
 
-    module subroutine calc_sph_4(specific_heat_soil, phi_soil, &
+    pure module subroutine calc_sph_4(specific_heat_soil, phi_soil, &
                                  specific_heat_water, phi_water, &
                                  specific_heat_ice, phi_ice, &
                                  specific_heat_vapor, phi_vapor, specific_heat)

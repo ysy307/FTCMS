@@ -70,7 +70,7 @@ contains
         call self%mark_initialized()
     end subroutine initialize_abst_material
 
-    subroutine get_material_phi(self, state, phi1, phi2, phi3, phi4)
+    pure subroutine get_material_phi(self, state, phi1, phi2, phi3, phi4)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -90,7 +90,7 @@ contains
 
     end subroutine get_material_phi
 
-    subroutine get_solid_abst_material(self, solid)
+    pure subroutine get_solid_abst_material(self, solid)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         real(real64), intent(inout) :: solid
@@ -99,7 +99,7 @@ contains
 
     end subroutine get_solid_abst_material
 
-    subroutine calc_water_density_abst_material(self, state, density)
+    pure subroutine calc_water_density_abst_material(self, state, density)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -113,7 +113,7 @@ contains
 
     end subroutine calc_water_density_abst_material
 
-    subroutine calc_ice_density_abst_material(self, state, density)
+    pure subroutine calc_ice_density_abst_material(self, state, density)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -127,7 +127,7 @@ contains
 
     end subroutine calc_ice_density_abst_material
 
-    subroutine calc_vapor_density_abst_material(self, state, density)
+    pure subroutine calc_vapor_density_abst_material(self, state, density)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -141,7 +141,7 @@ contains
 
     end subroutine calc_vapor_density_abst_material
 
-    subroutine calc_water_cp_abst_material(self, state, cp)
+    pure subroutine calc_water_cp_abst_material(self, state, cp)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -155,7 +155,7 @@ contains
 
     end subroutine calc_water_cp_abst_material
 
-    subroutine calc_ice_cp_abst_material(self, state, cp)
+    pure subroutine calc_ice_cp_abst_material(self, state, cp)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -169,7 +169,7 @@ contains
 
     end subroutine calc_ice_cp_abst_material
 
-    subroutine calc_vapor_cp_abst_material(self, state, cp)
+    pure subroutine calc_vapor_cp_abst_material(self, state, cp)
         implicit none (type, external)
         class(abst_material), intent(in) :: self
         type(type_state), intent(in) :: state

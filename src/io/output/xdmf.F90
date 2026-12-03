@@ -2,6 +2,7 @@
 module io_output_xdmf
     use, intrinsic :: iso_fortran_env, only: int32, int64, real64
     use :: stdlib_strings, only: to_string
+    use :: core_allocate, only: allocate_array
     use :: io_output_quantity, only: type_output_quantity
     implicit none (type, external)
     private
@@ -40,8 +41,8 @@ contains
         !> The name of both, without the extension.
         character(len=*), intent(in) :: stem
 
-        self%path = directory//stem//".xdmf"
-        self%data_file = stem//".h5"
+        call allocate_array(self%path, directory//stem//".xdmf")
+        call allocate_array(self%data_file, stem//".h5")
         self%next = 1_int64
     end subroutine initialize_xdmf_file
 
@@ -62,42 +63,49 @@ contains
         type(type_output_quantity), intent(in) :: quantities(:)
         logical, intent(in) :: on_points(:)
 
-        character(len=:), allocatable :: text, name, dimensions
+        character(len=*), parameter :: FAILED = "The XDMF file could not be written"
         character(len=32) :: stamp
         character(len=16) :: number
         integer(int32) :: unit, status, k
 
         write (stamp, '(es24.16)') time
         write (number, '(i0.6)') step
-        text = ""
-        if (self%next == 1_int64) text = HEADER
-        text = text//'      <Grid Name="mesh" GridType="Uniform">'//LINE// &
-               '        <Time Value="'//trim(adjustl(stamp))//'"/>'//LINE// &
-               '        <Topology TopologyType="Mixed" NumberOfElements="'//to_string(num_cells)//'">'//LINE// &
-               self%describe_data("mesh/cells", to_string(length), 'NumberType="Int" Precision="4"')// &
-               '        </Topology>'//LINE// &
-               '        <Geometry GeometryType="XY">'//LINE// &
-               self%describe_data("mesh/points", to_string(num_points)//" 2", 'NumberType="Float" Precision="8"')// &
-               '        </Geometry>'//LINE
-        do k = 1, size(quantities, kind=int32)
-            dimensions = to_string(merge(num_points, num_cells, on_points(k)))
-            text = text//'        <Attribute Name="'//quantities(k)%get_name()//'" AttributeType="'// &
-                   trim(merge("Vector", "Scalar", quantities(k)%get_width() > 1))//'" Center="'// &
-                   merge("Node", "Cell", on_points(k))//'">'//LINE
-            ! A vector of the plane is written with a zero third component.
-            if (quantities(k)%get_width() > 1) dimensions = dimensions//" 3"
-            name = "steps/"//trim(number)//"/"//merge("points", "cells ", on_points(k))
-            name = trim(name)//"/"//quantities(k)%get_name()
-            text = text//self%describe_data(name, dimensions, 'NumberType="Float" Precision="8"')//'        </Attribute>'//LINE
-        end do
-        text = text//'      </Grid>'//LINE
-
         open (newunit=unit, file=self%path, access="stream", form="unformatted", action="readwrite", iostat=status, &
               status=merge("replace", "old    ", self%next == 1_int64))
-        if (status == 0) write (unit, pos=self%next, iostat=status) text//FOOTER
-        if (status /= 0) error stop "The XDMF file could not be written"
+        if (status /= 0) error stop FAILED
+        if (self%next == 1_int64) then
+            write (unit, pos=self%next, iostat=status) HEADER
+        else
+            write (unit, pos=self%next, iostat=status)
+        end if
+        if (status /= 0) error stop FAILED
+        write (unit, iostat=status) '      <Grid Name="mesh" GridType="Uniform">'//LINE// &
+            '        <Time Value="'//trim(adjustl(stamp))//'"/>'//LINE// &
+            '        <Topology TopologyType="Mixed" NumberOfElements="'//to_string(num_cells)//'">'//LINE// &
+            self%describe_data("mesh/cells", to_string(length), 'NumberType="Int" Precision="4"')// &
+            '        </Topology>'//LINE// &
+            '        <Geometry GeometryType="XY">'//LINE// &
+            self%describe_data("mesh/points", to_string(num_points)//" 2", 'NumberType="Float" Precision="8"')// &
+            '        </Geometry>'//LINE
+        if (status /= 0) error stop FAILED
+        do k = 1, size(quantities, kind=int32)
+            ! A vector of the plane is written with a zero third component.
+            write (unit, iostat=status) '        <Attribute Name="'//quantities(k)%get_name()//'" AttributeType="'// &
+                trim(merge("Vector", "Scalar", quantities(k)%get_width() > 1))//'" Center="'// &
+                merge("Node", "Cell", on_points(k))//'">'//LINE// &
+                self%describe_data(trim("steps/"//trim(number)//"/"//merge("points", "cells ", on_points(k)))//"/"// &
+                                   quantities(k)%get_name(), &
+                                   to_string(merge(num_points, num_cells, on_points(k)))// &
+                                   trim(merge(" 3", "  ", quantities(k)%get_width() > 1)), &
+                                   'NumberType="Float" Precision="8"')//'        </Attribute>'//LINE
+            if (status /= 0) error stop FAILED
+        end do
+        write (unit, iostat=status) '      </Grid>'//LINE
+        if (status /= 0) error stop FAILED
+        inquire (unit, pos=self%next)
+        write (unit, iostat=status) FOOTER
+        if (status /= 0) error stop FAILED
         close (unit)
-        self%next = self%next + len(text, kind=int64)
     end subroutine add_xdmf_step
 
     !> The element that names a dataset of the HDF5 file.
@@ -109,8 +117,8 @@ contains
         character(len=*), intent(in) :: number_type
         character(len=:), allocatable :: text
 
-        text = '          <DataItem Dimensions="'//dimensions//'" '//number_type//' Format="HDF">'// &
-               self%data_file//":/"//name//'</DataItem>'//LINE
+        allocate (text, source='          <DataItem Dimensions="'//dimensions//'" '//number_type//' Format="HDF">'// &
+                                self%data_file//":/"//name//'</DataItem>'//LINE)
     end function describe_data
 
 end module io_output_xdmf

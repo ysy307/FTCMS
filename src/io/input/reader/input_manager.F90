@@ -2,11 +2,13 @@
 !> translation of what they read into the configuration types.
 !>
 !> The readers and the translator are one module so each can use what the
-!> others read; outside it, only `type_input` and `input_translator` are seen.
+!> others read; outside it, only `type_input` and the translators are seen.
 module io_input
     use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
+    use, intrinsic :: iso_c_binding, only: c_ptr
     use :: stdlib_strings, only: to_string, strip, ends_with
-    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, FLUX_SPACES, hcf_viscosity_types, IC_TARGETS, &
+    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, FLUX_SPACES, PENALTY_SYMMETRIES, &
+            POTENTIAL_BASES, hcf_viscosity_types, IC_TARGETS, &
             nonlinear_criteria, nonlinear_logic, nonlinear_norm_criteria, nonlinear_solver, norm_types, PHYSICS_TYPES, &
             physics_units, ERROR, swcc_models, bc_data_providers, hydraulic_bc_types, ic_methods, thermal_bc_types, &
             type_coordinate_dp, constitutive_properties, file_formats, gcc_types, gravity_acceleration, hcf_modes, &
@@ -16,13 +18,15 @@ module io_input
     use :: io_input_base, only: type_json_document, abst_input
     use :: core_constants_ids, only: IC_TARGETS_COUNT, PHYSICS_TYPES_COUNT
     use :: core_parallel_mpi, only: type_communicator
+    use :: core_allocate, only: allocate_array
     use :: stdlib_logger, only: global_logger
     use :: domain_mesh_plex, only: type_mesh_plex
     implicit none (type, external)
     private
 
     public :: type_input
-    public :: input_translator
+    public :: BOUNDARY_TRANSLATOR, INITIAL_TRANSLATOR, TIME_TRANSLATOR, PROPERTY_TRANSLATOR, MODEL_TRANSLATOR, &
+        OUTPUT_TRANSLATOR
     public :: type_assimilation_settings
 
     ! ==== from basic_interface.F90 ====
@@ -106,14 +110,10 @@ module io_input
         real(real64) :: l = 0.0_real64
     end type type_materials_water_characteristic_curve
 
-    type :: type_equilibrium_model
-        private
-        logical :: segregation
-    end type type_equilibrium_model
-
     type :: type_phase_change
         private
-        type(type_equilibrium_model) :: equilibrium_model
+        !> Whether the equilibrium model segregates the ice.
+        logical :: segregation = .false.
         real(real64) :: segregation_potential = 0.0_real64
         real(real64) :: T_fringe_low = -1.0_real64
         real(real64) :: T_fringe_high = 0.0_real64
@@ -128,10 +128,6 @@ module io_input
         real(real64) :: gain_factor
     end type type_hydraulic_conductivity_model
 
-    type :: type_hydraulic_storage
-        private
-        real(real64) :: specific_storage = 0.0_real64
-    end type type_hydraulic_storage
 
     type :: type_materials_gcc
         private
@@ -177,7 +173,8 @@ module io_input
         type(type_materials_water_characteristic_curve) :: water_characteristic_curve
         type(type_phase_change) :: phase_change
         type(type_hydraulic_conductivity_model) :: hydraulic_conductivity_model
-        type(type_hydraulic_storage) :: hydraulic_storage
+        !> Specific storage of the hydraulic storage, 1/Pa.
+        real(real64) :: specific_storage = 0.0_real64
     contains
         procedure, public, pass(self) :: display => display_material_settings
         ! procedure, pass(self) :: get_density_info => get_density_info_material_settings
@@ -292,6 +289,7 @@ module io_input
         type(type_linear_solver) :: linear_solver
     contains
         procedure, public, pass(self) :: display => display_parameters_solver_settings
+        procedure, public, pass(self) :: get_options => get_options_solver_settings
     end type
 
     interface
@@ -307,7 +305,10 @@ module io_input
     !> configured alike: the finite element space (`FE_SPACES` id), its polynomial
     !> degree, where the constitutive laws are evaluated
     !> (`COEFFICIENT_EVALUATIONS` id), and the space of the flux of an equation that has one
-    !> (`FLUX_SPACES` id, 0 where the input states none). Whether a combination is implemented is
+    !> (`FLUX_SPACES` id, 0 where the input states none). An equation whose cells share
+    !> no unknowns may state the polynomials of its potential (`POTENTIAL_BASES` id), the
+    !> symmetry of its penalty form (`PENALTY_SYMMETRIES` id) and its penalty, 0, 0 and
+    !> negative where the input states none. Whether a combination is implemented is
     !> decided by the engine, which refuses the ones it has no kernels for.
     type :: type_discretization_settings
         private
@@ -315,10 +316,14 @@ module io_input
         integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: coefficient_evaluation(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
+        integer(int32) :: basis(PHYSICS_TYPES_COUNT) = 0
+        integer(int32) :: symmetry(PHYSICS_TYPES_COUNT) = 0
+        real(real64) :: penalty(PHYSICS_TYPES_COUNT) = -1.0_real64
         !> Whether `Basic.json` stated the block, as opposed to the defaults.
         logical :: is_given = .false.
     contains
         procedure, public, pass(self) :: display => display_discretization_settings
+        procedure, public, pass(self) :: read => read_discretization_settings
     end type type_discretization_settings
 
     interface
@@ -342,8 +347,20 @@ module io_input
     contains
         procedure, public, pass(self) :: initialize => initialize_type_input_basic
         procedure, public, pass(self) :: display => display_input_basic
+        procedure, public, pass(self) :: is_vapor_transport_enabled => is_vapor_transport_enabled_basic
+        procedure, public, pass(self) :: is_heat_advection_enabled => is_heat_advection_enabled_basic
+        procedure, public, pass(self) :: is_active => is_active_basic
+        procedure, public, pass(self) :: get_num_materials => get_num_materials_basic
+        procedure, public, pass(self) :: get_material_id => get_material_id_basic
+        procedure, public, pass(self) :: get_specific_storage => get_specific_storage_basic
+        procedure, public, pass(self) :: is_segregating => is_segregating_basic
+        procedure, public, pass(self) :: get_computation_type => get_computation_type_basic
+        procedure, public, pass(self) :: get_computation_dimension => get_computation_dimension_basic
+        procedure, public, pass(self) :: get_discretization => get_discretization_basic
+        procedure, public, pass(self) :: get_face_terms => get_face_terms_basic
+        procedure, public, pass(self) :: get_solver_options => get_solver_options_basic
+        procedure, public, pass(self) :: set_num_materials => set_num_materials_basic
         procedure, pass(self), private :: read_analysis_controls
-        procedure, pass(self), private :: read_discretization_settings
         procedure, pass(self), private :: read_geometry_settings
         procedure, pass(self), private :: read_simulation_settings
         procedure, pass(self), private :: read_materials
@@ -381,10 +398,12 @@ module io_input
             type(type_json_document), intent(inout) :: json
         end subroutine read_solver_settings
 
-        module subroutine read_discretization_settings(self, json)
+        module subroutine read_discretization_settings(self, json, is_active)
             implicit none (type, external)
-            class(type_input_basic), intent(inout) :: self
+            class(type_discretization_settings), intent(inout) :: self
             type(type_json_document), intent(inout) :: json
+            !> Which governing equations are solved, by `PHYSICS_TYPES` id.
+            logical, intent(in) :: is_active(:)
         end subroutine read_discretization_settings
     end interface
 
@@ -546,16 +565,17 @@ module io_input
         procedure, pass(self), private :: read_boundary_conditions => read_conditions_bc
         procedure, pass(self), private :: read_initial_conditions => read_conditions_initial_conditions
         procedure, pass(self), public :: display => display_conditions
+        procedure, pass(self), public :: get_initial_condition => get_initial_condition_conditions
     end type type_conditions
 
     interface
-        module subroutine initialize_type_conditions(self, file_name, input)
+        module subroutine initialize_type_conditions(self, file_name, is_active)
             implicit none (type, external)
             class(type_conditions), intent(inout), target :: self
             !> Path of Conditions.json.
             character(len=*), intent(in) :: file_name
-            !> The input the conditions belong to, for the settings they depend on.
-            class(abst_input), intent(in) :: input
+            !> Which governing equations are solved, by `PHYSICS_TYPES` id.
+            logical, intent(in) :: is_active(:)
 
         end subroutine initialize_type_conditions
 
@@ -565,19 +585,19 @@ module io_input
             type(type_json_document), intent(inout) :: json
         end subroutine read_conditions_time_controls
 
-        module subroutine read_conditions_bc(self, json, input)
+        module subroutine read_conditions_bc(self, json, is_active)
             implicit none (type, external)
             class(type_conditions), intent(inout) :: self
             type(type_json_document), intent(inout) :: json
-            class(abst_input), intent(in) :: input
+            logical, intent(in) :: is_active(:)
 
         end subroutine read_conditions_bc
 
-        module subroutine read_conditions_initial_conditions(self, json, input)
+        module subroutine read_conditions_initial_conditions(self, json, is_active)
             implicit none (type, external)
             class(type_conditions), intent(inout) :: self
             type(type_json_document), intent(inout) :: json
-            class(abst_input), intent(in) :: input
+            logical, intent(in) :: is_active(:)
         end subroutine read_conditions_initial_conditions
 
         module subroutine display_conditions(self)
@@ -670,6 +690,9 @@ module io_input
     contains
         procedure, public, pass(self) :: initialize => initialize_type_output_settings
         procedure, public, pass(self) :: display => display_output_settings
+        procedure, public, pass(self) :: get_field_variables => get_field_variables_output
+        procedure, public, pass(self) :: get_progress => get_progress_output
+        procedure, public, pass(self) :: get_history => get_history_output
         procedure, pass(self), private :: read_output_settings_fields
         procedure, pass(self), private :: read_output_settings_history
         procedure, pass(self), private :: read_output_settings_standard
@@ -703,6 +726,8 @@ module io_input
         character(:), allocatable :: point_data_names(:)
     contains
         procedure, pass(self), public :: initialize => initialize_type_input_geometry
+        procedure, pass(self), public :: get_mesh_handle => get_mesh_handle_geometry
+        procedure, pass(self), public :: destroy_mesh => destroy_mesh_geometry
         procedure, pass(self), private :: collect_fields_from_conditions
     end type type_input_geometry
 
@@ -756,7 +781,6 @@ module io_input
         real(real64) :: utc_offset_hours = 0.0_real64
     contains
         procedure, public, pass(self) :: initialize => initialize_assimilation_settings
-        procedure, public, pass(self) :: set_values => set_values_assimilation_settings
         procedure, public, pass(self) :: get_values => get_values_assimilation_settings
     end type type_assimilation_settings
 
@@ -793,7 +817,8 @@ module io_input
         procedure, pass(self), public :: get_computation_type => get_computation_type_input
         procedure, pass(self), public :: get_computation_dimension => get_computation_dimension_input
         procedure, pass(self), public :: get_discretization => get_discretization_input
-        procedure, pass(self), public :: get_mesh => get_mesh_input
+        procedure, pass(self), public :: get_face_terms => get_face_terms_input
+        procedure, pass(self), public :: get_mesh_handle => get_mesh_handle_input
         procedure, pass(self), public :: get_initial_condition => get_initial_condition_input
         procedure, pass(self), public :: get_solver_options => get_solver_options_input
         procedure, pass(self), public :: get_field_variables => get_field_variables_input
@@ -807,33 +832,57 @@ module io_input
     end type type_input
 
     ! ==== from translator_interface.F90 ====
-    type :: type_input_translator
+    !> Turns the boundary conditions of one equation into the physics' configuration.
+    type :: type_boundary_translator
     contains
-        generic, public :: execute => execute_condition_boundary, &
-            execute_condition_initial, &
-            execute_condition_time, &
-            execute_condition_time_ats, &
-            execute_basic_properties, &
-            execute_basic_swcc, &
-            execute_basic_gcc, &
-            execute_output_manager
-        procedure, private, pass(self) :: execute_condition_boundary
-        procedure, private, pass(self) :: execute_condition_initial
+        procedure, public, pass(self) :: execute => execute_condition_boundary
+    end type type_boundary_translator
+
+    !> Turns one initial condition into the physics' configuration.
+    type :: type_initial_translator
+    contains
+        procedure, public, pass(self) :: execute => execute_condition_initial
+    end type type_initial_translator
+
+    !> Turns the time window and the adaptive stepping into the engine's configuration.
+    type :: type_time_translator
+    contains
+        generic, public :: execute => execute_condition_time, execute_condition_time_ats
         procedure, private, pass(self) :: execute_condition_time
         procedure, private, pass(self) :: execute_condition_time_ats
-        procedure, private, pass(self) :: execute_basic_properties
+    end type type_time_translator
+
+    !> Turns one property of one material into the physics' configuration.
+    type :: type_property_translator
+    contains
+        procedure, public, pass(self) :: execute => execute_basic_properties
+    end type type_property_translator
+
+    !> Turns the retention, conductivity and freezing models of one material into the physics' configuration.
+    type :: type_model_translator
+    contains
+        generic, public :: execute => execute_basic_swcc, execute_basic_gcc
         procedure, private, pass(self) :: execute_basic_swcc
         procedure, private, pass(self) :: execute_basic_gcc
-        procedure, private, pass(self) :: execute_output_manager
+    end type type_model_translator
 
-    end type type_input_translator
+    !> Turns one output schedule into the output's configuration.
+    type :: type_output_translator
+    contains
+        procedure, public, pass(self) :: execute => execute_output_manager
+    end type type_output_translator
 
-    type(type_input_translator), parameter :: input_translator = type_input_translator()
+    type(type_boundary_translator), parameter :: BOUNDARY_TRANSLATOR = type_boundary_translator()
+    type(type_initial_translator), parameter :: INITIAL_TRANSLATOR = type_initial_translator()
+    type(type_time_translator), parameter :: TIME_TRANSLATOR = type_time_translator()
+    type(type_property_translator), parameter :: PROPERTY_TRANSLATOR = type_property_translator()
+    type(type_model_translator), parameter :: MODEL_TRANSLATOR = type_model_translator()
+    type(type_output_translator), parameter :: OUTPUT_TRANSLATOR = type_output_translator()
 
     interface
         module subroutine execute_condition_boundary(self, input, target_physics, configs)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_boundary_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: target_physics
             type(type_config_bc), intent(inout), allocatable :: configs(:)
@@ -841,7 +890,7 @@ module io_input
 
         module subroutine execute_condition_initial(self, input, ic_target, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_initial_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: ic_target
             type(type_config_ic), intent(inout) :: config
@@ -850,7 +899,7 @@ module io_input
 
         module subroutine execute_condition_time(self, input, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_time_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             type(type_config_time), intent(inout) :: config
 
@@ -858,7 +907,7 @@ module io_input
 
         module subroutine execute_condition_time_ats(self, input, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_time_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             type(type_config_time_ats), intent(inout) :: config
 
@@ -866,7 +915,7 @@ module io_input
 
         module subroutine execute_basic_properties(self, input, material_id, target_property, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_property_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: material_id
             integer(int32), intent(in) :: target_property
@@ -876,7 +925,7 @@ module io_input
 
         module subroutine execute_basic_swcc(self, input, material_id, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_model_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: material_id
             class(type_config_wrf), intent(inout) :: config
@@ -884,7 +933,7 @@ module io_input
 
         module subroutine execute_basic_gcc(self, input, material_id, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_model_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: material_id
             type(type_config_gcc), intent(inout) :: config
@@ -893,7 +942,7 @@ module io_input
 
         module subroutine execute_output_manager(self, input, output_type, config)
             implicit none (type, external)
-            class(type_input_translator), intent(in) :: self
+            class(type_output_translator), intent(in) :: self
             class(type_input), intent(in) :: input
             integer(int32), intent(in) :: output_type
             type(type_config_output_manager), intent(inout) :: config
@@ -910,20 +959,13 @@ contains
         implicit none (type, external)
         class(type_input), intent(inout), target :: self
 
-        character(:), allocatable :: project_path_env
-
         character(*), parameter :: PROJECT_ENV = "FTCMS_PROJECT_PATH"
-
-        integer(int32) :: status
-        integer(int32) :: ierr, myrank
-        integer(int32) :: error_flag
-        integer(int32) :: input_path_length
+        character(len=*), parameter :: FILES(3) = [character(len=15) :: "Basic.json", "Conditions.json", "Output.json"]
+        character(:), allocatable :: project_path_env
+        integer(int32) :: status, ierr, myrank, missing, k
         type(type_communicator) :: world
 
-        error_flag = 0
-        input_path_length = 0
         myrank = world%get_rank()
-
         call world%broadcast_environment_variable(PROJECT_ENV, project_path_env, status)
         if (status /= 0) then
             if (myrank == 0) then
@@ -932,45 +974,30 @@ contains
             call world%abort(1)
         end if
         call modify_path_format(project_path_env)
+        call allocate_array(self%input_path, strip(project_path_env)//"Input/")
 
+        ! Rank 0 looks for the files, and every rank stops when one is missing.
+        missing = 0
         if (myrank == 0) then
-            self%input_path = strip(project_path_env)//"Input/"
-            input_path_length = len_trim(self%input_path)
-            if (.not. file_exists(self%input_path//"Basic.json")) error_flag = 2
-            if (.not. file_exists(self%input_path//"Conditions.json")) error_flag = 3
-            if (.not. file_exists(self%input_path//"Output.json")) error_flag = 4
+            do k = 1, size(FILES, kind=int32)
+                if (.not. file_exists(self%input_path//trim(FILES(k)))) missing = k
+            end do
         end if
-
-        ! 2. Broadcast rank 0 check result (error_flag) to all ranks
-        call world%broadcast(error_flag, 0, ierr)
+        call world%broadcast(missing, 0, ierr)
         if (ierr /= 0) error stop "MPI could not broadcast the input check"
-
-        ! 3. Abort all ranks if an error was detected
-        if (error_flag /= 0) then
+        if (missing /= 0) then
             if (myrank == 0) then
                 print *, "FATAL ERROR: A required input file was not found. Aborting."
-                select case (error_flag)
-                case (2); print *, "-> Basic.json is missing."
-                case (3); print *, "-> Conditions.json is missing."
-                case (4); print *, "-> Output.json is missing."
-                end select
+                print *, "-> "//trim(FILES(missing))//" is missing."
             end if
             call world%abort(1)
         end if
 
-        call world%broadcast(input_path_length, 0, ierr)
-        if (myrank /= 0) then
-            allocate (character(len=input_path_length) :: self%input_path)
-        end if
-        if (ierr == 0) call world%broadcast(self%input_path, 0, ierr)
-        if (ierr /= 0) error stop "MPI could not broadcast the input path"
-
         call self%basic%initialize(self%input_path//"Basic.json")
-        call self%conditions%initialize(self%input_path//"Conditions.json", self)
+        call self%conditions%initialize(self%input_path//"Conditions.json", [(self%basic%is_active(k), k=1, PHYSICS_TYPES_COUNT)])
         call self%geometry%initialize(self)
         call self%output_settings%initialize(self%input_path//"Output.json")
         call self%assimilation%initialize(self%input_path//"DataAssimilation.json")
-
     end subroutine initialize_type_input
 
     subroutine display_input(self)
@@ -1133,7 +1160,7 @@ contains
 
         ! Append a slash if the path is not empty and does not already end with one
         if (len_trim(path) > 0 .and. path(len_trim(path):len_trim(path)) /= "/") then
-            path = trim(path)//"/"
+            call allocate_array(path, trim(path)//"/")
         end if
     end subroutine modify_path_format
 
@@ -1144,7 +1171,7 @@ contains
         character(len=*), intent(in) :: file_name
         type(type_json_document) :: json
 
-        self%file_name = file_name
+        call allocate_array(self%file_name, file_name)
         call json%initialize()
 
         call json%load(filename=self%file_name)
@@ -1235,14 +1262,14 @@ contains
         implicit none (type, external)
         class(type_input), intent(in) :: self
 
-        is_vapor_transport_enabled_input = self%basic%analysis_controls%enable_vapor_transport
+        is_vapor_transport_enabled_input = self%basic%is_vapor_transport_enabled()
     end function is_vapor_transport_enabled_input
 
     pure integer(int32) function get_num_materials_input(self)
         implicit none (type, external)
         class(type_input), intent(in) :: self
 
-        get_num_materials_input = self%basic%num_materials
+        get_num_materials_input = self%basic%get_num_materials()
     end function get_num_materials_input
 
     !> The id ("Cell Sets" value) of the material at position `index` of Basic.json.
@@ -1251,7 +1278,7 @@ contains
         class(type_input), intent(in) :: self
         integer(int32), intent(in) :: index
 
-        get_material_id_input = self%basic%materials(index)%id
+        get_material_id_input = self%basic%get_material_id(index)
     end function get_material_id_input
 
     !> The specific storage of the material at position `index`, 1/Pa.
@@ -1260,7 +1287,7 @@ contains
         class(type_input), intent(in) :: self
         integer(int32), intent(in) :: index
 
-        get_specific_storage_input = self%basic%materials(index)%hydraulic_storage%specific_storage
+        get_specific_storage_input = self%basic%get_specific_storage(index)
     end function get_specific_storage_input
 
     !> The `COMP_TYPES` id of the analysis.
@@ -1268,7 +1295,7 @@ contains
         implicit none (type, external)
         class(type_input), intent(in) :: self
 
-        get_computation_type_input = self%basic%simulation_settings%calculate_type
+        get_computation_type_input = self%basic%get_computation_type()
     end function get_computation_type_input
 
     !> The dimension of the analysis.
@@ -1276,7 +1303,7 @@ contains
         implicit none (type, external)
         class(type_input), intent(in) :: self
 
-        get_computation_dimension_input = self%basic%simulation_settings%calculate_dimension
+        get_computation_dimension_input = self%basic%get_computation_dimension()
     end function get_computation_dimension_input
 
     !> Whether Basic.json lets the liquid carry heat.
@@ -1284,7 +1311,7 @@ contains
         implicit none (type, external)
         class(type_input), intent(in) :: self
 
-        is_heat_advection_enabled_input = self%basic%analysis_controls%enable_heat_advection
+        is_heat_advection_enabled_input = self%basic%is_heat_advection_enabled()
     end function is_heat_advection_enabled_input
 
     !> Whether the analysis solves the equation of `IC_TARGETS` id `id`.
@@ -1293,7 +1320,7 @@ contains
         class(type_input), intent(in) :: self
         integer(int32), intent(in) :: id
 
-        is_active_input = self%basic%analysis_controls%is_active(id)
+        is_active_input = self%basic%is_active(id)
     end function is_active_input
 
     !> Whether the material at position `index` freezes with segregation.
@@ -1302,7 +1329,7 @@ contains
         class(type_input), intent(in) :: self
         integer(int32), intent(in) :: index
 
-        is_segregating_input = self%basic%materials(index)%phase_change%equilibrium_model%segregation
+        is_segregating_input = self%basic%is_segregating(index)
     end function is_segregating_input
 
     !> The finite-element space, degree, coefficient evaluation and flux space of
@@ -1316,27 +1343,36 @@ contains
         integer(int32), intent(inout) :: flux_space(PHYSICS_TYPES_COUNT)
         logical, intent(inout) :: is_given
 
-        space = self%basic%discretization_settings%space
-        degree = self%basic%discretization_settings%degree
-        evaluation = self%basic%discretization_settings%coefficient_evaluation
-        flux_space = self%basic%discretization_settings%flux_space
-        is_given = self%basic%discretization_settings%is_given
+        call self%basic%get_discretization(space, degree, evaluation, flux_space, is_given)
     end subroutine get_discretization_input
 
-    !> The mesh the geometry reader read.
-    function get_mesh_input(self) result(mesh)
+    !> The polynomials of the potential, the symmetry of the penalty form and the penalty of each equation.
+    subroutine get_face_terms_input(self, basis, symmetry, penalty)
         implicit none (type, external)
         class(type_input), intent(in) :: self
-        type(type_mesh_plex) :: mesh
+        !> `POTENTIAL_BASES` and `PENALTY_SYMMETRIES` ids, 0 where the input states none.
+        integer(int32), intent(inout) :: basis(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: symmetry(PHYSICS_TYPES_COUNT)
+        !> Negative where the input states none.
+        real(real64), intent(inout) :: penalty(PHYSICS_TYPES_COUNT)
 
-        mesh = self%geometry%mesh
-    end function get_mesh_input
+        call self%basic%get_face_terms(basis, symmetry, penalty)
+    end subroutine get_face_terms_input
+
+    !> The C handle of the DM of the mesh the geometry reader read, which the input keeps owning.
+    function get_mesh_handle_input(self) result(handle)
+        implicit none (type, external)
+        class(type_input), intent(in) :: self
+        type(c_ptr) :: handle
+
+        handle = self%geometry%get_mesh_handle()
+    end function get_mesh_handle_input
 
     subroutine destroy_mesh_input(self)
         implicit none (type, external)
         class(type_input), intent(inout) :: self
 
-        call self%geometry%mesh%destroy()
+        call self%geometry%destroy_mesh()
     end subroutine destroy_mesh_input
 
     !> The method and value Conditions.json states for the initial condition
@@ -1349,12 +1385,7 @@ contains
         real(real64), intent(inout) :: value
         logical, intent(inout) :: stated
 
-        associate (condition => self%conditions%initial_conditions%physics(target))
-            stated = allocated(condition%type)
-            if (.not. stated) return
-            method = condition%type
-            value = condition%value
-        end associate
+        call self%conditions%get_initial_condition(target, method, value, stated)
     end subroutine get_initial_condition_input
 
     !> The PETSc options of the linear solver and the nonlinear iteration limit.
@@ -1364,8 +1395,7 @@ contains
         character(len=:), allocatable, intent(inout) :: petsc_options
         integer(int32), intent(inout) :: max_iterations
 
-        petsc_options = trim(self%basic%solver_settings%linear_solver%petsc_options)
-        max_iterations = self%basic%solver_settings%nonlinear_solver%max_iterations
+        call self%basic%get_solver_options(petsc_options, max_iterations)
     end subroutine get_solver_options_input
 
     !> The fields Output.json asks the field output to write.
@@ -1375,8 +1405,7 @@ contains
         !> Overwritten on exit; each name keeps the length of the actual argument.
         character(len=*), allocatable, intent(inout) :: names(:)
 
-        if (allocated(self%output_settings%field_output%variable_names)) &
-            names = self%output_settings%field_output%variable_names
+        call self%output_settings%get_field_variables(names)
     end subroutine get_field_variables_input
 
     !> Whether progress is printed, and how often, in `unit`.
@@ -1387,11 +1416,7 @@ contains
         real(real64), intent(inout) :: interval
         character(len=:), allocatable, intent(inout) :: unit
 
-        associate (standard => self%output_settings%standard_output)
-            print_progress = standard%print_progress
-            interval = standard%print_progress_interval
-            if (allocated(standard%print_progress_unit)) unit = standard%print_progress_unit
-        end associate
+        call self%output_settings%get_progress(print_progress, interval, unit)
     end subroutine get_progress_input
 
     !> What the history output observes: by what kind of point, where, which
@@ -1403,12 +1428,7 @@ contains
         type(type_coordinate_dp), allocatable, intent(inout) :: coordinates(:)
         character(len=:), allocatable, intent(inout) :: variable_names(:)
 
-        associate (history => self%output_settings%history_output)
-            if (allocated(history%observation_type)) observation_type = history%observation_type
-            if (allocated(history%output_time_unit)) time_unit = history%output_time_unit
-            if (allocated(history%coordinates)) coordinates = history%coordinates
-            if (allocated(history%variable_names)) variable_names = history%variable_names
-        end associate
+        call self%output_settings%get_history(observation_type, coordinates, variable_names, time_unit)
     end subroutine get_history_input
 
     !> The DataAssimilation.json settings.
@@ -1420,122 +1440,60 @@ contains
         settings = self%assimilation
     end function get_assimilation_input
 
-    !> Set any of the components given.
-    subroutine set_values_assimilation_settings(self, enabled, surface_boundary, ensemble_size, max_height, num_nodes, &
-            csv_file, upper_bc_file, interval_seconds, sigma_T, sigma_q, sigma_U, &
-            z0, albedo, emissivity, Pmin, Pmax, lambda_soil, stomatal_resistance, &
-            reference_datetime, latitude, longitude, tau_atm, utc_offset_hours)
-        implicit none (type, external)
-        class(type_assimilation_settings), intent(inout) :: self
-        logical, intent(in), optional :: enabled
-        integer(int32), intent(in), optional :: surface_boundary
-        integer(int32), intent(in), optional :: ensemble_size
-        real(real64), intent(in), optional :: max_height
-        integer(int32), intent(in), optional :: num_nodes
-        character(len=*), intent(in), optional :: csv_file
-        character(len=*), intent(in), optional :: upper_bc_file
-        real(real64), intent(in), optional :: interval_seconds
-        real(real64), intent(in), optional :: sigma_T
-        real(real64), intent(in), optional :: sigma_q
-        real(real64), intent(in), optional :: sigma_U
-        real(real64), intent(in), optional :: z0
-        real(real64), intent(in), optional :: albedo
-        real(real64), intent(in), optional :: emissivity
-        real(real64), intent(in), optional :: Pmin
-        real(real64), intent(in), optional :: Pmax
-        real(real64), intent(in), optional :: lambda_soil
-        real(real64), intent(in), optional :: stomatal_resistance
-        character(len=*), intent(in), optional :: reference_datetime
-        real(real64), intent(in), optional :: latitude
-        real(real64), intent(in), optional :: longitude
-        real(real64), intent(in), optional :: tau_atm
-        real(real64), intent(in), optional :: utc_offset_hours
-
-        if (present(enabled)) self%enabled = enabled
-        if (present(surface_boundary)) self%surface_boundary = surface_boundary
-        if (present(ensemble_size)) self%ensemble_size = ensemble_size
-        if (present(max_height)) self%max_height = max_height
-        if (present(num_nodes)) self%num_nodes = num_nodes
-        if (present(csv_file)) self%csv_file = csv_file
-        if (present(upper_bc_file)) self%upper_bc_file = upper_bc_file
-        if (present(interval_seconds)) self%interval_seconds = interval_seconds
-        if (present(sigma_T)) self%sigma_T = sigma_T
-        if (present(sigma_q)) self%sigma_q = sigma_q
-        if (present(sigma_U)) self%sigma_U = sigma_U
-        if (present(z0)) self%z0 = z0
-        if (present(albedo)) self%albedo = albedo
-        if (present(emissivity)) self%emissivity = emissivity
-        if (present(Pmin)) self%Pmin = Pmin
-        if (present(Pmax)) self%Pmax = Pmax
-        if (present(lambda_soil)) self%lambda_soil = lambda_soil
-        if (present(stomatal_resistance)) self%stomatal_resistance = stomatal_resistance
-        if (present(reference_datetime)) self%reference_datetime = reference_datetime
-        if (present(latitude)) self%latitude = latitude
-        if (present(longitude)) self%longitude = longitude
-        if (present(tau_atm)) self%tau_atm = tau_atm
-        if (present(utc_offset_hours)) self%utc_offset_hours = utc_offset_hours
-    end subroutine set_values_assimilation_settings
-
-    !> Copy out any of the components asked for.
+    !> Copy out every setting; a file or a date that is not stated leaves its argument as it is.
     subroutine get_values_assimilation_settings(self, enabled, surface_boundary, ensemble_size, max_height, num_nodes, &
             csv_file, upper_bc_file, interval_seconds, sigma_T, sigma_q, sigma_U, &
             z0, albedo, emissivity, Pmin, Pmax, lambda_soil, stomatal_resistance, &
             reference_datetime, latitude, longitude, tau_atm, utc_offset_hours)
         implicit none (type, external)
         class(type_assimilation_settings), intent(in) :: self
-        logical, intent(inout), optional :: enabled
-        integer(int32), intent(inout), optional :: surface_boundary
-        integer(int32), intent(inout), optional :: ensemble_size
-        real(real64), intent(inout), optional :: max_height
-        integer(int32), intent(inout), optional :: num_nodes
-        character(len=:), allocatable, intent(inout), optional :: csv_file
-        character(len=:), allocatable, intent(inout), optional :: upper_bc_file
-        real(real64), intent(inout), optional :: interval_seconds
-        real(real64), intent(inout), optional :: sigma_T
-        real(real64), intent(inout), optional :: sigma_q
-        real(real64), intent(inout), optional :: sigma_U
-        real(real64), intent(inout), optional :: z0
-        real(real64), intent(inout), optional :: albedo
-        real(real64), intent(inout), optional :: emissivity
-        real(real64), intent(inout), optional :: Pmin
-        real(real64), intent(inout), optional :: Pmax
-        real(real64), intent(inout), optional :: lambda_soil
-        real(real64), intent(inout), optional :: stomatal_resistance
-        character(len=:), allocatable, intent(inout), optional :: reference_datetime
-        real(real64), intent(inout), optional :: latitude
-        real(real64), intent(inout), optional :: longitude
-        real(real64), intent(inout), optional :: tau_atm
-        real(real64), intent(inout), optional :: utc_offset_hours
+        logical, intent(inout) :: enabled
+        integer(int32), intent(inout) :: surface_boundary
+        integer(int32), intent(inout) :: ensemble_size
+        real(real64), intent(inout) :: max_height
+        integer(int32), intent(inout) :: num_nodes
+        character(len=:), allocatable, intent(inout) :: csv_file
+        character(len=:), allocatable, intent(inout) :: upper_bc_file
+        real(real64), intent(inout) :: interval_seconds
+        real(real64), intent(inout) :: sigma_T
+        real(real64), intent(inout) :: sigma_q
+        real(real64), intent(inout) :: sigma_U
+        real(real64), intent(inout) :: z0
+        real(real64), intent(inout) :: albedo
+        real(real64), intent(inout) :: emissivity
+        real(real64), intent(inout) :: Pmin
+        real(real64), intent(inout) :: Pmax
+        real(real64), intent(inout) :: lambda_soil
+        real(real64), intent(inout) :: stomatal_resistance
+        character(len=:), allocatable, intent(inout) :: reference_datetime
+        real(real64), intent(inout) :: latitude
+        real(real64), intent(inout) :: longitude
+        real(real64), intent(inout) :: tau_atm
+        real(real64), intent(inout) :: utc_offset_hours
 
-        if (present(enabled)) enabled = self%enabled
-        if (present(surface_boundary)) surface_boundary = self%surface_boundary
-        if (present(ensemble_size)) ensemble_size = self%ensemble_size
-        if (present(max_height)) max_height = self%max_height
-        if (present(num_nodes)) num_nodes = self%num_nodes
-        if (present(csv_file)) then
-            if (allocated(self%csv_file)) csv_file = self%csv_file
-        end if
-        if (present(upper_bc_file)) then
-            if (allocated(self%upper_bc_file)) upper_bc_file = self%upper_bc_file
-        end if
-        if (present(interval_seconds)) interval_seconds = self%interval_seconds
-        if (present(sigma_T)) sigma_T = self%sigma_T
-        if (present(sigma_q)) sigma_q = self%sigma_q
-        if (present(sigma_U)) sigma_U = self%sigma_U
-        if (present(z0)) z0 = self%z0
-        if (present(albedo)) albedo = self%albedo
-        if (present(emissivity)) emissivity = self%emissivity
-        if (present(Pmin)) Pmin = self%Pmin
-        if (present(Pmax)) Pmax = self%Pmax
-        if (present(lambda_soil)) lambda_soil = self%lambda_soil
-        if (present(stomatal_resistance)) stomatal_resistance = self%stomatal_resistance
-        if (present(reference_datetime)) then
-            if (allocated(self%reference_datetime)) reference_datetime = self%reference_datetime
-        end if
-        if (present(latitude)) latitude = self%latitude
-        if (present(longitude)) longitude = self%longitude
-        if (present(tau_atm)) tau_atm = self%tau_atm
-        if (present(utc_offset_hours)) utc_offset_hours = self%utc_offset_hours
+        enabled = self%enabled
+        surface_boundary = self%surface_boundary
+        ensemble_size = self%ensemble_size
+        max_height = self%max_height
+        num_nodes = self%num_nodes
+        if (allocated(self%csv_file)) call allocate_array(csv_file, self%csv_file)
+        if (allocated(self%upper_bc_file)) call allocate_array(upper_bc_file, self%upper_bc_file)
+        interval_seconds = self%interval_seconds
+        sigma_T = self%sigma_T
+        sigma_q = self%sigma_q
+        sigma_U = self%sigma_U
+        z0 = self%z0
+        albedo = self%albedo
+        emissivity = self%emissivity
+        Pmin = self%Pmin
+        Pmax = self%Pmax
+        lambda_soil = self%lambda_soil
+        stomatal_resistance = self%stomatal_resistance
+        if (allocated(self%reference_datetime)) call allocate_array(reference_datetime, self%reference_datetime)
+        latitude = self%latitude
+        longitude = self%longitude
+        tau_atm = self%tau_atm
+        utc_offset_hours = self%utc_offset_hours
     end subroutine get_values_assimilation_settings
 
     !> Hold `count` materials, replacing any held before: an input built in memory.
@@ -1544,9 +1502,7 @@ contains
         class(type_input), intent(inout) :: self
         integer(int32), intent(in) :: count
 
-        self%basic%num_materials = count
-        if (allocated(self%basic%materials)) deallocate (self%basic%materials)
-        allocate (self%basic%materials(count))
+        call self%basic%set_num_materials(count)
     end subroutine set_num_materials_input
 
     !> Set any of the retention-curve parameters of the material at position
@@ -1588,5 +1544,208 @@ contains
             if (present(l)) curve%l = l
         end associate
     end subroutine set_water_characteristic_curve_input
+
+
+    pure logical function is_vapor_transport_enabled_basic(self)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+
+        is_vapor_transport_enabled_basic = self%analysis_controls%enable_vapor_transport
+    end function is_vapor_transport_enabled_basic
+
+    pure logical function is_heat_advection_enabled_basic(self)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+
+        is_heat_advection_enabled_basic = self%analysis_controls%enable_heat_advection
+    end function is_heat_advection_enabled_basic
+
+    pure logical function is_active_basic(self, id)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        is_active_basic = self%analysis_controls%is_active(id)
+    end function is_active_basic
+
+    pure integer(int32) function get_num_materials_basic(self)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+
+        get_num_materials_basic = self%num_materials
+    end function get_num_materials_basic
+
+    pure integer(int32) function get_material_id_basic(self, index)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), intent(in) :: index
+
+        get_material_id_basic = self%materials(index)%id
+    end function get_material_id_basic
+
+    pure real(real64) function get_specific_storage_basic(self, index)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), intent(in) :: index
+
+        get_specific_storage_basic = self%materials(index)%specific_storage
+    end function get_specific_storage_basic
+
+    pure logical function is_segregating_basic(self, index)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), intent(in) :: index
+
+        is_segregating_basic = self%materials(index)%phase_change%segregation
+    end function is_segregating_basic
+
+    pure integer(int32) function get_computation_type_basic(self)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+
+        get_computation_type_basic = self%simulation_settings%calculate_type
+    end function get_computation_type_basic
+
+    pure integer(int32) function get_computation_dimension_basic(self)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+
+        get_computation_dimension_basic = self%simulation_settings%calculate_dimension
+    end function get_computation_dimension_basic
+
+    pure subroutine get_discretization_basic(self, space, degree, evaluation, flux_space, is_given)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), intent(inout) :: space(PHYSICS_TYPES_COUNT), degree(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: evaluation(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: flux_space(PHYSICS_TYPES_COUNT)
+        logical, intent(inout) :: is_given
+
+        space = self%discretization_settings%space
+        degree = self%discretization_settings%degree
+        evaluation = self%discretization_settings%coefficient_evaluation
+        flux_space = self%discretization_settings%flux_space
+        is_given = self%discretization_settings%is_given
+    end subroutine get_discretization_basic
+
+    pure subroutine get_face_terms_basic(self, basis, symmetry, penalty)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), intent(inout) :: basis(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: symmetry(PHYSICS_TYPES_COUNT)
+        real(real64), intent(inout) :: penalty(PHYSICS_TYPES_COUNT)
+
+        basis = self%discretization_settings%basis
+        symmetry = self%discretization_settings%symmetry
+        penalty = self%discretization_settings%penalty
+    end subroutine get_face_terms_basic
+
+    pure subroutine get_solver_options_basic(self, petsc_options, max_iterations)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        character(len=:), allocatable, intent(inout) :: petsc_options
+        integer(int32), intent(inout) :: max_iterations
+
+        call self%solver_settings%get_options(petsc_options, max_iterations)
+    end subroutine get_solver_options_basic
+
+    !> The PETSc options of the linear solver and the nonlinear iteration limit.
+    pure subroutine get_options_solver_settings(self, petsc_options, max_iterations)
+        implicit none (type, external)
+        class(type_solver_settings), intent(in) :: self
+        character(len=:), allocatable, intent(inout) :: petsc_options
+        integer(int32), intent(inout) :: max_iterations
+
+        if (allocated(petsc_options)) deallocate (petsc_options)
+        allocate (petsc_options, source=trim(self%linear_solver%petsc_options))
+        max_iterations = self%nonlinear_solver%max_iterations
+    end subroutine get_options_solver_settings
+
+    subroutine set_num_materials_basic(self, count)
+        implicit none (type, external)
+        class(type_input_basic), intent(inout) :: self
+        integer(int32), intent(in) :: count
+
+        self%num_materials = count
+        if (allocated(self%materials)) deallocate (self%materials)
+        allocate (self%materials(count))
+    end subroutine set_num_materials_basic
+
+    pure subroutine get_initial_condition_conditions(self, target, method, value, stated)
+        implicit none (type, external)
+        class(type_conditions), intent(in) :: self
+        integer(int32), intent(in) :: target
+        character(len=:), allocatable, intent(inout) :: method
+        real(real64), intent(inout) :: value
+        logical, intent(inout) :: stated
+
+        associate (condition => self%initial_conditions%physics(target))
+            stated = allocated(condition%type)
+            if (.not. stated) return
+            if (allocated(method)) deallocate (method)
+            allocate (method, source=condition%type)
+            value = condition%value
+        end associate
+    end subroutine get_initial_condition_conditions
+
+    pure subroutine get_field_variables_output(self, names)
+        implicit none (type, external)
+        class(type_output_settings), intent(in) :: self
+        character(len=*), allocatable, intent(inout) :: names(:)
+
+        if (.not. allocated(self%field_output%variable_names)) return
+        if (allocated(names)) deallocate (names)
+        allocate (names(size(self%field_output%variable_names)))
+        names(:) = self%field_output%variable_names
+    end subroutine get_field_variables_output
+
+    pure subroutine get_progress_output(self, print_progress, interval, unit)
+        implicit none (type, external)
+        class(type_output_settings), intent(in) :: self
+        logical, intent(inout) :: print_progress
+        real(real64), intent(inout) :: interval
+        character(len=:), allocatable, intent(inout) :: unit
+
+        print_progress = self%standard_output%print_progress
+        interval = self%standard_output%print_progress_interval
+        if (.not. allocated(self%standard_output%print_progress_unit)) return
+        if (allocated(unit)) deallocate (unit)
+        allocate (unit, source=self%standard_output%print_progress_unit)
+    end subroutine get_progress_output
+
+    pure subroutine get_history_output(self, observation_type, coordinates, variable_names, time_unit)
+        implicit none (type, external)
+        class(type_output_settings), intent(in) :: self
+        character(len=:), allocatable, intent(inout) :: observation_type, time_unit
+        type(type_coordinate_dp), allocatable, intent(inout) :: coordinates(:)
+        character(len=:), allocatable, intent(inout) :: variable_names(:)
+
+        associate (history => self%history_output)
+            if (allocated(observation_type)) deallocate (observation_type)
+            if (allocated(time_unit)) deallocate (time_unit)
+            if (allocated(coordinates)) deallocate (coordinates)
+            if (allocated(variable_names)) deallocate (variable_names)
+            if (allocated(history%observation_type)) allocate (observation_type, source=history%observation_type)
+            if (allocated(history%output_time_unit)) allocate (time_unit, source=history%output_time_unit)
+            if (allocated(history%coordinates)) allocate (coordinates, source=history%coordinates)
+            if (allocated(history%variable_names)) allocate (variable_names, source=history%variable_names)
+        end associate
+    end subroutine get_history_output
+
+    !> The C handle of the DM of the mesh read, which the geometry keeps owning.
+    function get_mesh_handle_geometry(self) result(handle)
+        implicit none (type, external)
+        class(type_input_geometry), intent(in) :: self
+        type(c_ptr) :: handle
+
+        handle = self%mesh%get_handle()
+    end function get_mesh_handle_geometry
+
+    subroutine destroy_mesh_geometry(self)
+        implicit none (type, external)
+        class(type_input_geometry), intent(inout) :: self
+
+        call self%mesh%destroy()
+    end subroutine destroy_mesh_geometry
 
 end module io_input

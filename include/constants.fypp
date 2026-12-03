@@ -700,9 +700,43 @@
         'suffix'     : 'fe_space', &
         'description': 'Finite element spaces a governing equation is discretised in', &
         'items'      : [ &
-            ('LAGRANGE',       1, 'lagrange'), &
-            ('MIXED',          2, 'mixed'), &
-            ('EXPANDED_MIXED', 3, 'expanded_mixed') &
+            ('LAGRANGE',            1, 'lagrange'), &
+            ('MIXED',               2, 'mixed'), &
+            ('EXPANDED_MIXED',      3, 'expanded_mixed'), &
+            ('CROUZEIX_RAVIART',    4, 'crouzeix_raviart'), &
+            ('DISCONTINUOUS',       5, 'discontinuous'), &
+            ('ENRICHED_GALERKIN',   6, 'enriched_galerkin'), &
+            ('LOCAL_DISCONTINUOUS', 7, 'local_discontinuous'), &
+            ('FINITE_VOLUME',       8, 'finite_volume') &
+        ], &
+        'num' : 8, &
+        'id_range' : [1, 8] &
+    }
+
+    #:set POTENTIAL_BASES = { &
+        'type_name'  : 'type_potential_bases', &
+        'obj_name'   : 'POTENTIAL_BASES', &
+        'category'   : 'POTENTIAL_BASIS', &
+        'suffix'     : 'potential_basis', &
+        'description': 'The polynomials of a discontinuous potential on a cell that is no simplex', &
+        'items'      : [ &
+            ('FULL',    1, 'full'), &
+            ('REDUCED', 2, 'reduced') &
+        ], &
+        'num' : 2, &
+        'id_range' : [1, 2] &
+    }
+
+    #:set PENALTY_SYMMETRIES = { &
+        'type_name'  : 'type_penalty_symmetries', &
+        'obj_name'   : 'PENALTY_SYMMETRIES', &
+        'category'   : 'PENALTY_SYMMETRY', &
+        'suffix'     : 'penalty_symmetry', &
+        'description': 'The symmetry of an interior penalty form', &
+        'items'      : [ &
+            ('SYMMETRIC',    1, 'symmetric'), &
+            ('INCOMPLETE',   2, 'incomplete'), &
+            ('NONSYMMETRIC', 3, 'nonsymmetric') &
         ], &
         'num' : 3, &
         'id_range' : [1, 3] &
@@ -734,6 +768,138 @@
         ], &
         'num' : 2, &
         'id_range' : [1, 2] &
+    }
+
+    #:set TANGENT = { &
+        'type_name'  : 'type_tangent_positions', &
+        'obj_name'   : 'TANGENT', &
+        'category'   : 'TANGENT', &
+        'suffix'     : 'tangent_position', &
+        'description': 'Positions in a tangent(2) argument of the models', &
+        'items'      : [ &
+            ('PRESSURE',    1, 'pressure', r'the pore pressure \(p_w\)'), &
+            ('TEMPERATURE', 2, 'temperature', r'the temperature \(T\)') &
+        ], &
+        'num' : 2, &
+        'id_range' : [1, 2] &
+    }
+
+    #:set CLOSURE = { &
+        'type_name'  : 'type_closure_values', &
+        'obj_name'   : 'CLOSURE', &
+        'category'   : 'CLOSURE', &
+        'suffix'     : 'closure_value', &
+        'description': 'What the closure gives at a state, as positions in an array of values', &
+        'items'      : [ &
+            ('WATER',             1, 'water', r'\(W\), total stored water, dimensionless'), &
+            ('ENTHALPY',          2, 'enthalpy', r'\(U\), enthalpy density, J/m3'), &
+            ('LIQUID_PRESSURE',   3, 'liquid_pressure', r'\(p_l=-\psi_{\mathrm{eff}}\), Pa'), &
+            ('CONDUCTIVITY',      4, 'conductivity', r"\(k_r\), positive; its slopes are \(\ln k_r\)'s"), &
+            ('THERMAL',           5, 'thermal', r'\(\lambda\), of an isotropic tensor, W/(m K)'), &
+            ('LIQUID',            6, 'liquid', r'\(\theta_w\), liquid water content'), &
+            ('ICE',               7, 'ice', r'\(\theta_i\), ice content'), &
+            ('VAPOR',             8, 'vapor', r'\(\theta_v\), vapour content'), &
+            ('CARRIED',           9, 'carried', r'\(\rho_wc_w\), J/(m3 K)') &
+        ], &
+        'num' : 9, &
+        'id_range' : [1, 9] &
+    }
+
+    #:set CLOSURE_SLOPES = { &
+        'type_name'  : 'type_closure_slopes', &
+        'obj_name'   : 'CLOSURE_SLOPES', &
+        'category'   : 'CLOSURE_SLOPE', &
+        'suffix'     : 'closure_slope', &
+        'description': 'The closure values that have slopes in the unknowns', &
+        'items'      : [ &
+            ('WATER',             1, 'water'), &
+            ('ENTHALPY',          2, 'enthalpy'), &
+            ('LIQUID_PRESSURE',   3, 'liquid_pressure'), &
+            ('CONDUCTIVITY',      4, 'conductivity'), &
+            ('THERMAL',           5, 'thermal') &
+        ], &
+        'num' : 5, &
+        'id_range' : [1, 5] &
+    }
+
+    #:set AUX = { &
+        'type_name'  : 'type_aux_fields', &
+        'obj_name'   : 'AUX', &
+        'category'   : 'AUX', &
+        'suffix'     : 'aux_field', &
+        'description': 'Auxiliary fields of the weak form, numbered from one', &
+        'items'      : [ &
+            ('INVERSE_MOBILITY',             1, 'inverse_mobility', r'Saturated inverse mobility, row major, P0'), &
+            ('MATERIAL',                     2, 'material', r"Slot in the closure's material table, P0"), &
+            ('SOURCE',                       3, 'source', r'Water source, 1/s, P0'), &
+            ('TEMPERATURE_OLD',              4, 'temperature_old', r'Accepted temperature, in units of the unknown'), &
+            ('PRESSURE_OLD',                 5, 'pressure_old', r'Accepted pore pressure, in units of the unknown'), &
+            ('TEMPERATURE_OLDER',            6, 'temperature_older', r'Temperature before the accepted one'), &
+            ('PRESSURE_OLDER',               7, 'pressure_older', r'Pore pressure before the accepted one'), &
+            ('TEMPERATURE_OLD_CONSTANT',     8, 'temperature_old_constant', r'Cell constant of the accepted temperature, where enriched'), &
+            ('PRESSURE_OLD_CONSTANT',        9, 'pressure_old_constant', r'Cell constant of the accepted pore pressure, where enriched'), &
+            ('TEMPERATURE_OLDER_CONSTANT',   10, 'temperature_older_constant', r'Cell constant of the older temperature, where enriched'), &
+            ('PRESSURE_OLDER_CONSTANT',      11, 'pressure_older_constant', r'Cell constant of the older pore pressure, where enriched') &
+        ], &
+        'num' : 11, &
+        'id_range' : [1, 11] &
+    }
+
+    #:set JUMP = { &
+        'type_name'  : 'type_jump_kinds', &
+        'obj_name'   : 'JUMP', &
+        'category'   : 'JUMP', &
+        'suffix'     : 'jump_kind', &
+        'description': 'What holds two cells together across their face', &
+        'items'      : [ &
+            ('NONE',        0, 'none', r'The unknowns they share'), &
+            ('PENALTY',     1, 'penalty', r'The mean of both fluxes, and a penalty on the jump'), &
+            ('TWO_POINT',   2, 'two_point', r'The difference of two cell values'), &
+            ('LOCAL',       3, 'local', r"One side's potential and the other's flux, and a penalty") &
+        ], &
+        'num' : 4, &
+        'id_range' : [0, 3] &
+    }
+
+    #:set SLOT = { &
+        'type_name'  : 'type_boundary_slots', &
+        'obj_name'   : 'SLOT', &
+        'category'   : 'SLOT', &
+        'suffix'     : 'boundary_slot', &
+        'description': 'What a boundary slot does to the weak form', &
+        'items'      : [ &
+            ('ESSENTIAL_POTENTIAL',   1, 'essential_potential', r'Prescribed potential, essential'), &
+            ('ESSENTIAL_FLUX',        2, 'essential_flux', r'Prescribed normal flux of an H(div) field'), &
+            ('INFLOW',                3, 'inflow', r'Inflow on a potential row, natural'), &
+            ('POTENTIAL',             4, 'potential', r'Prescribed potential on a flux row, natural'), &
+            ('SEEPAGE',               5, 'seepage', r'Potential flux of a seepage face, natural'), &
+            ('WEAK_POTENTIAL',        6, 'weak_potential', r'Prescribed potential of a discontinuous field, weak'), &
+            ('OPEN_FLUX',             7, 'open_flux', r'Inflow of a law whose flux is discontinuous, natural') &
+        ], &
+        'num' : 7, &
+        'id_range' : [1, 7] &
+    }
+
+    #:set SAMPLE = { &
+        'type_name'  : 'type_sample_entries', &
+        'obj_name'   : 'SAMPLE', &
+        'category'   : 'SAMPLE', &
+        'suffix'     : 'sample_entry', &
+        'description': 'Entries of one sample of the state at a point, in SI units and degrees C', &
+        'items'      : [ &
+            ('TEMPERATURE',              1, 'temperature'), &
+            ('PRESSURE',                 2, 'pressure'), &
+            ('WATER',                    3, 'water'), &
+            ('ICE',                      4, 'ice'), &
+            ('VAPOR',                    5, 'vapor'), &
+            ('THERMAL_CONDUCTIVITY',     6, 'thermal_conductivity'), &
+            ('HEAT_CAPACITY',            7, 'heat_capacity'), &
+            ('HYDRAULIC_CONDUCTIVITY',   8, 'hydraulic_conductivity'), &
+            ('FLUX',                     9, 'flux', r'the first of the two flux components in the plane'), &
+            ('FLUX_SECOND',              10, 'flux_second', r'the second flux component') &
+        ], &
+        'num' : 10, &
+        'id_range' : [1, 10] &
     }
 
     #:set constant_id_groups = [ &
@@ -777,7 +943,16 @@
         BC_DATA_PROVIDER_TYPES, &
         FE_SPACES, &
         COEFFICIENT_EVALUATIONS, &
-        FLUX_SPACES &
+        FLUX_SPACES, &
+        POTENTIAL_BASES, &
+        PENALTY_SYMMETRIES, &
+        TANGENT, &
+        CLOSURE, &
+        CLOSURE_SLOPES, &
+        AUX, &
+        JUMP, &
+        SLOT, &
+        SAMPLE &
     ]
 
 

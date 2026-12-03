@@ -1,11 +1,15 @@
-!> One conservation law at one quadrature point, whatever its form.
+!> The layout of the laws, and one conservation law at one quadrature point, whatever its form.
+!>
+!> The layout says which components of a point are the unknowns of each law and
+!> in what units; `read_point` reads them.
 !>
 !> The closure gives every law the same things -- the stored rate, the potential,
 !> the coefficient, the tensor and the body force, and their slopes -- and the form
 !> says which rows they enter. Heat and water share every row below; what they
 !> differ in is `read_rate` and `compute_point_law`. The closed boundary is the
 !> natural condition of the Lagrange form and needs no constraint. A `nodal` law
-!> carries its storage here and what it conducts in `weak_form_nodal`.
+!> carries its storage here and what it conducts in `weak_form_nodal`, and a law of
+!> cell values what it conducts between them in `weak_form_jump`.
 !>
 !> ## What the Lagrange form needs that the others do not
 !>
@@ -13,33 +17,192 @@
 !> enters as a value and only its first derivatives reach the Jacobian. In the
 !> Lagrange form \(\nabla\varphi\) is in the residual, so the Jacobian needs the
 !> derivatives of the slopes of \(p_l\). The closure publishes the slopes only;
-!> their derivatives are central differences of them.
+!> their derivatives are central differences of them, which the evaluator takes.
 submodule(physics_governing_weak_form) weak_form_law
+    use :: core_constants_ids, only: PHYSICS_TYPES_THERMAL
     implicit none (type, external)
-
-    ! Offsets of the central differences of the liquid-pressure slopes, by tangent index.
-    real(real64), parameter :: HESSIAN_STEPS(2) = [1.0_real64, 1.0e-4_real64]
 
 contains
 
+    ! ---- The layout ----
+
+    module procedure set_jump
+        integer(int32) :: law
+
+        law = tangent_pressure
+        if (physics_id == PHYSICS_TYPES_THERMAL) law = tangent_temperature
+        self%forms(law)%jump = jump
+        self%forms(law)%penalty = penalty
+        self%forms(law)%symmetry = symmetry
+    end procedure set_jump
+
+    module procedure set_layout
+        integer(int32), parameter :: COMPONENTS(MAX_LAW_FIELDS) = [1_int32, PLANE_DIMENSION, PLANE_DIMENSION, 1_int32, &
+                                                                   1_int32, PLANE_DIMENSION, PLANE_DIMENSION, 1_int32]
+        integer(int32) :: fields(MAX_LAW_FIELDS), first(MAX_LAW_FIELDS), k, offset
+
+        ! The components of a point are numbered field by field in DS order.
+        fields = [heat_fields, water_fields]
+        first = 0
+        offset = 1
+        do k = 0, MAX_LAW_FIELDS - 1
+            if (count(fields == k) > 1) error stop "Two fields of the layout share a number"
+            if (.not. any(fields == k)) cycle
+            first(findloc(fields, k, dim=1)) = offset
+            offset = offset + COMPONENTS(findloc(fields, k, dim=1))
+        end do
+        if (any(fields >= 0 .and. first == 0)) error stop "The fields of the layout are not numbered from zero"
+        self%field_offset(:) = 0
+        do k = 1, MAX_LAW_FIELDS
+            if (fields(k) >= 0) self%field_offset(fields(k)) = first(k)
+        end do
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure))
+            heat%potential = first(1)
+            heat%flux = first(2)
+            heat%gradient = first(3)
+            heat%constant = first(4)
+            heat%storage = CLOSURE_ENTHALPY
+            heat%coefficient = CLOSURE_THERMAL
+            water%potential = first(5)
+            water%flux = first(6)
+            water%gradient = first(7)
+            water%constant = first(8)
+            water%storage = CLOSURE_WATER
+            water%coefficient = CLOSURE_CONDUCTIVITY
+            water%nodal = nodal
+            if (any(self%forms%potential == 0 .and. self%forms%flux > 0)) error stop "A flux of the layout has no potential"
+            if (any(self%forms%flux == 0 .and. self%forms%gradient > 0)) error stop "A gradient of the layout has no flux"
+            if (any(self%forms%potential == 0 .and. self%forms%constant > 0)) error stop "A number per cell has no potential"
+            self%enriched = any(self%forms%constant > 0)
+            if (nodal .and. (heat%potential /= 1 .or. water%potential /= 2)) then
+                error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"
+            end if
+            self%heat_advection = heat_advection .and. heat%potential > 0 .and. water%potential > 0
+            self%history_parts(:) = .false.
+            self%history_parts(CLOSURE_WATER) = water%potential > 0
+            self%history_parts(CLOSURE_ENTHALPY) = heat%potential > 0
+            self%point_parts = self%history_parts
+            self%point_parts(CLOSURE_THERMAL) = heat%potential > 0
+            ! The nodal Darcy term reads its conductivity at the nodes, the carried heat at the point.
+            self%point_parts(CLOSURE_CONDUCTIVITY) = water%potential > 0 .and. (self%heat_advection .or. .not. nodal)
+            self%point_parts(CLOSURE_CARRIED) = self%heat_advection
+        end associate
+    end procedure set_layout
+
+    module procedure set_scales
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure))
+            heat%potential_scale = temperature_scale
+            heat%flux_scale = heat_flux_scale
+            water%potential_scale = pressure_scale
+            water%flux_scale = flux_scale
+        end associate
+        self%forms%gradient_scale = self%forms%potential_scale/length_scale
+        self%forms%row_scale = length_scale/self%forms%flux_scale
+        self%density = density
+        self%gravity = gravity
+        self%fixed_temperature = fixed_temperature
+        self%fixed_pressure = fixed_pressure
+    end procedure set_scales
+
+    module procedure has_jumps
+        jumps = any(self%forms%potential > 0 .and. self%forms%jump /= JUMP_NONE)
+    end procedure has_jumps
+
+    pure module function find_component(self, field) result(component)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(in) :: field
+        integer(int32) :: component
+
+        component = 0
+        if (field >= lbound(self%field_offset, 1) .and. field <= ubound(self%field_offset, 1)) then
+            component = self%field_offset(field)
+        end if
+        if (component == 0) error stop "A boundary condition names a field the layout does not hold"
+    end function find_component
+
+    pure module subroutine get_water_rows(self, component, row_scale)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(inout) :: component
+        real(real64), intent(inout) :: row_scale
+
+        component = self%forms(tangent_pressure)%potential
+        row_scale = self%forms(tangent_pressure)%row_scale
+    end subroutine get_water_rows
+
+    pure module subroutine read_point(self, cell, point, u, u_x, a, state)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        type(type_point_state), intent(inout) :: state
+
+        integer(int32) :: law, d
+
+        state%cell = cell
+        state%point = point
+        state%slot = nint(a(A_MATERIAL), int32)
+        state%inverse_mobility = a(A_INVERSE_MOBILITY:A_INVERSE_MOBILITY + PLANE_DIMENSION*PLANE_DIMENSION - 1)
+        state%source = a(A_SOURCE)
+        state%temperature = self%fixed_temperature
+        state%pressure = self%fixed_pressure
+        state%accepted = [self%fixed_temperature, self%fixed_pressure]
+        state%older = state%accepted
+        associate (heat => self%forms(tangent_temperature), water => self%forms(tangent_pressure))
+            if (heat%potential > 0) then
+                state%temperature = heat%potential_scale*u(heat%potential)
+                state%accepted(1) = heat%potential_scale*a(A_TEMPERATURE_OLD)
+                state%older(1) = heat%potential_scale*a(A_TEMPERATURE_OLDER)
+            end if
+            if (water%potential > 0) then
+                state%pressure = water%potential_scale*u(water%potential)
+                state%accepted(2) = water%potential_scale*a(A_PRESSURE_OLD)
+                state%older(2) = water%potential_scale*a(A_PRESSURE_OLDER)
+            end if
+        end associate
+        do law = 1, size(self%forms, kind=int32)
+            associate (form => self%forms(law))
+                if (form%potential == 0) cycle
+                if (form%flux == 0) then
+                    state%gradients(:, law) = form%potential_scale*u_x(:, form%potential)
+                    cycle
+                end if
+                state%fluxes(:, law) = form%flux_scale*u(form%flux:form%flux + PLANE_DIMENSION - 1)
+                do d = 1, PLANE_DIMENSION
+                    state%divergences(law) = state%divergences(law) + form%flux_scale*u_x(d, form%flux + d - 1)
+                end do
+                if (form%gradient == 0) cycle
+                state%drivers(:, law) = form%gradient_scale*u(form%gradient:form%gradient + PLANE_DIMENSION - 1)
+                if (law == tangent_temperature) state%gradients(:, law) = state%drivers(:, law)
+            end associate
+        end do
+    end subroutine read_point
+
     ! ---- The closure of a law ----
 
-    !> \(\dot s-f\).
-    pure function read_rate(self, law, state) result(rate)
+    !> \(\dot s-f\), from the rate of what the law stores.
+    pure function read_rate(law, state, storage_rate) result(rate)
         implicit none (type, external)
-        class(type_weak_form), intent(in) :: self
         integer(int32), intent(in) :: law
         type(type_point_state), intent(in) :: state
+        real(real64), intent(in) :: storage_rate
         real(real64) :: rate
 
-        rate = 0.0_real64
-        associate (storage => self%forms(law)%storage)
-            if (state%transient) rate = self%history%compute_rate(storage, state%values(storage), state%point, state%cell)
-        end associate
+        rate = storage_rate
         if (law == tangent_pressure) rate = rate - state%source
     end function read_rate
 
-    module procedure compute_point_law
+    pure module subroutine compute_point_law(self, law, state, values)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(in) :: law
+        type(type_point_state), intent(in) :: state
+        type(type_point_law), intent(inout) :: values
+
         integer(int32) :: d
 
         associate (form => self%forms(law))
@@ -73,9 +236,15 @@ contains
                 values%driver = apply_tensor(state%gradients, values%potential_slopes) - values%body
             end if
         end associate
-    end procedure compute_point_law
+    end subroutine compute_point_law
 
-    module procedure compute_point_gradient_slopes
+    pure module subroutine compute_point_gradient_slopes(self, law, state, slopes)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(in) :: law
+        type(type_point_state), intent(in) :: state
+        type(type_gradient_slopes), intent(inout) :: slopes
+
         real(real64) :: log_slope
         integer(int32) :: w
 
@@ -98,41 +267,28 @@ contains
                 end do
             end if
         end associate
-    end procedure compute_point_gradient_slopes
-
-    module procedure compute_point_curvatures
-        real(real64) :: offset(2), ahead(2), behind(2)
-        integer(int32) :: w
-        logical :: ok
-
-        associate (water => self%forms(tangent_pressure))
-            if (water%potential == 0 .or. water%flux > 0 .or. water%nodal) return
-        end associate
-        do w = 1, size(self%forms, kind=int32)
-            if (self%forms(w)%potential == 0) cycle
-            offset = 0.0_real64
-            offset(w) = HESSIAN_STEPS(w)
-            ok = .false.
-            call read_liquid_slopes(self, state%slot, state%temperature + offset(tangent_temperature), &
-                                    state%pressure + offset(tangent_pressure), ahead, ok)
-            if (ok) call read_liquid_slopes(self, state%slot, state%temperature - offset(tangent_temperature), &
-                                            state%pressure - offset(tangent_pressure), behind, ok)
-            if (ok) state%curvatures(:, w) = apply_tensor(state%gradients, (ahead - behind)/(2.0_real64*HESSIAN_STEPS(w)))
-        end do
-    end procedure compute_point_curvatures
+    end subroutine compute_point_gradient_slopes
 
     ! ---- The rows of a law ----
 
     !> The rows of the module's header, each in its unit: the conservation row times
     !> \(L/q_s\), the flux row over \(\varphi_s\) and the gradient row over \(q_s\).
-    module procedure compute_point_law_residual
+    pure module subroutine compute_point_law_residual(self, law, state, rate, f0, f1)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(in) :: law
+        type(type_point_state), intent(in) :: state
+        real(real64), intent(in) :: rate
+        real(real64), intent(inout) :: f0(:)
+        real(real64), intent(inout) :: f1(:, :)
+
         type(type_point_law) :: values
         real(real64) :: resistance(PLANE_DIMENSION)
         integer(int32) :: c
 
         associate (form => self%forms(law))
-            f0(form%potential) = f0(form%potential) + (read_rate(self, law, state) + state%divergences(law))*form%row_scale
-            if (form%nodal) return
+            f0(form%potential) = f0(form%potential) + (read_rate(law, state, rate) + state%divergences(law))*form%row_scale
+            if (form%nodal .or. form%jump == JUMP_TWO_POINT) return
             call self%compute_point_law(law, state, values)
             if (form%flux == 0) then
                 f1(:, form%potential) = f1(:, form%potential) &
@@ -151,9 +307,18 @@ contains
                 f1(c, form%flux + c - 1) = -values%potential/form%potential_scale
             end do
         end associate
-    end procedure compute_point_law_residual
+    end subroutine compute_point_law_residual
 
-    module procedure compute_point_law_jacobian
+    pure module subroutine compute_point_law_jacobian(self, law, state, g0, g1, g2, g3)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        integer(int32), intent(in) :: law
+        type(type_point_state), intent(in) :: state
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+        real(real64), intent(inout) :: g2(:, :, :)
+        real(real64), intent(inout) :: g3(:, :, :, :)
+
         type(type_point_law) :: values
         integer(int32) :: w
 
@@ -167,7 +332,7 @@ contains
                                                                   *form%row_scale*state%lead/state%dt
                 end do
             end if
-            if (form%nodal) return
+            if (form%nodal .or. form%jump == JUMP_TWO_POINT) return
             call self%compute_point_law(law, state, values)
             if (form%flux > 0) then
                 call add_flux_rows(self, law, state, values, g0, g1, g2)
@@ -175,12 +340,12 @@ contains
                 call add_lagrange_row(self, law, state, values, g2, g3)
             end if
         end associate
-    end procedure compute_point_law_jacobian
+    end subroutine compute_point_law_jacobian
 
     !> The slopes of the flux row, of the gradient row and of the divergence.
-    subroutine add_flux_rows(self, law, state, values, g0, g1, g2)
+    pure subroutine add_flux_rows(self, law, state, values, g0, g1, g2)
         implicit none (type, external)
-        class(type_weak_form), intent(in) :: self
+        class(type_law_layout), intent(in) :: self
         integer(int32), intent(in) :: law
         type(type_point_state), intent(in) :: state
         type(type_point_law), intent(in) :: values
@@ -228,9 +393,9 @@ contains
     !> With \(\nabla\varphi=\sum_v\varphi_v\nabla v\) over \(v=p_w,T\),
     !> \(\partial_w\) of it is \(a(\partial_w\ln a\,\mathbf K\mathbf d+\mathbf K\sum_v\varphi_{vw}\nabla v)\)
     !> and the slope in \(\nabla v\) is \(a\,\varphi_v\mathbf K\).
-    subroutine add_lagrange_row(self, law, state, values, g2, g3)
+    pure subroutine add_lagrange_row(self, law, state, values, g2, g3)
         implicit none (type, external)
-        class(type_weak_form), intent(in) :: self
+        class(type_law_layout), intent(in) :: self
         integer(int32), intent(in) :: law
         type(type_point_state), intent(in) :: state
         type(type_point_law), intent(in) :: values
@@ -255,9 +420,9 @@ contains
     end subroutine add_lagrange_row
 
     !> Add what a row's \(\mathbf f_1\) gets from \(\nabla v\), given its slope \(\mathbf D\) in it.
-    subroutine add_gradient_slope(self, w, state, slope, row, g2, g3)
+    pure subroutine add_gradient_slope(self, w, state, slope, row, g2, g3)
         implicit none (type, external)
-        class(type_weak_form), intent(in) :: self
+        class(type_law_layout), intent(in) :: self
         !> The law whose potential is \(v\).
         integer(int32), intent(in) :: w
         type(type_point_state), intent(in) :: state
@@ -284,36 +449,5 @@ contains
         end do
     end subroutine add_gradient_slope
 
-    !> The slopes of \(p_l\) at one state: the phase split alone.
-    subroutine read_liquid_slopes(self, slot, temperature, pressure, slopes, ok)
-        implicit none (type, external)
-        class(type_weak_form), intent(inout) :: self
-        integer(int32), intent(in) :: slot
-        real(real64), intent(in) :: temperature, pressure
-        real(real64), intent(inout) :: slopes(2)
-        logical, intent(inout) :: ok
-
-        real(real64) :: values(NUM_CLOSURE_VALUES), all_slopes(2, NUM_CLOSURE_SLOPES)
-
-        call self%closure%evaluate(self%free_point, slot, temperature, pressure, NO_PARTS, .false., values, all_slopes, ok)
-        if (ok) slopes = all_slopes(:, CLOSURE_LIQUID_PRESSURE)
-    end subroutine read_liquid_slopes
-
-    ! ---- Output ----
-
-    module procedure compute_darcy_flux
-        real(real64) :: driver(PLANE_DIMENSION), values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES)
-        logical :: flow(NUM_CLOSURE_VALUES)
-
-        flow = NO_PARTS
-        flow(CLOSURE_CONDUCTIVITY) = .true.
-        ok = .false.
-        call self%closure%evaluate(self%free_point, slot, temperature, pressure, flow, .false., values, slopes, ok)
-        if (.not. ok) return
-        driver = slopes(tangent_pressure, CLOSURE_LIQUID_PRESSURE)*pressure_gradient &
-                 + slopes(tangent_temperature, CLOSURE_LIQUID_PRESSURE)*temperature_gradient &
-                 - self%density*self%gravity
-        flux = -values(CLOSURE_CONDUCTIVITY)*apply_tensor(mobility_of(inverse_mobility), driver)
-    end procedure compute_darcy_flux
 
 end submodule weak_form_law

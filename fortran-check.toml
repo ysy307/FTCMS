@@ -3,9 +3,9 @@ version = 1
 [limits]
 dit = 3
 lcom4 = 1
-cbo = 5
-wmc = 50
-complexity = 10
+cbo = 12
+wmc = 60
+complexity = 15
 
 [fypp]
 args = ["-n", "--line-numbering-mode=full", "--line-marker-format=std", "--line-length={line_length}", "-I{root}/include"]

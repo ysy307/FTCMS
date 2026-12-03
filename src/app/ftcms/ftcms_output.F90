@@ -9,13 +9,15 @@
 submodule(app_ftcms) ftcms_output
     use, intrinsic :: iso_c_binding, only: c_bool, c_double, c_int, c_int32_t, c_null_ptr, c_ptr
     use :: module_core, only: TIME_UNITS
-    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
+    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, FE_SPACES_LAGRANGE, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
+            SAMPLE_COUNT, SAMPLE_FLUX, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_ICE, &
+            SAMPLE_PRESSURE, SAMPLE_TEMPERATURE, SAMPLE_THERMAL_CONDUCTIVITY, SAMPLE_VAPOR, SAMPLE_WATER
     use :: core_interop_petscfe, only: type_petscfe_probe
+    use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
     use :: core_interop_petscfe_space, only: scalar_element
     use :: petscdmplex, only: DMPlexGetConeSize
-    use :: module_output, only: NUM_SAMPLES, SAMPLE_FLUX, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_ICE, &
-            SAMPLE_PRESSURE, SAMPLE_TEMPERATURE, SAMPLE_THERMAL_CONDUCTIVITY, SAMPLE_VAPOR, SAMPLE_WATER, &
-            type_output_directory, type_output_quantity
+    use :: module_output, only: type_output_directory, type_output_quantity
+    use :: core_validation_check_status, only: check_status
     implicit none (type, external)
 
 contains
@@ -25,7 +27,7 @@ contains
         class(type_ftcms), intent(inout) :: self
 
         type(type_output_directory) :: directory
-        logical :: print_progress, available(NUM_SAMPLES)
+        logical :: print_progress, available(SAMPLE_COUNT)
         real(real64) :: progress_interval
         real(real64), allocatable :: points(:, :)
         character(len=:), allocatable :: progress_unit
@@ -37,10 +39,10 @@ contains
         if (self%computation_type == COMP_TYPES_XZ_2D) axes = [1, 3]
 
         call directory%initialize(self%comm)
-        call self%field_writer%initialize(self%input, directory, available, self%time)
-        if (self%field_writer%is_active()) call build_output_dm(self)
-        call self%history_writer%initialize(self%input, directory, available, axes, self%time)
-        points = self%history_writer%get_points()
+        call self%writers%fields%initialize(self%input, directory, available, self%time)
+        if (self%writers%fields%is_active()) call build_output_dm(self)
+        call self%writers%history%initialize(self%input, directory, available, axes, self%time)
+        allocate (points, source=self%writers%history%get_points())
         allocate (self%observation_cells(size(points, 2)))
         do k = 1, size(points, 2, kind=int32)
             self%observation_cells(k) = locate_cell(self, points(:, k))
@@ -58,9 +60,9 @@ contains
 
         logical :: due
 
-        call self%field_writer%check(self%time, force, due)
+        call self%writers%fields%check(self%time, force, due)
         if (due) call write_fields(self)
-        call self%history_writer%check(self%time, force, due)
+        call self%writers%history%check(self%time, force, due)
         if (due) call write_history(self)
     end subroutine write_output
 
@@ -80,7 +82,7 @@ contains
         cerr = 0
         call space%initialize(transfer(self%output_dm%v, c_null_ptr), cerr)
         if (cerr /= 0) error stop "PETSc could not read the cell shapes of the output mesh"
-        quantities = self%field_writer%get_quantities()
+        allocate (quantities, source=self%writers%fields%get_quantities())
         do v = 1, size(quantities, kind=int32)
             degree = 0
             if (is_point_field(self, quantities(v))) degree = 1
@@ -100,9 +102,9 @@ contains
 
         select case (quantity%get_first())
         case (SAMPLE_TEMPERATURE)
-            is_point_field = self%temperature_field >= 0 .and. self%field_numbers(ROLE_FLUX, PHYSICS_TYPES_THERMAL) < 0
+            is_point_field = self%temperature_field >= 0 .and. self%space(PHYSICS_TYPES_THERMAL) == FE_SPACES_LAGRANGE
         case (SAMPLE_PRESSURE)
-            is_point_field = self%pressure_field >= 0 .and. self%field_numbers(ROLE_FLUX, PHYSICS_TYPES_HYDRAULIC) < 0
+            is_point_field = self%pressure_field >= 0 .and. self%space(PHYSICS_TYPES_HYDRAULIC) == FE_SPACES_LAGRANGE
         case default
             is_point_field = .false.
         end select
@@ -120,10 +122,14 @@ contains
         if (ierr /= 0) error stop "PETSc could not create an output vector"
         call fill_output(self, local)
         call DMGetGlobalVector(self%output_dm, global, ierr)
+        call check_status(ierr, "PETSc could not create an output vector")
         call DMLocalToGlobalBegin(self%output_dm, local, INSERT_VALUES, global, ierr)
+        call check_status(ierr, "PETSc could not gather the output vector")
         call DMLocalToGlobalEnd(self%output_dm, local, INSERT_VALUES, global, ierr)
+        call check_status(ierr, "PETSc could not gather the output vector")
         call DMRestoreLocalVector(self%output_dm, local, ierr)
-        call self%field_writer%write(transfer(self%output_dm%v, c_null_ptr), transfer(global%v, c_null_ptr), self%time)
+        call check_status(ierr, "PETSc could not release the output vectors")
+        call self%writers%fields%write(transfer(self%output_dm%v, c_null_ptr), transfer(global%v, c_null_ptr), self%time)
         call DMRestoreGlobalVector(self%output_dm, global, ierr)
         if (ierr /= 0) error stop "PETSc could not release the output vectors"
     end subroutine write_fields
@@ -145,7 +151,7 @@ contains
         if (ierr == 0) call VecGetArray(local, raw, ierr)
         if (ierr /= 0) error stop "PETSc could not open the output vector"
         raw = 0.0_real64
-        quantities = self%field_writer%get_quantities()
+        allocate (quantities, source=self%writers%fields%get_quantities())
         do v = 1, size(quantities, kind=int32)
             if (.not. is_point_field(self, quantities(v))) cycle
             if (quantities(v)%get_first() == SAMPLE_TEMPERATURE) then
@@ -170,7 +176,7 @@ contains
 
         PetscInt :: cell, c_start, c_end, offset
         PetscErrorCode :: ierr
-        real(real64) :: sample(NUM_SAMPLES), reference(PLANE_DIMENSION)
+        real(real64) :: sample(SAMPLE_COUNT), reference(PLANE_DIMENSION)
         integer(int32) :: v, first, width
         logical :: ok
 
@@ -185,6 +191,7 @@ contains
                 first = quantities(v)%get_first()
                 width = quantities(v)%get_width()
                 call PetscSectionGetFieldOffset(section, cell, v - 1, offset, ierr)
+                call check_status(ierr, "PETSc could not locate an output value")
                 raw(offset + 1:offset + width) = sample(first:first + width - 1)
             end do
         end do
@@ -213,12 +220,16 @@ contains
         if (ierr /= 0) error stop "PETSc could not open the accepted state"
         do point = p_start, p_end - 1
             call PetscSectionGetFieldDof(section, point, output_field, num_dofs, ierr)
+            call check_status(ierr, "PETSc could not locate an output value")
             if (num_dofs <= 0) cycle
             call PetscSectionGetFieldOffset(section, point, output_field, offset, ierr)
+            call check_status(ierr, "PETSc could not locate an output value")
             call PetscSectionGetFieldOffset(solution_section, point, field, solution_offset, ierr)
+            call check_status(ierr, "PETSc could not locate an unknown")
             raw(offset + 1) = scale*solution(solution_offset + 1)
         end do
         call VecRestoreArrayRead(self%local_solution, solution, ierr)
+        call check_status(ierr, "PETSc could not close the accepted state")
     end subroutine fill_points
 
     function ieee_nan() result(value)
@@ -263,11 +274,44 @@ contains
         PetscErrorCode :: ierr
 
         call DMGlobalToLocalBegin(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
-        if (ierr == 0) call DMGlobalToLocalEnd(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
+        call check_status(ierr, "PETSc could not read the accepted state")
+        call DMGlobalToLocalEnd(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
+        call check_status(ierr, "PETSc could not read the accepted state")
         call hold_essential_values(self)
-        if (ierr == 0) call insert_essential_values(self, self%local_solution, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the accepted state"
+        call insert_essential_values(self, self%local_solution)
+        if (self%pressure_field >= 0 .and. self%space(PHYSICS_TYPES_HYDRAULIC) == FE_SPACES_FINITE_VOLUME) then
+            call refresh_cell_fluxes(self)
+        end if
     end subroutine refresh_local_solution
+
+    !> The flux every cell has by what its faces carry, where the pressure has no gradient to tell it.
+    subroutine refresh_cell_fluxes(self)
+        implicit none (type, external)
+        class(type_ftcms), intent(inout) :: self
+
+        PetscInt :: cell, c_start, c_end
+        PetscReal :: volume, centroid(3), normal(3)
+        PetscErrorCode :: ierr
+        integer(c_int) :: cerr
+        logical :: ok
+
+        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
+        if (ierr /= 0) error stop "PETSc could not count the cells"
+        if (.not. allocated(self%cell_fluxes)) allocate (self%cell_fluxes(PLANE_DIMENSION, c_end - c_start))
+        self%cell_fluxes(:, :) = 0.0_real64
+        ok = .true.
+        cerr = 0
+        call self%physics%add_flux_moments(self%assembly%faces, self%assembly%interior, &
+                                           transfer(self%local_solution%v, c_null_ptr), self%cell_fluxes, ok, cerr, &
+                                           transfer(self%auxiliary%v, c_null_ptr))
+        if (cerr /= 0) error stop "PETSc could not integrate the fluxes of the faces"
+        do cell = c_start, c_end - 1
+            call DMPlexComputeCellGeometryFVM(self%dm, cell, volume, centroid, normal, ierr)
+            if (ierr /= 0) error stop "PETSc could not measure a cell"
+            self%cell_fluxes(:, cell - c_start + 1) = self%cell_fluxes(:, cell - c_start + 1)/volume
+        end do
+        if (.not. ok) self%cell_fluxes(:, :) = ieee_nan()
+    end subroutine refresh_cell_fluxes
 
     !> Every output quantity at one reference point of one cell.
     subroutine sample_state(self, cell, reference, sample, ok)
@@ -275,7 +319,7 @@ contains
         class(type_ftcms), intent(inout) :: self
         PetscInt, intent(in) :: cell
         real(real64), intent(in) :: reference(PLANE_DIMENSION)
-        real(real64), intent(inout) :: sample(NUM_SAMPLES)
+        real(real64), intent(inout) :: sample(SAMPLE_COUNT)
         logical, intent(inout) :: ok
 
         real(real64) :: description(6)
@@ -287,9 +331,13 @@ contains
         real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION), flux(PLANE_DIMENSION)
         integer(int32) :: slot
         integer(c_int) :: cerr
+        PetscInt :: first_cell, last_cell
+        PetscErrorCode :: ierr
 
         sample = 0.0_real64
         ok = .false.
+        call DMPlexGetHeightStratum(self%dm, 0, first_cell, last_cell, ierr)
+        call check_status(ierr, "PETSc could not count the cells")
         dm = transfer(self%dm%v, dm)
         call probe%initialize(dm)
         local = transfer(self%local_solution%v, local)
@@ -304,6 +352,7 @@ contains
                                                 points, values(1:1, :), gradients, cerr)
             sample(SAMPLE_TEMPERATURE) = self%temperature_scale*values(1, 1)
             temperature_gradient = self%temperature_scale*gradients(:, 1, 1)
+            call add_constant(PHYSICS_TYPES_THERMAL, self%temperature_scale, sample(SAMPLE_TEMPERATURE))
         end if
         sample(SAMPLE_PRESSURE) = self%fixed_pressure
         if (cerr == 0 .and. self%pressure_field >= 0) then
@@ -311,6 +360,7 @@ contains
                                                 points, values(1:1, :), gradients, cerr)
             sample(SAMPLE_PRESSURE) = self%pressure_scale*values(1, 1)
             pressure_gradient = self%pressure_scale*gradients(:, 1, 1)
+            call add_constant(PHYSICS_TYPES_HYDRAULIC, self%pressure_scale, sample(SAMPLE_PRESSURE))
         end if
         if (cerr /= 0) return
 
@@ -335,12 +385,27 @@ contains
             call read_flux(PHYSICS_TYPES_HYDRAULIC, self%flux_scale, flux)
         else if (self%nodal_flux) then
             call compute_nodal_cell_flux(self, cell, flux, ok)
+        else if (self%pressure_field >= 0 .and. self%space(PHYSICS_TYPES_HYDRAULIC) == FE_SPACES_FINITE_VOLUME) then
+            flux = self%cell_fluxes(:, cell - first_cell + 1)
         else if (self%pressure_field >= 0) then
             call self%physics%compute_darcy_flux(slot, sample(SAMPLE_TEMPERATURE), sample(SAMPLE_PRESSURE), temperature_gradient, &
                                                  pressure_gradient, inverse_mobility, flux, ok)
         end if
         sample(SAMPLE_FLUX:SAMPLE_FLUX + PLANE_DIMENSION - 1) = flux
     contains
+        !> Add the number per cell one potential is the sum with, if it is one.
+        subroutine add_constant(id, scale, value)
+            implicit none (type, external)
+            integer(int32), intent(in) :: id
+            real(real64), intent(in) :: scale
+            real(real64), intent(inout) :: value
+
+            if (self%field_numbers(ROLE_CONSTANT, id) < 0 .or. cerr /= 0) return
+            call probe%evaluate_cell(local, int(self%field_numbers(ROLE_CONSTANT, id), c_int), int(cell, c_int), points, &
+                                     values(1:1, :), divergence, cerr)
+            value = value + scale*values(1, 1)
+        end subroutine add_constant
+
         !> The flux unknown of one equation at the point.
         subroutine read_flux(id, scale, value)
             implicit none (type, external)
@@ -355,7 +420,7 @@ contains
         end subroutine read_flux
     end subroutine sample_state
 
-    !> The local cell holding `plane`, or -1.
+    !> The cell of this rank holding `plane`, or -1.
     !>
     !> A brute-force test of every local cell against its map; the
     !> observation points are few and located once.
@@ -369,14 +434,20 @@ contains
         PetscInt :: cell, c_start, c_end
         PetscErrorCode :: ierr
         real(c_double) :: points(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1)
-        integer(c_int) :: cerr
+        logical, allocatable :: owned(:)
+        integer(c_int) :: cerr, k
         real(real64), parameter :: SLACK = 1.0e-10_real64
 
         found = -1
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
+        if (ierr /= 0) error stop "PETSc could not count the cells"
         points(:, 1) = plane
         call probe%initialize(transfer(self%dm%v, c_null_ptr))
+        call PETSCFE_ASSEMBLY%get_owned(transfer(self%dm%v, c_null_ptr), &
+                                        [(k, k=int(c_start, c_int), int(c_end, c_int) - 1_c_int)], owned, cerr)
+        if (cerr /= 0) error stop "PETSc could not tell which cells this rank owns"
         do cell = c_start, c_end - 1
+            if (.not. owned(cell - c_start + 1)) cycle
             call probe%compute_reference_coordinates(int(cell, c_int), points, reference, cerr)
             if (cerr /= 0) cycle
             if (is_triangle(self, cell)) then
@@ -395,7 +466,7 @@ contains
         class(type_ftcms), intent(inout) :: self
 
         type(type_petscfe_probe) :: probe
-        real(real64) :: local(NUM_SAMPLES, size(self%observation_cells)), total(NUM_SAMPLES, size(self%observation_cells))
+        real(real64) :: local(SAMPLE_COUNT, size(self%observation_cells)), total(SAMPLE_COUNT, size(self%observation_cells))
         real(real64) :: held(size(self%observation_cells)), holders(size(self%observation_cells))
         real(real64) :: reference(PLANE_DIMENSION, 1)
         real(real64), allocatable :: points(:, :)
@@ -406,7 +477,7 @@ contains
         call refresh_local_solution(self)
         local = 0.0_real64
         held = 0.0_real64
-        points = self%history_writer%get_points()
+        allocate (points, source=self%writers%history%get_points())
         call probe%initialize(transfer(self%dm%v, c_null_ptr))
         do k = 1, size(self%observation_cells, kind=int32)
             if (self%observation_cells(k) < 0) cycle
@@ -424,18 +495,7 @@ contains
             if (holders(k) > 0.0_real64) total(:, k) = total(:, k)/holders(k)
             if (holders(k) <= 0.0_real64) total(:, k) = ieee_nan()
         end do
-        call self%history_writer%write(self%time, total)
+        call self%writers%history%write(self%time, total)
     end subroutine write_history
-
-    module subroutine destroy_output(self)
-        implicit none (type, external)
-        class(type_ftcms), intent(inout) :: self
-
-        PetscErrorCode :: ierr
-
-        if (self%has_output_dm) call DMDestroy(self%output_dm, ierr)
-        self%has_output_dm = .false.
-        call self%history_writer%destroy()
-    end subroutine destroy_output
 
 end submodule ftcms_output

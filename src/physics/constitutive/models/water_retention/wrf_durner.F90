@@ -1,7 +1,7 @@
 submodule(models_wrf) wrf_durner
     implicit none (type, external)
 contains
-    module subroutine calculate_wrf_durner(self, h, Qw)
+    pure module subroutine calculate_wrf_durner(self, h, Qw)
         implicit none (type, external)
         class(type_wrf_durner), intent(in) :: self
         real(real64), intent(in) :: h
@@ -17,7 +17,7 @@ contains
 
     end subroutine calculate_wrf_durner
 
-    module subroutine calculate_wrf_durner_derivative(self, h, dQw_dh)
+    pure module subroutine calculate_wrf_durner_derivative(self, h, dQw_dh)
         implicit none (type, external)
         class(type_wrf_durner), intent(in) :: self
         real(real64), intent(in) :: h

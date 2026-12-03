@@ -1,6 +1,7 @@
 module types_config_conditions_initial
     use, intrinsic :: iso_fortran_env, only: real64, int32
     use :: core_types_config_base, only:abst_config
+    use :: core_allocate, only: allocate_array
     implicit none (type, external)
     private
 
@@ -19,7 +20,6 @@ module types_config_conditions_initial
         real(real64), allocatable :: values(:)
     contains
 
-        procedure, public, pass(self) :: copy => copy_config_ic
         procedure, public, pass(self) :: reset => reset_config_ic
 
         procedure, public, pass(self) :: set_values => set_values_config_ic
@@ -27,26 +27,6 @@ module types_config_conditions_initial
     end type type_config_ic
 
 contains
-
-    subroutine copy_config_ic(self, source)
-        implicit none (type, external)
-        class(type_config_ic), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        select type (source)
-        type is (type_config_ic)
-        
-            call self%set(self%active, source%active)
-            call self%set(self%physics_type, source%physics_type)
-            call self%set(self%ic_kind, source%ic_kind)
-            call self%set(self%value, source%value)
-        if (allocated(source%values)) then
-            allocate (self%values, source=source%values)
-        end if
-        class default
-            call self%reset()
-        end select
-    end subroutine copy_config_ic
 
     subroutine reset_config_ic(self)
         implicit none (type, external)
@@ -74,7 +54,7 @@ contains
         if (present(physics_type)) self%physics_type = physics_type
         if (present(ic_kind)) self%ic_kind = ic_kind
         if (present(value)) self%value = value
-        if (present(values)) self%values = values
+        if (present(values)) call allocate_array(self%values, values)
     end subroutine set_values_config_ic
 
     !> Copy out any of the components asked for.
@@ -92,7 +72,7 @@ contains
         if (present(ic_kind)) ic_kind = self%ic_kind
         if (present(value)) value = self%value
         if (present(values)) then
-            if (allocated(self%values)) values = self%values
+            if (allocated(self%values)) call allocate_array(values, self%values)
         end if
     end subroutine get_values_config_ic
 

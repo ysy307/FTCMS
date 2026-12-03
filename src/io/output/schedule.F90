@@ -3,7 +3,7 @@ module io_output_schedule
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: FILE_FORMATS, TIME_UNITS, type_config_output_manager
     use :: core_constants_ids, only: FILE_FORMATS_NONE
-    use :: module_input, only: input_translator, type_input
+    use :: module_input, only: OUTPUT_TRANSLATOR, type_input
     implicit none (type, external)
     private
 
@@ -53,7 +53,7 @@ contains
         integer(int32) :: interval_unit, output_unit
         real(real64) :: interval
 
-        call input_translator%execute(input, output_type, config)
+        call OUTPUT_TRANSLATOR%execute(input, output_type, config)
         call config%get_values(file_format=file_format, interval_val=interval, interval_unit=interval_unit, &
                                output_unit=output_unit)
         self%next = time

@@ -8,16 +8,25 @@ module physics_constitutive_base
     use :: module_core, only:type_state
     use :: constitutive_constants, only:TtoK => celsius_to_kelvin, &
         P_atm => standard_atmospheric_pressure, &
-        min_vapor_density, &
         reference_water_density, &
         water_triple_point_temperature, &
-        water_critical_point_temperature, &
-        iapws97_liquid_min_temperature
+        water_critical_point_temperature
     implicit none (type, external)
     private
 
     public :: abst_constitutive
     public :: type_iapws_wrapper
+
+    !> Lowest temperature [K] at which the bundled IAPWS-97 implementation
+    !> still resolves a liquid (Region 1) state instead of reporting the
+    !> region as invalid; see get_region_iapws97 in
+    !> third_party/IAPWS/src/iapws97/iapws97_base.F90. This is the actual
+    !> validity floor of the library's Region 1 branch, well below the
+    !> triple point, and covers the supercooled liquid water that persists
+    !> in unfrozen pore films below 0 degC.
+    real(real64), parameter :: iapws97_liquid_min_temperature = 243.15_real64
+
+    real(real64), parameter :: min_vapor_density = 1.0e-8_real64
 
     !> Abstract base type for constitutive models
     type, abstract :: abst_constitutive
@@ -152,7 +161,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine shift_temperature_absolute_abst_constitutive(self, temperature_degree, temperature_K)
+    pure subroutine shift_temperature_absolute_abst_constitutive(self, temperature_degree, temperature_K)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -184,7 +193,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine shift_pressure_absolute_abst_constitutive(self, pressure_gauge, pressure_absolute)
+    pure subroutine shift_pressure_absolute_abst_constitutive(self, pressure_gauge, pressure_absolute)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -219,7 +228,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine get_thermo_state_TP(self, state, T_K, P_abs, held)
+    pure subroutine get_thermo_state_TP(self, state, T_K, P_abs, held)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -265,7 +274,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine get_thermo_state_T(self, state, T_K)
+    pure subroutine get_thermo_state_T(self, state, T_K)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -308,7 +317,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_rho_water_abst_constitutive(self, state, density)
+    pure subroutine calc_rho_water_abst_constitutive(self, state, density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -341,7 +350,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_water_dT_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_water_dT_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -374,7 +383,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_water_dP_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_water_dP_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -407,7 +416,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_cp_water_abst_constitutive(self, state, cp)
+    pure subroutine calc_cp_water_abst_constitutive(self, state, cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -485,7 +494,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_rho_ice_abst_constitutive(self, state, density)
+    pure subroutine calc_rho_ice_abst_constitutive(self, state, density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -516,7 +525,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_ice_dT_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_ice_dT_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -547,7 +556,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_ice_dP_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_ice_dP_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -578,7 +587,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_cp_ice_abst_constitutive(self, state, cp)
+    pure subroutine calc_cp_ice_abst_constitutive(self, state, cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -654,7 +663,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_rho_vapor_abst_constitutive(self, state, density)
+    pure subroutine calc_rho_vapor_abst_constitutive(self, state, density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -753,7 +762,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_rho_vapor_saturation_abst_constitutive(self, state, density)
+    pure subroutine calc_rho_vapor_saturation_abst_constitutive(self, state, density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -787,7 +796,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_vapor_saturation_dT_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_vapor_saturation_dT_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -849,7 +858,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_cp_vapor_abst_constitutive(self, state, cp)
+    pure subroutine calc_cp_vapor_abst_constitutive(self, state, cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -875,7 +884,7 @@ contains
     !> Numerical guarantees: defined by IAPWS-97 regions 2 and 4.
     !> Computational complexity: \(O(1)\) memory and arithmetic.
     !> Failure behavior: returns without error.
-    subroutine calc_dcp_vapor_dT_abst_constitutive(self, state, deriv_cp)
+    pure subroutine calc_dcp_vapor_dT_abst_constitutive(self, state, deriv_cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -1048,7 +1057,7 @@ contains
     !> evaluates each formulation once, and none when the record already belongs
     !> to the point. The heat-capacity derivatives are not recorded: only a
     !> tangent reads them, once.
-    subroutine fill_properties_abst_constitutive(self, state)
+    pure subroutine fill_properties_abst_constitutive(self, state)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(inout) :: state
@@ -1074,7 +1083,7 @@ contains
 
     !> One phase property of a state: its record, else a direct IAPWS evaluation
     !> of that phase alone.
-    function phase_value(self, state, index) result(value)
+    pure function phase_value(self, state, index) result(value)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -1097,7 +1106,7 @@ contains
     end function phase_value
 
     !> One saturation property of a state: its record, else a direct IAPWS-97 evaluation.
-    function saturation_value(self, state, index) result(value)
+    pure function saturation_value(self, state, index) result(value)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -1119,7 +1128,7 @@ contains
     !>
     !> Outside the IAPWS-97 liquid region the reference values without slopes; a
     !> pressure held at the atmospheric one gives no pressure slope.
-    subroutine evaluate_water(self, T_K, P_abs, held, values)
+    pure subroutine evaluate_water(self, T_K, P_abs, held, values)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         real(real64), intent(in) :: T_K, P_abs
@@ -1135,7 +1144,7 @@ contains
     end subroutine evaluate_water
 
     !> \((\rho_i,\partial\rho_i/\partial T,\partial\rho_i/\partial p,c_i)\) at (T_K, P_abs).
-    subroutine evaluate_ice(self, T_K, P_abs, held, values)
+    pure subroutine evaluate_ice(self, T_K, P_abs, held, values)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         real(real64), intent(in) :: T_K, P_abs
@@ -1149,7 +1158,7 @@ contains
     end subroutine evaluate_ice
 
     !> \((\partial c_w/\partial T,\partial c_w/\partial p)\), from one evaluation.
-    subroutine calc_dcp_water_abst_constitutive(self, state, dcp_dT, dcp_dP)
+    pure subroutine calc_dcp_water_abst_constitutive(self, state, dcp_dT, dcp_dP)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -1167,7 +1176,7 @@ contains
     end subroutine calc_dcp_water_abst_constitutive
 
     !> \((\partial c_i/\partial T,\partial c_i/\partial p)\); a held pressure needs no second evaluation.
-    subroutine calc_dcp_ice_abst_constitutive(self, state, dcp_dT, dcp_dP)
+    pure subroutine calc_dcp_ice_abst_constitutive(self, state, dcp_dT, dcp_dP)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -1186,7 +1195,7 @@ contains
     !>
     !> Outside the triple and critical point the value is held at the bound, so
     !> the slope is zero there.
-    subroutine calc_latent_heat_abst_constitutive(self, state, latent_heat, dlatent_heat_dT)
+    pure subroutine calc_latent_heat_abst_constitutive(self, state, latent_heat, dlatent_heat_dT)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -1201,7 +1210,7 @@ contains
     !>
     !> The line runs from the triple to the critical point; outside it every
     !> value is the bound's, and the slopes along the line are zero.
-    subroutine evaluate_saturation(self, T_K, saturation)
+    pure subroutine evaluate_saturation(self, T_K, saturation)
         implicit none (type, external)
         class(abst_constitutive), intent(in) :: self
         real(real64), intent(in) :: T_K

@@ -43,7 +43,7 @@ contains
 
     end subroutine initialize_holder_thcs
 
-    module subroutine calc_lambda_dispersivity_abst_thc(self, lambda_0, htc_water, q_x, q_y, q_z, lambda)
+    pure module subroutine calc_lambda_dispersivity_abst_thc(self, lambda_0, htc_water, q_x, q_y, q_z, lambda)
         implicit none (type, external)
         class(abst_thc), intent(in) :: self
         real(real64), intent(in) :: lambda_0

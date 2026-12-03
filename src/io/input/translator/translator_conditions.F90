@@ -9,12 +9,11 @@ contains
 
     module subroutine execute_condition_boundary(self, input, target_physics, configs)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_boundary_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         integer(int32), intent(in) :: target_physics
         type(type_config_bc), intent(inout), allocatable :: configs(:)
 
-        integer(int32) :: i
         integer(int32) :: index, num_active
         integer(int32) :: bc_kind, bc_data_kind, num_variables, num_time_points
         real(real64), allocatable :: time_points(:), values(:, :)
@@ -53,78 +52,91 @@ contains
                 bc_data_kind = BC_DATA_PROVIDERS%to_id(physics_data%bc_value_type)
                 num_time_points = physics_data%num_time_points
 
-                select case (bc_kind)
-                case (THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, &
-                      HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX)
-                    num_variables = 1
-                    call size_series(num_variables, num_time_points, time_points, values)
-                    do i = 1, num_time_points
-                        time_points(i) = physics_data%values(i)%time
-                        values(1, i) = physics_data%values(i)%value
-                    end do
-
-                case (THERMAL_BC_TYPES_ROBIN, THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_RADIATION)
-                    ! Two values, or five for a Robin coefficient that switches with the surface value.
-                    num_variables = 2
-                    if (allocated(physics_data%values(1)%values)) then
-                        if (size(physics_data%values(1)%values) >= 5) num_variables = 5
-                    end if
-                    call size_series(num_variables, num_time_points, time_points, values)
-                    do i = 1, num_time_points
-                        time_points(i) = physics_data%values(i)%time
-
-                        if (.not. allocated(physics_data%values(i)%values)) then
-                            error stop 'Boundary condition requires two values, but none were provided.'
-                        end if
-                        if (size(physics_data%values(i)%values) < 2) then
-                            error stop 'Boundary condition requires at least two values.'
-                        end if
-
-                        if (size(physics_data%values(i)%values) < num_variables) then
-                            error stop 'Every time of a switching Robin condition needs all five values.'
-                        end if
-                        values(:, i) = physics_data%values(i)%values(1:num_variables)
-                    end do
-
-                case (HYDRAULIC_BC_TYPES_SEEPAGE)
-                    num_variables = 3
-                    call size_series(num_variables, num_time_points, time_points, values)
-                    do i = 1, num_time_points
-                        time_points(i) = physics_data%values(i)%time
-
-                        if (.not. allocated(physics_data%values(i)%values)) then
-                            error stop 'Seepage BC requires three values [q_pot m/s, Pmin Pa, Pmax Pa].'
-                        end if
-                        if (size(physics_data%values(i)%values) < 3) then
-                            error stop 'Seepage BC requires at least three values [q_pot m/s, Pmin Pa, Pmax Pa].'
-                        end if
-
-                        values(:, i) = physics_data%values(i)%values(1:3)
-                    end do
-
-                case (THERMAL_BC_TYPES_ATMOSPHERIC, HYDRAULIC_BC_TYPES_ATMOSPHERIC)
-                    ! Atmospheric BC: initialized to zeros; DA controller updates each cycle.
-                    num_variables = 3
-                    bc_data_kind = BC_DATA_PROVIDERS_CONSTANT
-                    num_time_points = 1
-                    call size_series(num_variables, num_time_points, time_points, values)
-                    time_points(1) = 0.0_real64
-                    values(:, 1) = 0.0_real64
-
-                case default
-                    num_variables = 0
-                    call size_series(num_variables, num_time_points, time_points, values)
-                end select
+                call fill_series(physics_data, bc_kind, num_time_points, bc_data_kind, num_variables, time_points, values)
 
                 ! Store the JSON id for mapping to the mesh's "Face Sets".
                 call configs(num_active)%set_values(boundary_id=input%conditions%boundary_conditions(index)%id, &
                                                     physics_type=target_physics, bc_kind=bc_kind, &
                                                     bc_data_kind=bc_data_kind, time_points=time_points, values=values, &
-                                                    num_time_points=num_time_points, num_variables=num_variables)
+                                                    num_variables=num_variables)
             end associate
         end do
 
     end subroutine execute_condition_boundary
+
+    !> The times and the (variable, time) values of one boundary's series, as many as its kind takes.
+    subroutine fill_series(physics_data, bc_kind, num_time_points, bc_data_kind, num_variables, time_points, values)
+        implicit none (type, external)
+        type(type_boundary_local), intent(in) :: physics_data
+        integer(int32), intent(in) :: bc_kind
+        integer(int32), intent(inout) :: num_time_points, bc_data_kind, num_variables
+        real(real64), allocatable, intent(inout) :: time_points(:), values(:, :)
+
+        integer(int32) :: i
+
+        select case (bc_kind)
+        case (THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, &
+              HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX)
+            num_variables = 1
+            call size_series(num_variables, num_time_points, time_points, values)
+            do i = 1, num_time_points
+                time_points(i) = physics_data%values(i)%time
+                values(1, i) = physics_data%values(i)%value
+            end do
+
+        case (THERMAL_BC_TYPES_ROBIN, THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_RADIATION)
+            ! Two values, or five for a Robin coefficient that switches with the surface value.
+            num_variables = 2
+            if (allocated(physics_data%values(1)%values)) then
+                if (size(physics_data%values(1)%values) >= 5) num_variables = 5
+            end if
+            call size_series(num_variables, num_time_points, time_points, values)
+            do i = 1, num_time_points
+                time_points(i) = physics_data%values(i)%time
+
+                if (.not. allocated(physics_data%values(i)%values)) then
+                    error stop 'Boundary condition requires two values, but none were provided.'
+                end if
+                if (size(physics_data%values(i)%values) < 2) then
+                    error stop 'Boundary condition requires at least two values.'
+                end if
+
+                if (size(physics_data%values(i)%values) < num_variables) then
+                    error stop 'Every time of a switching Robin condition needs all five values.'
+                end if
+                values(:, i) = physics_data%values(i)%values(1:num_variables)
+            end do
+
+        case (HYDRAULIC_BC_TYPES_SEEPAGE)
+            num_variables = 3
+            call size_series(num_variables, num_time_points, time_points, values)
+            do i = 1, num_time_points
+                time_points(i) = physics_data%values(i)%time
+
+                if (.not. allocated(physics_data%values(i)%values)) then
+                    error stop 'Seepage BC requires three values [q_pot m/s, Pmin Pa, Pmax Pa].'
+                end if
+                if (size(physics_data%values(i)%values) < 3) then
+                    error stop 'Seepage BC requires at least three values [q_pot m/s, Pmin Pa, Pmax Pa].'
+                end if
+
+                values(:, i) = physics_data%values(i)%values(1:3)
+            end do
+
+        case (THERMAL_BC_TYPES_ATMOSPHERIC, HYDRAULIC_BC_TYPES_ATMOSPHERIC)
+            ! Atmospheric BC: initialized to zeros; DA controller updates each cycle.
+            num_variables = 3
+            bc_data_kind = BC_DATA_PROVIDERS_CONSTANT
+            num_time_points = 1
+            call size_series(num_variables, num_time_points, time_points, values)
+            time_points(1) = 0.0_real64
+            values(:, 1) = 0.0_real64
+
+        case default
+            num_variables = 0
+            call size_series(num_variables, num_time_points, time_points, values)
+        end select
+    end subroutine fill_series
 
     !> Size the times and the (variable, time) values of one boundary's series.
     subroutine size_series(num_variables, num_time_points, time_points, values)
@@ -138,7 +150,7 @@ contains
 
     module subroutine execute_condition_initial(self, input, ic_target, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_initial_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         integer(int32), intent(in) :: ic_target
         type(type_config_ic), intent(inout) :: config
@@ -173,7 +185,7 @@ contains
 
     module subroutine execute_condition_time(self, input, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_time_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         type(type_config_time), intent(inout) :: config
 
@@ -194,7 +206,7 @@ contains
 
     module subroutine execute_condition_time_ats(self, input, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_time_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         type(type_config_time_ats), intent(inout) :: config
 
@@ -214,8 +226,6 @@ contains
                                    error_atol_pressure=ats%error_absolute_tolerance_pressure, &
                                    pi_k_p=ats%proportional_gain, pi_k_i=ats%integral_gain, &
                                    safety_factor=ats%safety_factor, max_growth_rate=ats%max_growth_rate, &
-                                   max_dT_per_step=ats%max_temperature_change_per_step, &
-                                   max_relative_change_per_step=ats%max_relative_change_per_step, &
                                    dt_min=time_control%time_stepping%min_step*time_conv_coeff, &
                                    dt_max=time_control%time_stepping%max_step*time_conv_coeff)
         end associate

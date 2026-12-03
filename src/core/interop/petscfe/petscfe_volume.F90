@@ -12,9 +12,10 @@
 !> when the assembler is initialised, and kept per element.
 !>
 !> The boundary terms of the same weak form are integrated the same way, face
-!> by face of a label value, from the closure of each face's cell. Auxiliary
-!> fields on a second DM over the same cells are interpolated at the same
-!> points and handed to the physics beside the state.
+!> by face of a label value, from the closure of each face's cell, and the terms
+!> two cells share face by face between them, from the closures of both as one
+!> element. Auxiliary fields on a second DM over the same cells are interpolated
+!> at the same points and handed to the physics beside the state.
 !>
 !> Cells of one shape have one closure layout and one quadrature, so a mesh is
 !> assembled shape by shape. A mesh of one shape is one block.
@@ -29,6 +30,7 @@ module core_interop_petscfe_volume
     public :: abst_point_physics
     public :: type_volume_assembler
     public :: type_face_assembler
+    public :: type_interior_assembler
 
     !> Pointwise integrands of a weak form, requested once per quadrature point.
     !>
@@ -50,6 +52,8 @@ module core_interop_petscfe_volume
         procedure(abst_point_jacobian), public, pass(self), deferred :: compute_point_jacobian
         procedure, public, pass(self) :: compute_face_residual => compute_no_face_residual
         procedure, public, pass(self) :: compute_face_jacobian => compute_no_face_jacobian
+        procedure, public, pass(self) :: compute_interior_residual => compute_no_interior_residual
+        procedure, public, pass(self) :: compute_interior_jacobian => compute_no_interior_jacobian
         procedure, public, pass(self) :: add_cell_residual => add_no_cell_residual
         procedure, public, pass(self) :: add_cell_jacobian => add_no_cell_jacobian
     end type abst_point_physics
@@ -139,8 +143,16 @@ module core_interop_petscfe_volume
         real(real64), allocatable :: coordinates(:, :, :)
         !> Quadrature weight times the area element at (q, e).
         real(real64), allocatable :: measure(:, :)
-        !> Unit normals out of the cell at (d, q, e); of faces only.
+        !> Unit normals out of the cell, or out of the first of two, at (d, q, e); of faces only.
         real(real64), allocatable :: normals(:, :, :)
+        !> Ordinals among the local cells, from 1, and centroids of the cells of a face, at
+        !> (side, e) and (d, side, e); of faces only.
+        integer(int32), allocatable :: neighbors(:, :)
+        real(real64), allocatable :: centers(:, :, :)
+        !> Mean measure of the cells of a face per measure of the face; of faces only.
+        real(real64), allocatable :: extents(:)
+        !> Whether a face is this rank's to assemble; of faces only.
+        logical, allocatable :: assembled(:)
         !> Physical basis values at (c, k, q, e).
         real(real64), allocatable :: values(:, :, :, :)
         !> Physical basis gradients \(\partial\phi/\partial x_d\) at (d, c, k, q, e).
@@ -222,15 +234,158 @@ module core_interop_petscfe_volume
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self) :: compute_residual => compute_face_residual_terms
         procedure, public, pass(self) :: compute_jacobian => compute_face_jacobian_terms
+        procedure, public, pass(self) :: add_moments => add_face_moments
         procedure, private, pass(self) :: find_set
     end type type_face_assembler
+
+    !> The face loops that integrate what two cells share over the faces between them.
+    !>
+    !> A face is an element whose closure is that of its first cell and then that of
+    !> its second, and whose components are numbered likewise: those of the second
+    !> cell follow the \(n\) of the first.
+    type :: type_interior_assembler
+        private
+        !> Cell dimension.
+        integer(int32) :: dim = 0
+        !> Whether an auxiliary DM is integrated beside the state.
+        logical :: has_aux = .false.
+        !> The faces this rank holds, its own and those it only reads.
+        integer(int32) :: num_faces = 0
+        !> How far a line between the centroids of two cells turns off the normal of
+        !> their face: the largest of one minus its cosine.
+        real(real64) :: skewness = 0.0_real64
+        !> The faces by the shapes of their two cells.
+        type(type_element_block), allocatable :: blocks(:)
+    contains
+        ! ---- Lifecycle ----
+        procedure, public, pass(self) :: initialize => initialize_interior_assembler
+        procedure, public, pass(self) :: destroy => destroy_interior_assembler
+        ! ---- Algorithm / Operation ----
+        procedure, public, pass(self) :: compute_residual => compute_interior_residual_terms
+        procedure, public, pass(self) :: compute_jacobian => compute_interior_jacobian_terms
+        procedure, public, pass(self) :: add_moments => add_interior_moments
+        ! ---- Getter ----
+        procedure, public, pass(self) :: get_num_faces
+        procedure, public, pass(self) :: get_num_points => get_num_interior_points
+        procedure, public, pass(self) :: get_skewness
+    end type type_interior_assembler
+
+    interface
+        ! ---- petscfe_interior ----
+
+        !> Read the faces between two cells and the closures of both. \(O(N_F N_q N_{dof} n_c d)\) memory.
+        !>
+        !> Assumes what `type_volume_assembler%initialize` assumes, and that this rank
+        !> holds both cells of every face it owns and of every face of a cell it owns.
+        module subroutine initialize_interior_assembler(self, dm, ierr, aux_dm)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(inout) :: self
+            !> A DM whose elements and section are set up, as its C handle.
+            type(c_ptr), intent(in) :: dm
+            !> PETSc error code; zero on success.
+            integer(c_int), intent(inout) :: ierr
+            !> A DM of auxiliary fields over the same cells, as its C handle.
+            type(c_ptr), intent(in), optional :: aux_dm
+        end subroutine initialize_interior_assembler
+
+        !> Forget the faces. Costs \(O(1)\).
+        module subroutine destroy_interior_assembler(self)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(inout) :: self
+        end subroutine destroy_interior_assembler
+
+        !> Add the residual of the faces this rank owns to a local vector.
+        !>
+        !> \(F_k\mathrel{+}=\sum_q w_q\det J_{e,q}\sum_i(\phi_{k,i}f_{0,i}+\nabla\phi_{k,i}\cdot\mathbf f_{1,i})\)
+        !> over the closure dofs of both cells, the basis of a cell being zero in the
+        !> other. A face with a point the physics refuses contributes NaN and `ok` is
+        !> set false. PETSc failures return its code.
+        module subroutine compute_interior_residual_terms(self, physics, local_x, local_f, ok, ierr, local_a)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(in) :: self
+            !> The integrands.
+            class(abst_point_physics), intent(inout) :: physics
+            !> Local state, with essential values inserted.
+            type(c_ptr), intent(in) :: local_x
+            !> Local residual the terms are added to.
+            type(c_ptr), intent(in) :: local_f
+            !> Set false when the physics refuses a point; left unchanged otherwise.
+            logical, intent(inout) :: ok
+            !> PETSc error code; zero on success.
+            integer(c_int), intent(inout) :: ierr
+            !> Local auxiliary vector of the auxiliary DM.
+            type(c_ptr), intent(in), optional :: local_a
+        end subroutine compute_interior_residual_terms
+
+        !> Add the Jacobian of `compute_residual` to a matrix, unassembled.
+        module subroutine compute_interior_jacobian_terms(self, physics, local_x, matrix, ok, ierr, local_a)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(in) :: self
+            !> The integrands.
+            class(abst_point_physics), intent(inout) :: physics
+            !> Local state, with essential values inserted.
+            type(c_ptr), intent(in) :: local_x
+            !> Matrix the terms are added to.
+            type(c_ptr), intent(in) :: matrix
+            !> Set false when the physics refuses a point; left unchanged otherwise.
+            logical, intent(inout) :: ok
+            !> PETSc error code; zero on success.
+            integer(c_int), intent(inout) :: ierr
+            !> Local auxiliary vector of the auxiliary DM.
+            type(c_ptr), intent(in), optional :: local_a
+        end subroutine compute_interior_jacobian_terms
+
+        !> Add \(\int_e f_{0,i}(\mathbf x-\mathbf x_K)\) of every face to both its cells.
+        !>
+        !> With \(f_0\) the flux out of a cell, the sum over its faces is the integral
+        !> of the flux over the cell, exactly for a flux that is constant.
+        module subroutine add_interior_moments(self, physics, component, local_x, moments, ok, ierr, local_a)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(in) :: self
+            !> The integrands.
+            class(abst_point_physics), intent(inout) :: physics
+            !> The component \(i\), among those of one cell.
+            integer(int32), intent(in) :: component
+            !> Local state, with essential values inserted.
+            type(c_ptr), intent(in) :: local_x
+            !> The sums at (d, ordinal of the local cell).
+            real(real64), intent(inout) :: moments(:, :)
+            !> Set false when the physics refuses a point; left unchanged otherwise.
+            logical, intent(inout) :: ok
+            !> PETSc error code; zero on success.
+            integer(c_int), intent(inout) :: ierr
+            !> Local auxiliary vector of the auxiliary DM.
+            type(c_ptr), intent(in), optional :: local_a
+        end subroutine add_interior_moments
+
+        !> Faces this rank holds. Costs \(O(1)\).
+        module function get_num_faces(self) result(num_faces)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(in) :: self
+            integer(int32) :: num_faces
+        end function get_num_faces
+
+        !> Quadrature points per face. Costs \(O(1)\).
+        module function get_num_interior_points(self) result(num_points)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(in) :: self
+            integer(int32) :: num_points
+        end function get_num_interior_points
+
+        !> The largest of one minus the cosine between a face's normal and the line between its cells' centroids.
+        module function get_skewness(self) result(skewness)
+            implicit none (type, external)
+            class(type_interior_assembler), intent(in) :: self
+            real(real64) :: skewness
+        end function get_skewness
+    end interface
 
 contains
 
     ! ---- Default boundary integrands ----
 
-    !> No boundary residual: a physics without boundary terms leaves \(f_0\) zero.
-    subroutine compute_no_face_residual(self, boundary, x, normal, u, u_x, a, f0, ok)
+    !> No boundary residual: a physics without boundary terms leaves \(f_0\) and \(f_1\) zero.
+    subroutine compute_no_face_residual(self, boundary, x, normal, center, extent, u, u_x, a, f0, f1, ok)
         implicit none (type, external)
         class(abst_point_physics), intent(inout) :: self
         !> The caller's key of the boundary being integrated.
@@ -239,6 +394,9 @@ contains
         real(real64), intent(in) :: x(:)
         !> Unit normal out of the domain, size dim.
         real(real64), intent(in) :: normal(:)
+        !> Centroid of the face's cell, size dim, and its measure per measure of the face.
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
         !> Every field component at the point, size n.
         real(real64), intent(in) :: u(:)
         !> \(\partial_d u_j\) at (d, j), shape (dim, n).
@@ -247,12 +405,14 @@ contains
         real(real64), intent(in) :: a(:)
         !> \(f_{0,i}\), size n; zero on entry.
         real(real64), intent(inout) :: f0(:)
+        !> \(f_{1,di}\) at (d, i), shape (dim, n); zero on entry.
+        real(real64), intent(inout) :: f1(:, :)
         !> Set false when the state cannot be evaluated; true on entry.
         logical, intent(inout) :: ok
     end subroutine compute_no_face_residual
 
-    !> No boundary Jacobian: a physics without boundary terms leaves \(g_0\) zero.
-    subroutine compute_no_face_jacobian(self, boundary, x, normal, u, u_x, a, g0, ok)
+    !> No boundary Jacobian: a physics without boundary terms leaves \(g_0\) to \(g_3\) zero.
+    subroutine compute_no_face_jacobian(self, boundary, x, normal, center, extent, u, u_x, a, g0, g1, g2, g3, ok)
         implicit none (type, external)
         class(abst_point_physics), intent(inout) :: self
         !> The caller's key of the boundary being integrated.
@@ -261,6 +421,9 @@ contains
         real(real64), intent(in) :: x(:)
         !> Unit normal out of the domain, size dim.
         real(real64), intent(in) :: normal(:)
+        !> Centroid of the face's cell, size dim, and its measure per measure of the face.
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
         !> Every field component at the point, size n.
         real(real64), intent(in) :: u(:)
         !> \(\partial_d u_j\) at (d, j), shape (dim, n).
@@ -269,9 +432,75 @@ contains
         real(real64), intent(in) :: a(:)
         !> \(g_{0,ij}\) at (i, j), shape (n, n); zero on entry.
         real(real64), intent(inout) :: g0(:, :)
+        !> \(g_{1,dij}\) at (d, i, j), shape (dim, n, n); zero on entry.
+        real(real64), intent(inout) :: g1(:, :, :)
+        !> \(g_{2,eij}\) at (e, i, j), shape (dim, n, n); zero on entry.
+        real(real64), intent(inout) :: g2(:, :, :)
+        !> \(g_{3,edij}\) at (e, d, i, j), shape (dim, dim, n, n); zero on entry.
+        real(real64), intent(inout) :: g3(:, :, :, :)
         !> Set false when the state cannot be evaluated; true on entry.
         logical, intent(inout) :: ok
     end subroutine compute_no_face_jacobian
+
+    !> No residual between cells: a physics whose fields need none leaves \(f_0\) and \(f_1\) zero.
+    subroutine compute_no_interior_residual(self, face, point, x, normal, centers, extent, u, u_x, a, f0, f1, ok)
+        implicit none (type, external)
+        class(abst_point_physics), intent(inout) :: self
+        !> Ordinals of the face among the local ones and of the point in it, from 1.
+        integer(int32), intent(in) :: face
+        integer(int32), intent(in) :: point
+        !> Physical coordinates of the face point, size dim.
+        real(real64), intent(in) :: x(:)
+        !> Unit normal out of the first cell, size dim.
+        real(real64), intent(in) :: normal(:)
+        !> Centroids of the two cells at (d, side), and their mean measure per measure of the face.
+        real(real64), intent(in) :: centers(:, :)
+        real(real64), intent(in) :: extent
+        !> Every field component at the point, those of the first cell and then those of the second, size 2n.
+        real(real64), intent(in) :: u(:)
+        !> \(\partial_d u_j\) at (d, j), shape (dim, 2n).
+        real(real64), intent(in) :: u_x(:, :)
+        !> Every auxiliary component at the point, of the first cell and then of the second.
+        real(real64), intent(in) :: a(:)
+        !> \(f_{0,i}\), size 2n; zero on entry.
+        real(real64), intent(inout) :: f0(:)
+        !> \(f_{1,di}\) at (d, i), shape (dim, 2n); zero on entry.
+        real(real64), intent(inout) :: f1(:, :)
+        !> Set false when the state cannot be evaluated; true on entry.
+        logical, intent(inout) :: ok
+    end subroutine compute_no_interior_residual
+
+    !> No Jacobian between cells: a physics whose fields need none leaves \(g_0\) to \(g_3\) zero.
+    subroutine compute_no_interior_jacobian(self, face, point, x, normal, centers, extent, u, u_x, a, g0, g1, g2, g3, ok)
+        implicit none (type, external)
+        class(abst_point_physics), intent(inout) :: self
+        !> Ordinals of the face among the local ones and of the point in it, from 1.
+        integer(int32), intent(in) :: face
+        integer(int32), intent(in) :: point
+        !> Physical coordinates of the face point, size dim.
+        real(real64), intent(in) :: x(:)
+        !> Unit normal out of the first cell, size dim.
+        real(real64), intent(in) :: normal(:)
+        !> Centroids of the two cells at (d, side), and their mean measure per measure of the face.
+        real(real64), intent(in) :: centers(:, :)
+        real(real64), intent(in) :: extent
+        !> Every field component at the point, those of the first cell and then those of the second, size 2n.
+        real(real64), intent(in) :: u(:)
+        !> \(\partial_d u_j\) at (d, j), shape (dim, 2n).
+        real(real64), intent(in) :: u_x(:, :)
+        !> Every auxiliary component at the point, of the first cell and then of the second.
+        real(real64), intent(in) :: a(:)
+        !> \(g_{0,ij}\) at (i, j), shape (2n, 2n); zero on entry.
+        real(real64), intent(inout) :: g0(:, :)
+        !> \(g_{1,dij}\) at (d, i, j), shape (dim, 2n, 2n); zero on entry.
+        real(real64), intent(inout) :: g1(:, :, :)
+        !> \(g_{2,eij}\) at (e, i, j), shape (dim, 2n, 2n); zero on entry.
+        real(real64), intent(inout) :: g2(:, :, :)
+        !> \(g_{3,edij}\) at (e, d, i, j), shape (dim, dim, 2n, 2n); zero on entry.
+        real(real64), intent(inout) :: g3(:, :, :, :)
+        !> Set false when the state cannot be evaluated; true on entry.
+        logical, intent(inout) :: ok
+    end subroutine compute_no_interior_jacobian
 
     !> No cell residual: a physics of integrands alone adds nothing to the element.
     subroutine add_no_cell_residual(self, cell, coefficients, element, ok)
@@ -303,7 +532,7 @@ contains
 
     ! ---- Lifecycle ----
 
-    !> Read the closure layouts of the DM, and of the auxiliary DM when given, and the local cells.
+    !> Read the closure layouts of the DM, and of the auxiliary DM when given, and the cells this rank owns.
     !>
     !> Assumes every field is a PetscFE and that all of one shape, auxiliary
     !> fields included, hold one quadrature, as `type_petscfe_space` arranges, and
@@ -322,7 +551,8 @@ contains
         !> A DM of auxiliary fields over the same cells, as its C handle.
         type(c_ptr), intent(in), optional :: aux_dm
 
-        integer(c_int), allocatable :: cells(:), shapes(:)
+        integer(c_int), allocatable :: local_cells(:), cells(:), shapes(:)
+        logical, allocatable :: owned(:)
         integer(c_int) :: c_start, c_end
         integer(int32) :: b, e
 
@@ -331,7 +561,11 @@ contains
         call read_layouts(dm, self%dim, self%blocks, ierr, aux_dm)
         if (ierr == 0) call PETSCFE_ASSEMBLY%get_cells(dm, c_start, c_end, ierr)
         if (ierr /= 0) return
-        cells = [(int(e, c_int), e=c_start, c_end - 1)]
+        allocate (local_cells, source=[(int(e, c_int), e=c_start, c_end - 1)])
+        ! Where the mesh overlaps, a cell is integrated by the rank that owns it.
+        call PETSCFE_ASSEMBLY%get_owned(dm, local_cells, owned, ierr)
+        if (ierr /= 0) return
+        allocate (cells, source=pack(local_cells, owned))
         allocate (shapes(size(cells)))
         call PETSCFE_ASSEMBLY%get_cell_shapes(dm, cells, shapes, ierr)
         do b = 1, size(self%blocks, kind=int32)
@@ -439,7 +673,8 @@ contains
 
         call check_aux(self%has_aux, present(local_a))
         call open_state(local_x, x_handle, x, a_handle, a_values, ierr, local_a)
-        if (ierr == 0) call PETSCFE_ASSEMBLY%open(local_f, f_handle, f, ierr)
+        if (ierr /= 0) return
+        call PETSCFE_ASSEMBLY%open(local_f, f_handle, f, ierr)
         if (ierr /= 0) return
         do b = 1, size(self%blocks, kind=int32)
             call add_cells_residual(self%blocks(b), self%dim, physics, x, a_values, f, ok)
@@ -604,7 +839,8 @@ contains
     !> For every face \(e\) of the value, with \(K\) its cell, and every closure
     !> dof \(k\) of \(K\),
     !> \[
-    !>   F_k \mathrel{+}= \sum_q w_q \det J_{e,q} \sum_i \phi_{k,i}f^\partial_{0,i}(x_q,\mathbf n).
+    !>   F_k \mathrel{+}= \sum_q w_q \det J_{e,q} \sum_i \bigl(\phi_{k,i}f^\partial_{0,i}
+    !>   +\nabla\phi_{k,i}\cdot\mathbf f^\partial_{1,i}\bigr)(x_q,\mathbf n).
     !> \]
     !> The physics is asked once per face point with `boundary` as its key.
     !> Assumes what the volume assembly assumes. Costs \(O(N_F N_q N_{dof} n_c d)\)
@@ -642,7 +878,8 @@ contains
         call self%find_set(label_name, label_value, s, ierr)
         if (ierr /= 0) return
         call open_state(local_x, x_handle, x, a_handle, a_values, ierr, local_a)
-        if (ierr == 0) call PETSCFE_ASSEMBLY%open(local_f, f_handle, f, ierr)
+        if (ierr /= 0) return
+        call PETSCFE_ASSEMBLY%open(local_f, f_handle, f, ierr)
         if (ierr /= 0) return
         do b = 1, size(self%sets(s)%blocks, kind=int32)
             call add_faces_residual(self%sets(s)%blocks(b), self%dim, physics, boundary, x, a_values, f, ok)
@@ -668,11 +905,11 @@ contains
         real(real64) :: a(block%aux%num_components)
         real(real64) :: f0(block%state%num_components), f1(dim, block%state%num_components)
         integer(int32) :: e, q
-        logical :: face_ok, point_ok
+        logical :: face_ok
 
-        f1(:, :) = 0.0_real64
         associate (faces => block%elements)
             do e = 1, faces%num_elements
+                if (.not. faces%assembled(e)) cycle
                 coefficients = faces%signs(:, e)*x(faces%dofs(:, e))
                 if (block%aux%num_dofs > 0) aux_coefficients = faces%aux_signs(:, e)*a_values(faces%aux_dofs(:, e))
                 element(:) = 0.0_real64
@@ -681,11 +918,7 @@ contains
                     call interpolate_state(block%state, coefficients, faces%values(:, :, q, e), &
                                            faces%gradients(:, :, :, q, e), u, u_x)
                     call interpolate_aux(block%aux, aux_coefficients, faces, q, e, a)
-                    f0(:) = 0.0_real64
-                    point_ok = .true.
-                    call physics%compute_face_residual(boundary, faces%coordinates(:, q, e), faces%normals(:, q, e), &
-                                                       u, u_x, a, f0, point_ok)
-                    face_ok = face_ok .and. point_ok
+                    call ask_face_residual(faces, physics, boundary, q, e, u, u_x, a, f0, f1, face_ok)
                     call add_point_residual(block%state, faces%values(:, :, q, e), faces%gradients(:, :, :, q, e), &
                                             faces%measure(q, e), f0, f1, element)
                 end do
@@ -698,11 +931,121 @@ contains
         end associate
     end subroutine add_faces_residual
 
+    !> Ask the physics for the residual integrands of one face point, of the boundary or between two cells.
+    subroutine ask_face_residual(faces, physics, boundary, q, e, u, u_x, a, f0, f1, ok)
+        implicit none (type, external)
+        type(type_element_table), intent(in) :: faces
+        class(abst_point_physics), intent(inout) :: physics
+        integer(int32), intent(in) :: boundary
+        integer(int32), intent(in) :: q
+        integer(int32), intent(in) :: e
+        real(real64), intent(in), contiguous :: u(:)
+        real(real64), intent(in), contiguous :: u_x(:, :)
+        real(real64), intent(in), contiguous :: a(:)
+        real(real64), intent(inout), contiguous :: f0(:)
+        real(real64), intent(inout), contiguous :: f1(:, :)
+        !> Left false where it is.
+        logical, intent(inout) :: ok
+
+        logical :: point_ok
+
+        f0(:) = 0.0_real64
+        f1(:, :) = 0.0_real64
+        point_ok = .true.
+        if (size(faces%centers, 2) == 2) then
+            call physics%compute_interior_residual(faces%ordinals(e), q, faces%coordinates(:, q, e), faces%normals(:, q, e), &
+                                                   faces%centers(:, :, e), faces%extents(e), u, u_x, a, f0, f1, point_ok)
+        else
+            call physics%compute_face_residual(boundary, faces%coordinates(:, q, e), faces%normals(:, q, e), &
+                                               faces%centers(:, 1, e), faces%extents(e), u, u_x, a, f0, f1, point_ok)
+        end if
+        ok = ok .and. point_ok
+    end subroutine ask_face_residual
+
+    !> Add \(\int_e f_{0,i}(\mathbf x-\mathbf x_K)\) of every face of a block to its cells.
+    subroutine add_faces_moments(block, dim, physics, boundary, component, x, a_values, moments, ok)
+        implicit none (type, external)
+        type(type_element_block), intent(in) :: block
+        integer(int32), intent(in) :: dim
+        class(abst_point_physics), intent(inout) :: physics
+        integer(int32), intent(in) :: boundary
+        integer(int32), intent(in) :: component
+        real(c_double), intent(in), contiguous :: x(:)
+        real(c_double), pointer, contiguous, intent(in) :: a_values(:)
+        real(real64), intent(inout) :: moments(:, :)
+        logical, intent(inout) :: ok
+
+        real(real64) :: coefficients(block%state%num_dofs), aux_coefficients(block%aux%num_dofs)
+        real(real64) :: u(block%state%num_components), u_x(dim, block%state%num_components)
+        real(real64) :: a(block%aux%num_components)
+        real(real64) :: f0(block%state%num_components), f1(dim, block%state%num_components)
+        integer(int32) :: e, q, side, i, cell
+
+        associate (faces => block%elements)
+            do e = 1, faces%num_elements
+                coefficients = faces%signs(:, e)*x(faces%dofs(:, e))
+                if (block%aux%num_dofs > 0) aux_coefficients = faces%aux_signs(:, e)*a_values(faces%aux_dofs(:, e))
+                do q = 1, block%num_points
+                    call interpolate_state(block%state, coefficients, faces%values(:, :, q, e), &
+                                           faces%gradients(:, :, :, q, e), u, u_x)
+                    call interpolate_aux(block%aux, aux_coefficients, faces, q, e, a)
+                    call ask_face_residual(faces, physics, boundary, q, e, u, u_x, a, f0, f1, ok)
+                    do side = 1, size(faces%centers, 2, kind=int32)
+                        i = component + (side - 1)*(block%state%num_components/size(faces%centers, 2, kind=int32))
+                        cell = faces%neighbors(side, e)
+                        moments(:, cell) = moments(:, cell) &
+                                           + faces%measure(q, e)*f0(i)*(faces%coordinates(:, q, e) - faces%centers(:, side, e))
+                    end do
+                end do
+            end do
+        end associate
+    end subroutine add_faces_moments
+
+    !> Add \(\int_e f_{0,i}(\mathbf x-\mathbf x_K)\) of every face of one label value to its cell.
+    subroutine add_face_moments(self, physics, boundary, label_name, label_value, component, local_x, moments, ok, ierr, local_a)
+        implicit none (type, external)
+        class(type_face_assembler), intent(inout) :: self
+        !> The integrands.
+        class(abst_point_physics), intent(inout) :: physics
+        !> The key the physics is asked with.
+        integer(int32), intent(in) :: boundary
+        !> Label whose value selects the faces.
+        character(len=*), intent(in) :: label_name
+        !> Label value of the faces.
+        integer(int32), intent(in) :: label_value
+        !> The component \(i\).
+        integer(int32), intent(in) :: component
+        !> Local state, with essential values inserted.
+        type(c_ptr), intent(in) :: local_x
+        !> The sums at (d, ordinal of the local cell).
+        real(real64), intent(inout) :: moments(:, :)
+        !> Set false when the physics refuses a point; left unchanged otherwise.
+        logical, intent(inout) :: ok
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+        !> Local auxiliary vector of the auxiliary DM.
+        type(c_ptr), intent(in), optional :: local_a
+
+        real(c_double), pointer, contiguous :: x(:), a_values(:)
+        type(c_ptr) :: x_handle, a_handle
+        integer(int32) :: b, s
+
+        call check_aux(self%has_aux, present(local_a))
+        call self%find_set(label_name, label_value, s, ierr)
+        if (ierr /= 0) return
+        call open_state(local_x, x_handle, x, a_handle, a_values, ierr, local_a)
+        if (ierr /= 0) return
+        do b = 1, size(self%sets(s)%blocks, kind=int32)
+            call add_faces_moments(self%sets(s)%blocks(b), self%dim, physics, boundary, component, x, a_values, moments, ok)
+        end do
+        call close_state(local_x, x_handle, x, a_handle, a_values, ierr, local_a)
+    end subroutine add_face_moments
+
     !> Add the boundary Jacobian of a physics on the faces of one label value.
     !>
-    !> \(A_{kl}\mathrel{+}=\sum_q w_q\det J_{e,q}\sum_{i,j}\phi_{k,i}g^\partial_{0,ij}\phi_{l,j}\)
-    !> over the faces of the value. The matrix is left unassembled: the volume
-    !> Jacobian assembles it. Costs \(O(N_F N_q N_{dof}^2 n_c)\).
+    !> The integrals of `compute_volume_jacobian` over the faces of the value. The
+    !> matrix is left unassembled: the volume Jacobian assembles it.
+    !> Costs \(O(N_F N_q N_{dof}^2 n_c)\).
     !>
     !> A face with a point the physics refuses contributes NaN and `ok` is set
     !> false. PETSc failures return its code.
@@ -764,11 +1107,11 @@ contains
         logical :: face_ok, point_ok
 
         n = block%state%num_components
-        allocate (g0(n, n))
-        allocate (g1(dim, n, n), g2(dim, n, n), g3(dim, dim, n, n), source=0.0_real64)
+        allocate (g0(n, n), g1(dim, n, n), g2(dim, n, n), g3(dim, dim, n, n))
         allocate (element(block%state%num_dofs*block%state%num_dofs))
         associate (faces => block%elements)
             do e = 1, faces%num_elements
+                if (.not. faces%assembled(e)) cycle
                 coefficients = faces%signs(:, e)*x(faces%dofs(:, e))
                 if (block%aux%num_dofs > 0) aux_coefficients = faces%aux_signs(:, e)*a_values(faces%aux_dofs(:, e))
                 element(:) = 0.0_real64
@@ -778,9 +1121,19 @@ contains
                                            faces%gradients(:, :, :, q, e), u, u_x)
                     call interpolate_aux(block%aux, aux_coefficients, faces, q, e, a)
                     g0(:, :) = 0.0_real64
+                    g1(:, :, :) = 0.0_real64
+                    g2(:, :, :) = 0.0_real64
+                    g3(:, :, :, :) = 0.0_real64
                     point_ok = .true.
-                    call physics%compute_face_jacobian(boundary, faces%coordinates(:, q, e), faces%normals(:, q, e), &
-                                                       u, u_x, a, g0, point_ok)
+                    if (size(faces%centers, 2) == 2) then
+                        call physics%compute_interior_jacobian(faces%ordinals(e), q, faces%coordinates(:, q, e), &
+                                                               faces%normals(:, q, e), faces%centers(:, :, e), &
+                                                               faces%extents(e), u, u_x, a, g0, g1, g2, g3, point_ok)
+                    else
+                        call physics%compute_face_jacobian(boundary, faces%coordinates(:, q, e), faces%normals(:, q, e), &
+                                                           faces%centers(:, 1, e), faces%extents(e), u, u_x, a, &
+                                                           g0, g1, g2, g3, point_ok)
+                    end if
                     face_ok = face_ok .and. point_ok
                     call add_point_jacobian(block%state, dim, faces%values(:, :, q, e), faces%gradients(:, :, :, q, e), &
                                             faces%measure(q, e), g0, g1, g2, g3, element)
@@ -819,9 +1172,9 @@ contains
         do k = 1, position - 1
             grown(k) = self%sets(k)
         end do
-        grown(position)%label = label_name
+        allocate (grown(position)%label, source=label_name)
         grown(position)%value = label_value
-        grown(position)%blocks = self%layouts
+        allocate (grown(position)%blocks, source=self%layouts)
         call PETSCFE_ASSEMBLY%get_label_faces(self%dm, label_name, int(label_value, c_int), faces, cells, ierr)
         if (ierr == 0) call PETSCFE_ASSEMBLY%get_cells(self%dm, c_start, c_end, ierr)
         if (ierr /= 0) return
@@ -917,7 +1270,6 @@ contains
         !> PETSc point numbers of the faces; the cells' own points without them.
         integer(c_int), intent(in), optional :: faces(:)
 
-        real(real64) :: coordinates(dim, block%num_points), normals(dim, block%num_points), measure(block%num_points)
         real(real64), allocatable :: aux_values(:, :, :), aux_gradients(:, :, :, :), separate(:, :, :, :)
         integer(int32) :: e, n, s
 
@@ -926,9 +1278,12 @@ contains
         associate (table => block%elements, state => block%state, aux => block%aux, num_points => block%num_points)
             table%num_elements = n
             table%num_points = num_points
-            table%ordinals = int(cells - first_cell, int32) + 1_int32
+            allocate (table%ordinals, source=int(cells - first_cell, int32) + 1_int32)
             allocate (table%coordinates(dim, num_points, n), table%measure(num_points, n))
             allocate (table%normals(dim, num_points, merge(n, 0_int32, present(faces))))
+            allocate (table%centers(dim, 1, size(table%normals, 3)), table%extents(size(table%normals, 3)))
+            allocate (table%assembled(size(table%normals, 3)), source=.true.)
+            allocate (table%neighbors, source=reshape(table%ordinals, [1_int32, n]))
             allocate (table%values(state%max_components, state%num_dofs, num_points, n))
             allocate (table%gradients(dim, state%max_components, state%num_dofs, num_points, n))
             allocate (table%dofs(state%num_dofs, n), table%signs(state%num_dofs, n), table%rows(state%num_dofs, n))
@@ -942,21 +1297,7 @@ contains
             end if
             if (ierr /= 0) return
             do e = 1, n
-                if (present(faces)) then
-                    call PETSCFE_ASSEMBLY%get_face_basis(dm, faces(e), cells(e), table%coordinates(:, :, e), &
-                                                         table%normals(:, :, e), table%measure(:, e), table%values(:, :, :, e), &
-                                                         table%gradients(:, :, :, :, e), ierr)
-                    if (ierr == 0 .and. present(aux_dm)) then
-                        call PETSCFE_ASSEMBLY%get_face_basis(aux_dm, faces(e), cells(e), coordinates, normals, measure, &
-                                                             aux_values, aux_gradients, ierr)
-                    end if
-                else
-                    call PETSCFE_ASSEMBLY%get_basis(dm, cells(e), table%coordinates(:, :, e), table%measure(:, e), &
-                                                    table%values(:, :, :, e), table%gradients(:, :, :, :, e), ierr)
-                    if (ierr == 0 .and. present(aux_dm)) then
-                        call PETSCFE_ASSEMBLY%get_basis(aux_dm, cells(e), coordinates, measure, aux_values, aux_gradients, ierr)
-                    end if
-                end if
+                call read_basis(dm, cells, e, table, aux_values, aux_gradients, ierr, aux_dm, faces)
                 if (ierr /= 0) return
                 ! A field mapped by its value alone has one table for every cell: the
                 ! table is kept per element only once an element differs from the first.
@@ -975,6 +1316,43 @@ contains
             end do
         end associate
     end subroutine read_elements
+
+    !> The basis of element `e` of a table, on its cell or on its face, and the auxiliary basis there.
+    subroutine read_basis(dm, cells, e, table, aux_values, aux_gradients, ierr, aux_dm, faces)
+        implicit none (type, external)
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point numbers of the cells of the table.
+        integer(c_int), intent(in), contiguous :: cells(:)
+        integer(int32), intent(in) :: e
+        type(type_element_table), intent(inout) :: table
+        real(real64), intent(inout) :: aux_values(:, :, :), aux_gradients(:, :, :, :)
+        integer(c_int), intent(inout) :: ierr
+        !> The auxiliary DM, exactly when the auxiliary layout has dofs.
+        type(c_ptr), intent(in), optional :: aux_dm
+        !> PETSc point numbers of the faces; the cells' own points without them.
+        integer(c_int), intent(in), optional :: faces(:)
+
+        real(real64) :: coordinates(size(table%coordinates, 1), size(table%coordinates, 2))
+        real(real64) :: normals(size(table%coordinates, 1), size(table%coordinates, 2)), measure(size(table%measure, 1))
+
+        if (present(faces)) then
+            call PETSCFE_ASSEMBLY%get_face_basis(dm, faces(e), cells(e), table%coordinates(:, :, e), &
+                                                 table%normals(:, :, e), table%measure(:, e), table%values(:, :, :, e), &
+                                                 table%gradients(:, :, :, :, e), ierr)
+            if (ierr == 0) call PETSCFE_ASSEMBLY%get_face_geometry(dm, faces(e), cells(e:e), table%centers(:, :, e), &
+                                                                   table%extents(e), ierr)
+            if (ierr == 0 .and. present(aux_dm)) then
+                call PETSCFE_ASSEMBLY%get_face_basis(aux_dm, faces(e), cells(e), coordinates, normals, measure, &
+                                                     aux_values, aux_gradients, ierr)
+            end if
+        else
+            call PETSCFE_ASSEMBLY%get_basis(dm, cells(e), table%coordinates(:, :, e), table%measure(:, e), &
+                                            table%values(:, :, :, e), table%gradients(:, :, :, :, e), ierr)
+            if (ierr == 0 .and. present(aux_dm)) then
+                call PETSCFE_ASSEMBLY%get_basis(aux_dm, cells(e), coordinates, measure, aux_values, aux_gradients, ierr)
+            end if
+        end if
+    end subroutine read_basis
 
     !> Open the state and, when given, the auxiliary vector for reading.
     subroutine open_state(local_x, x_handle, x, a_handle, a_values, ierr, local_a)

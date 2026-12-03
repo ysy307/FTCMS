@@ -21,7 +21,7 @@ module core_types_physics_state_thc
 
 contains
 
-    subroutine reset_thc_dispersivity(self)
+    pure subroutine reset_thc_dispersivity(self)
         implicit none (type, external)
         class(type_state_thc), intent(inout) :: self
 

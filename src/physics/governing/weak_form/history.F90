@@ -10,8 +10,8 @@
 !> asks for its storage, which then costs nothing.
 module physics_governing_weak_form_history
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: physics_governing_weak_form_closure, only: CLOSURE_ENTHALPY, CLOSURE_WATER, NUM_CLOSURE_SLOPES, &
-            NUM_CLOSURE_VALUES, type_closure, type_closure_fault, type_closure_point
+    use :: physics_governing_weak_form_closure, only: type_closure, type_closure_fault, type_closure_point
+    use :: core_constants_ids, only: CLOSURE_COUNT, CLOSURE_ENTHALPY, CLOSURE_SLOPES_COUNT, CLOSURE_WATER
     implicit none (type, external)
     private
 
@@ -105,7 +105,7 @@ contains
     !> accepted state then, when the step that was accepted ended on it. Costs
     !> one evaluation per state not known yet. Records a fault and fails with
     !> `ok = .false.` when the closure cannot answer at one of them.
-    subroutine read_storage_history(self, closure, point, q, cell, slot, accepted, older, parts, fault, ok)
+    pure subroutine read_storage_history(self, closure, point, q, cell, slot, accepted, older, parts, fault, ok)
         implicit none (type, external)
         class(type_storage_history), intent(inout) :: self
         class(type_closure), intent(inout) :: closure
@@ -119,11 +119,11 @@ contains
         real(real64), intent(in) :: accepted(2)
         real(real64), intent(in) :: older(2)
         !> The stored values the equations difference, by `CLOSURE_*`.
-        logical, intent(in) :: parts(NUM_CLOSURE_VALUES)
+        logical, intent(in) :: parts(CLOSURE_COUNT)
         type(type_closure_fault), intent(inout) :: fault
         logical, intent(inout) :: ok
 
-        real(real64) :: values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES)
+        real(real64) :: values(CLOSURE_COUNT), slopes(2, CLOSURE_SLOPES_COUNT)
 
         ok = .true.
         if (.not. self%dt > 0.0_real64) return

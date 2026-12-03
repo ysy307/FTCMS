@@ -54,7 +54,7 @@ module materials_thermal_conductivity
     abstract interface
         !> Bulk thermal conductivity \(\lambda\) of a state, W/(m K), and
         !> optionally its tangent in \((p_w,T)\) through the phase contents.
-        subroutine abst_calc_thc_gp(self, state, lambda, tangent)
+        pure subroutine abst_calc_thc_gp(self, state, lambda, tangent)
             import :: abst_thc, type_state, real64
             implicit none (type, external)
             class(abst_thc), intent(in) :: self
@@ -64,7 +64,7 @@ module materials_thermal_conductivity
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine abst_calc_thc_gp
 
-        subroutine abst_calc_thc_dispersivity_gp(self, state, lambda)
+        pure subroutine abst_calc_thc_dispersivity_gp(self, state, lambda)
             import :: abst_thc, type_state, type_state_thc
             implicit none (type, external)
             class(abst_thc), intent(in) :: self
@@ -94,7 +94,7 @@ module materials_thermal_conductivity
     end type type_thc_1phase
 
     interface
-        module subroutine calc_thc_gp_1phase(self, state, lambda, tangent)
+        pure module subroutine calc_thc_gp_1phase(self, state, lambda, tangent)
             implicit none (type, external)
             class(type_thc_1phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -102,7 +102,7 @@ module materials_thermal_conductivity
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine calc_thc_gp_1phase
 
-        module subroutine calc_thc_dispersivity_gp_1phase(self, state, lambda)
+        pure module subroutine calc_thc_dispersivity_gp_1phase(self, state, lambda)
             implicit none (type, external)
             class(type_thc_1phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -118,7 +118,7 @@ module materials_thermal_conductivity
     end type type_thc_2phase
 
     interface
-        module subroutine calc_thc_gp_2phase(self, state, lambda, tangent)
+        pure module subroutine calc_thc_gp_2phase(self, state, lambda, tangent)
             implicit none (type, external)
             class(type_thc_2phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -126,7 +126,7 @@ module materials_thermal_conductivity
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine calc_thc_gp_2phase
 
-        module subroutine calc_thc_dispersivity_gp_2phase(self, state, lambda)
+        pure module subroutine calc_thc_dispersivity_gp_2phase(self, state, lambda)
             implicit none (type, external)
             class(type_thc_2phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -142,7 +142,7 @@ module materials_thermal_conductivity
     end type type_thc_3phase
 
     interface
-        module subroutine calc_thc_gp_3phase(self, state, lambda, tangent)
+        pure module subroutine calc_thc_gp_3phase(self, state, lambda, tangent)
             implicit none (type, external)
             class(type_thc_3phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -150,7 +150,7 @@ module materials_thermal_conductivity
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine calc_thc_gp_3phase
 
-        module subroutine calc_thc_dispersivity_gp_3phase(self, state, lambda)
+        pure module subroutine calc_thc_dispersivity_gp_3phase(self, state, lambda)
             implicit none (type, external)
             class(type_thc_3phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -166,7 +166,7 @@ module materials_thermal_conductivity
     end type type_thc_4phase
 
     interface
-        module subroutine calc_thc_gp_4phase(self, state, lambda, tangent)
+        pure module subroutine calc_thc_gp_4phase(self, state, lambda, tangent)
             implicit none (type, external)
             class(type_thc_4phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -174,7 +174,7 @@ module materials_thermal_conductivity
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine calc_thc_gp_4phase
 
-        module subroutine calc_thc_dispersivity_gp_4phase(self, state, lambda)
+        pure module subroutine calc_thc_dispersivity_gp_4phase(self, state, lambda)
             implicit none (type, external)
             class(type_thc_4phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -184,7 +184,7 @@ module materials_thermal_conductivity
     end interface
 
     interface
-        module subroutine calc_lambda_dispersivity_abst_thc(self, lambda_0, htc_water, q_x, q_y, q_z, lambda)
+        pure module subroutine calc_lambda_dispersivity_abst_thc(self, lambda_0, htc_water, q_x, q_y, q_z, lambda)
             implicit none (type, external)
             class(abst_thc), intent(in) :: self
             real(real64), intent(in) :: lambda_0
@@ -200,7 +200,7 @@ module materials_thermal_conductivity
 contains
 
     !> `calc_lambda_0_gp` of the model this holder holds.
-    subroutine calc_lambda_0_gp_holder_thcs(self, state, lambda, tangent)
+    pure subroutine calc_lambda_0_gp_holder_thcs(self, state, lambda, tangent)
         implicit none (type, external)
         class(holder_thcs), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -211,7 +211,7 @@ contains
     end subroutine calc_lambda_0_gp_holder_thcs
 
     !> `calc_lambda_dispersivity_gp` of the model this holder holds.
-    subroutine calc_lambda_dispersivity_gp_holder_thcs(self, state, lambda)
+    pure subroutine calc_lambda_dispersivity_gp_holder_thcs(self, state, lambda)
         implicit none (type, external)
         class(holder_thcs), intent(in) :: self
         type(type_state), intent(in) :: state

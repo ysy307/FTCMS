@@ -1,7 +1,8 @@
 module boundary_strategy
     use, intrinsic :: iso_fortran_env, only: real64, int32
     use :: module_core, only: type_config_bc
-    use :: boundary_data_provider, only: abst_bc_data, BC_DATA_SIZE
+    use :: boundary_data_provider, only: abst_bc_data
+    use :: core_constants_sizes, only: BC_DATA_SIZE
     implicit none (type, external)
     private
 
@@ -43,7 +44,7 @@ module boundary_strategy
     end type abst_bc
 
     abstract interface
-        subroutine abst_evaluate(self, current_time, u_curr, result)
+        pure subroutine abst_evaluate(self, current_time, u_curr, result)
             import :: abst_bc, real64, type_bc_result
             implicit none (type, external)
             class(abst_bc), intent(inout) :: self
@@ -113,14 +114,14 @@ module boundary_strategy
             real(real64), intent(in) :: new_values(:)
         end subroutine update_provider_data_abst_bc
 
-        module subroutine get_data_abst_bc(self, current_time, values)
+        pure module subroutine get_data_abst_bc(self, current_time, values)
             implicit none (type, external)
             class(abst_bc), intent(inout) :: self
             real(real64), intent(in) :: current_time
             real(real64), intent(inout) :: values(BC_DATA_SIZE)
         end subroutine get_data_abst_bc
 
-        module subroutine evaluate_dirichlet_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_dirichlet_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_dirichlet), intent(inout) :: self
             real(real64), intent(in) :: current_time
@@ -128,7 +129,7 @@ module boundary_strategy
             type(type_bc_result), intent(inout) :: result
         end subroutine evaluate_dirichlet_bc
 
-        module subroutine evaluate_flux_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_flux_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_flux), intent(inout) :: self
             real(real64), intent(in) :: current_time
@@ -136,7 +137,7 @@ module boundary_strategy
             type(type_bc_result), intent(inout) :: result
         end subroutine evaluate_flux_bc
 
-        module subroutine evaluate_robin_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_robin_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_robin), intent(inout) :: self
             real(real64), intent(in) :: current_time
@@ -144,7 +145,7 @@ module boundary_strategy
             type(type_bc_result), intent(inout) :: result
         end subroutine evaluate_robin_bc
 
-        module subroutine evaluate_atmospheric_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_atmospheric_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_atmospheric), intent(inout) :: self
             real(real64), intent(in) :: current_time
@@ -152,7 +153,7 @@ module boundary_strategy
             type(type_bc_result), intent(inout) :: result
         end subroutine evaluate_atmospheric_bc
 
-        module subroutine evaluate_radiation_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_radiation_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_radiation), intent(inout) :: self
             real(real64), intent(in) :: current_time
@@ -160,7 +161,7 @@ module boundary_strategy
             type(type_bc_result), intent(inout) :: result
         end subroutine evaluate_radiation_bc
 
-        module subroutine evaluate_convective_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_convective_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_convective), intent(inout) :: self
             real(real64), intent(in) :: current_time
@@ -168,7 +169,7 @@ module boundary_strategy
             type(type_bc_result), intent(inout) :: result
         end subroutine evaluate_convective_bc
 
-        module subroutine evaluate_seepage_bc(self, current_time, u_curr, result)
+        pure module subroutine evaluate_seepage_bc(self, current_time, u_curr, result)
             implicit none (type, external)
             class(type_bc_seepage), intent(inout) :: self
             real(real64), intent(in) :: current_time

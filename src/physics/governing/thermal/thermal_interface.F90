@@ -2,7 +2,7 @@ module physics_governing_thermal
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: comp_types, constitutive_properties, type_config_constitutive, type_config_gcc, type_config_hcf, &
             type_config_wrf, type_state, type_state_thc
-    use :: module_input, only:type_input, input_translator
+    use :: module_input, only: type_input, MODEL_TRANSLATOR, PROPERTY_TRANSLATOR
     use :: module_constitutive, only:type_constitutive_manager
     implicit none (type, external)
     private
@@ -35,7 +35,7 @@ module physics_governing_thermal
     end type type_thermal
 
     interface
-        module subroutine calc_enthalpy_density_thermal(self, material_id, state, U, tangent)
+        pure module subroutine calc_enthalpy_density_thermal(self, material_id, state, U, tangent)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -44,7 +44,7 @@ module physics_governing_thermal
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine calc_enthalpy_density_thermal
 
-        module subroutine calc_density_water_thermal(self, state, rho_water)
+        pure module subroutine calc_density_water_thermal(self, state, rho_water)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -52,7 +52,7 @@ module physics_governing_thermal
 
         end subroutine calc_density_water_thermal
 
-        module subroutine calc_density_ice_thermal(self, state, rho_ice)
+        pure module subroutine calc_density_ice_thermal(self, state, rho_ice)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -60,7 +60,7 @@ module physics_governing_thermal
 
         end subroutine calc_density_ice_thermal
 
-        module subroutine update_water_phases_thermal(self, material_id, state)
+        pure module subroutine update_water_phases_thermal(self, material_id, state)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -68,7 +68,7 @@ module physics_governing_thermal
 
         end subroutine update_water_phases_thermal
 
-        module subroutine compute_conductivity_tangent_thermal(self, material_id, state, isotropic_tangent)
+        pure module subroutine compute_conductivity_tangent_thermal(self, material_id, state, isotropic_tangent)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -76,7 +76,7 @@ module physics_governing_thermal
             real(real64), intent(inout) :: isotropic_tangent(2)
         end subroutine compute_conductivity_tangent_thermal
 
-        module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
+        pure module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -88,7 +88,7 @@ module physics_governing_thermal
         end subroutine compute_diffusion_term_thermal
 
 
-        module subroutine calc_specific_heat_water_thermal(self, state, c_w)
+        pure module subroutine calc_specific_heat_water_thermal(self, state, c_w)
             implicit none (type, external)
             class(type_thermal), intent(in) :: self
             type(type_state), intent(in) :: state

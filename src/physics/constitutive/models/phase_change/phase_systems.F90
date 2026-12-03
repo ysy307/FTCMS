@@ -8,12 +8,12 @@ module models_phase_change_manager
     use :: iapws, only:type_iapws97, type_iapws06
     use :: module_core, only:type_state
     use :: constitutive_constants, only:latent_heat_fusion_water_0C, &
-        TtoK => celsius_to_kelvin, Rg => universal_gas_constant, Mw => molar_mass_water, rho_std => reference_water_density, &
-        tangent_pressure, tangent_temperature
+        TtoK => celsius_to_kelvin, Rg => universal_gas_constant, Mw => molar_mass_water, rho_std => reference_water_density
     use :: models_phase_change_gcc, only:holder_gccs
     use :: models_wrf, only:holder_wrfs
-    use :: models_phase_change_fusion, only:type_fusion
+    use :: models_phase_change_fusion, only:type_fusion, type_ice_projection, type_phase_split, type_unfrozen_saturation
     use :: models_phase_change_vaporization, only:type_evaporation
+    use :: core_constants_ids, only: tangent_pressure, tangent_temperature
     implicit none (type, external)
     private
 
@@ -25,6 +25,9 @@ module models_phase_change_manager
     type :: type_phase_manager
         private
         type(type_fusion) :: fusion
+        type(type_unfrozen_saturation) :: saturation
+        type(type_ice_projection) :: projection
+        type(type_phase_split) :: split
         type(type_evaporation) :: evap
         !> \(L_f\), the latent heat of fusion of the phase system, J/kg.
         real(real64) :: latent_heat_fusion = latent_heat_fusion_water_0C
@@ -63,7 +66,7 @@ contains
     !>
     !> @brief Update all phase quantities and their derivatives from P and T.
     !>
-    subroutine update_water_phases(self, state)
+    pure subroutine update_water_phases(self, state)
         implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(inout) :: state
@@ -115,12 +118,12 @@ contains
         block
             real(real64) :: theta_total
             theta_total = 0.0_real64
-            call self%fusion%calc_phase_split(state, theta_total, water_content, ice_content, &
-                                              dQw_dP, dQw_dT, dQi_dP, dQi_dT, &
-                                              dtotal_dP=dTheta_dP, dtotal_dT=dTheta_dT, &
-                                              suction_effective_out=psi_eff, &
-                                              dsuction_eff_dP_out=dSeff_dP, &
-                                              dsuction_eff_dT_out=dSeff_dT)
+            call self%split%compute(self%fusion, state, theta_total, water_content, ice_content, &
+                                    dQw_dP, dQw_dT, dQi_dP, dQi_dT, &
+                                    dtotal_dP=dTheta_dP, dtotal_dT=dTheta_dT, &
+                                    suction_effective_out=psi_eff, &
+                                    dsuction_eff_dP_out=dSeff_dP, &
+                                    dsuction_eff_dT_out=dSeff_dT)
         end block
         ! No post-hoc clamp on water_content/ice_content here: the identity
         ! theta_w + (rho_i/rho_w) theta_i = Theta holds pointwise by
@@ -150,7 +153,6 @@ contains
         pressure_set = state%has_pressure()
         call state%get(temperature=temperature, pressure=pressure)
         if (.not. temperature_set) then
-            write (*, '(A,L1,A,L1)') 'Error: phase state unset before RH. T_set=', temperature_set, ', P_set=', pressure_set
             error stop 'update_water_phases: temperature unset before RH.'
         end if
         if (.not. pressure_set) then
@@ -158,24 +160,20 @@ contains
         end if
 
         if (.not. ieee_is_finite(temperature) .or. .not. ieee_is_finite(pressure)) then
-            write (*, '(A,2(1X,ES13.5))') 'Error: phase state non-finite before RH T/P =', temperature, pressure
             error stop 'update_water_phases: non-finite T/P before RH.'
         end if
 
         temperature_K = temperature + TtoK
         if (.not. ieee_is_finite(temperature_K) .or. temperature_K <= tiny(1.0_real64)) then
-            write (*, '(A,2(1X,ES13.5))') 'Error: phase invalid absolute temperature T/Tk =', temperature, temperature_K
             error stop 'update_water_phases: invalid absolute temperature before RH.'
         end if
 
         exponent = (pressure * Mw)/(rho_std * Rg * temperature_K)
         if (.not. ieee_is_finite(exponent)) then
-            write (*, '(A,3(1X,ES13.5))') 'Error: phase RH exponent non-finite P/Tk/exp =', pressure, temperature_K, exponent
             error stop 'update_water_phases: invalid RH exponent before RH.'
         end if
 
         if (abs(exponent) > 700.0_real64) then
-            write (*, '(A,3(1X,ES13.5))') 'Error: phase RH exponent out-of-range P/Tk/exp =', pressure, temperature_K, exponent
             error stop 'update_water_phases: RH exponent outside exp-safe range.'
         end if
 
@@ -239,8 +237,8 @@ contains
         real(real64), intent(inout), optional :: dice_dT
         real(real64), intent(inout), optional :: dice_dP
 
-        call self%fusion%project_ice_content(state, projected_ice, ice_increment, equilibrium_error, active_bound, &
-                                              dice_dT, dice_dP)
+        call self%projection%project(self%fusion, state, projected_ice, ice_increment, equilibrium_error, active_bound, &
+                                     dice_dT, dice_dP)
     end subroutine project_ice_content
 
     subroutine calc_conserved_target(self, state, target_total_water, available)
@@ -250,7 +248,7 @@ contains
         real(real64), intent(inout) :: target_total_water
         logical, intent(inout) :: available
 
-        call self%fusion%calc_conserved_target(state, target_total_water, available)
+        call self%projection%conserved_target(self%fusion, state, target_total_water, available)
     end subroutine calc_conserved_target
 
     subroutine solve_local_conserved_equilibrium(self, state, target_total_water, new_pressure, new_ice, converged)
@@ -262,10 +260,10 @@ contains
         real(real64), intent(inout) :: new_ice
         logical, intent(inout) :: converged
 
-        call self%fusion%solve_local_conserved_equilibrium(state, target_total_water, new_pressure, new_ice, converged)
+        call self%projection%solve_equilibrium(self%fusion, state, target_total_water, new_pressure, new_ice, converged)
     end subroutine solve_local_conserved_equilibrium
 
-    subroutine calc_latent_heat_fusion(self, state, Lf)
+    pure subroutine calc_latent_heat_fusion(self, state, Lf)
         implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -275,7 +273,7 @@ contains
 
     end subroutine calc_latent_heat_fusion
 
-    subroutine calc_latent_heat_vaporization(self, state, Lv, tangent)
+    pure subroutine calc_latent_heat_vaporization(self, state, Lv, tangent)
         implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -293,7 +291,7 @@ contains
 
     end subroutine calc_latent_heat_vaporization
 
-    subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
+    pure subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
         implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -302,7 +300,7 @@ contains
         !> \((\partial p_{sat}/\partial p_w,\partial p_{sat}/\partial T)\); overwritten on exit when present
         real(real64), intent(inout), optional :: tangent(2)
 
-        call self%fusion%calc_saturation_pressure(state, saturation_pressure, is_saturated, tangent)
+        call self%saturation%compute(self%fusion, state, saturation_pressure, is_saturated, tangent)
     end subroutine calc_saturation_pressure
 
     !> Keep the saturation pressure of the ice-free states of one porosity.
@@ -311,7 +309,7 @@ contains
         class(type_phase_manager), intent(inout) :: self
         real(real64), intent(in) :: porosity
 
-        call self%fusion%hold_unfrozen_saturation(porosity)
+        call self%saturation%hold(self%fusion, porosity)
     end subroutine hold_unfrozen_saturation
 
     subroutine deriv_pressure_ice_water(self, state, deriv)

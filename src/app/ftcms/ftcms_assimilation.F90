@@ -15,6 +15,7 @@ submodule(app_ftcms) ftcms_assimilation
     use :: module_input, only: type_assimilation_settings
     use :: core_interop_petscfe, only: type_petscfe_probe
     use :: core_constants_ids, only: PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
+    use :: core_validation_check_status, only: check_status
     implicit none (type, external)
 
 contains
@@ -78,23 +79,21 @@ contains
         class(type_ftcms), intent(inout) :: self
         real(real64), intent(inout) :: temperature, pressure
 
+        character(len=*), parameter :: FAILED = "PETSc could not read the surface boundary"
         IS :: facets
         PetscInt, pointer :: points(:), support(:)
         PetscInt :: k, global_start, global_end
-        PetscReal :: area, centroid(3), normal(3)
         PetscErrorCode :: ierr
-        real(c_double) :: plane(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1), values(PLANE_DIMENSION, 1)
-        real(c_double) :: divergence(1)
         real(real64) :: local(3), total(3)
-        integer(c_int) :: cerr
         type(c_ptr) :: dm, solution
         type(type_petscfe_probe) :: probe
 
         call DMGlobalToLocalBegin(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
+        call check_status(ierr, "PETSc could not read the accepted state")
         call DMGlobalToLocalEnd(self%dm, self%old_solution, INSERT_VALUES, self%local_solution, ierr)
+        call check_status(ierr, "PETSc could not read the accepted state")
         call hold_essential_values(self)
-        if (ierr == 0) call insert_essential_values(self, self%local_solution, ierr)
-        if (ierr /= 0) error stop "PETSc could not read the accepted state"
+        call insert_essential_values(self, self%local_solution)
         dm = transfer(self%dm%v, dm)
         call probe%initialize(dm)
         solution = transfer(self%local_solution%v, solution)
@@ -102,35 +101,65 @@ contains
         local = 0.0_real64
         if (.not. stratum_is_empty(self%dm, self%surface_boundary)) then
             call DMGetStratumIS(self%dm, "Face Sets", self%surface_boundary, facets, ierr)
-            if (ierr /= 0) error stop "PETSc could not read the surface boundary"
+            call check_status(ierr, FAILED)
             call ISGetIndices(facets, points, ierr)
+            if (ierr /= 0) error stop FAILED
             do k = 1, size(points)
                 call DMPlexGetPointGlobal(self%dm, points(k), global_start, global_end, ierr)
+                call check_status(ierr, FAILED)
                 if (global_start < 0) cycle
                 call DMPlexGetSupport(self%dm, points(k), support, ierr)
-                if (size(support) /= 1) cycle
-                call DMPlexComputeCellGeometryFVM(self%dm, points(k), area, centroid, normal, ierr)
-                plane(:, 1) = real(centroid(1:PLANE_DIMENSION), c_double)
-                call probe%compute_reference_coordinates(int(support(1), c_int), plane, reference, cerr)
-                call probe%evaluate_cell(solution, int(self%temperature_field, c_int), int(support(1), c_int), &
-                                           reference, values(1:1, :), divergence, cerr)
-                local(1) = local(1) + area*self%temperature_scale*values(1, 1)
-                call probe%evaluate_cell(solution, int(self%pressure_field, c_int), int(support(1), c_int), &
-                                           reference, values(1:1, :), divergence, cerr)
-                local(2) = local(2) + area*self%pressure_scale*values(1, 1)
-                local(3) = local(3) + area
+                if (ierr /= 0) error stop FAILED
+                if (size(support) == 1) call add_facet(self, probe, solution, points(k), support(1), local)
                 call DMPlexRestoreSupport(self%dm, points(k), support, ierr)
+                call check_status(ierr, FAILED)
             end do
             call ISRestoreIndices(facets, points, ierr)
+            call check_status(ierr, FAILED)
             call ISDestroy(facets, ierr)
+            call check_status(ierr, FAILED)
         end if
         total = local
         call self%comm%compute_global_sum(total, ierr)
-        if (ierr /= 0) error stop "MPI could not sum the surface means"
+        call check_status(ierr, "MPI could not sum the surface means")
         if (.not. (total(3) > 0.0_real64)) error stop "The surface boundary of DataAssimilation.json has no facets"
         temperature = total(1)/total(3)
         pressure = total(2)/total(3)
     end subroutine surface_means
+
+    !> Add one facet's length, and its length times \(T\) and \(p_w\) at its
+    !> centroid, evaluated in its one cell.
+    subroutine add_facet(self, probe, solution, facet, cell, sums)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        type(type_petscfe_probe), intent(in) :: probe
+        !> The local state
+        type(c_ptr), intent(in) :: solution
+        PetscInt, intent(in) :: facet, cell
+        !> The length and the two integrals so far
+        real(real64), intent(inout) :: sums(3)
+
+        PetscReal :: area, centroid(3), normal(3)
+        PetscErrorCode :: ierr
+        real(c_double) :: plane(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1), values(PLANE_DIMENSION, 1)
+        real(c_double) :: divergence(1)
+        integer(c_int) :: cerr
+
+        call DMPlexComputeCellGeometryFVM(self%dm, facet, area, centroid, normal, ierr)
+        call check_status(ierr, "PETSc could not measure a surface facet")
+        plane(:, 1) = real(centroid(1:PLANE_DIMENSION), c_double)
+        call probe%compute_reference_coordinates(int(cell, c_int), plane, reference, cerr)
+        call check_status(cerr, "PETSc could not locate a surface facet in its cell")
+        call probe%evaluate_cell(solution, int(self%temperature_field, c_int), int(cell, c_int), &
+                                 reference, values(1:1, :), divergence, cerr)
+        call check_status(cerr, "PETSc could not evaluate the surface temperature")
+        sums(1) = sums(1) + area*self%temperature_scale*values(1, 1)
+        call probe%evaluate_cell(solution, int(self%pressure_field, c_int), int(cell, c_int), &
+                                 reference, values(1:1, :), divergence, cerr)
+        call check_status(cerr, "PETSc could not evaluate the surface pressure")
+        sums(2) = sums(2) + area*self%pressure_scale*values(1, 1)
+        sums(3) = sums(3) + area
+    end subroutine add_facet
 
     pure function int_text(value) result(text)
         implicit none (type, external)

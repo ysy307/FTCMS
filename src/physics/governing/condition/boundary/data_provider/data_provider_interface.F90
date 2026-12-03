@@ -1,18 +1,16 @@
 module boundary_data_provider
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: bc_data_providers, type_config_bc
+    use :: core_allocate, only: allocate_array
     use :: core_deallocate, only: deallocate_array
+    use :: core_constants_sizes, only: BC_DATA_SIZE
     implicit none (type, external)
     private
 
     public :: abst_bc_data
-    public :: BC_DATA_SIZE
     public :: type_bc_data_constant
     public :: type_bc_data_dynamic
     public :: type_bc_data_table
-
-    !> How many numbers one condition's data carries at one time.
-    integer(int32), parameter :: BC_DATA_SIZE = 5
 
     type, abstract :: abst_bc_data
         integer(int32), private :: data_kind = -1

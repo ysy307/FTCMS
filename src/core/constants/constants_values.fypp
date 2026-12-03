@@ -31,6 +31,22 @@ module core_constants_values
     !> The ${group['description']}$ group.
     type(${group['type_name']}$), parameter, public :: ${group['obj_name']}$ = ${group['type_name']}$()
 
+    #:set count = len(group['items'])
+    !> The names in ${group['description']}$, with "unknown" first.
+    #:set names = ', '.join('"{}"'.format(item[1]) for item in group['items'])
+    #:set width = max([7] + [len(item[1]) for item in group['items']])
+    character(len=*), parameter :: NAMES_${group['suffix']}$(0:${count}$) = [character(len=${width}$) :: "unknown", ${names}$]
+    !> The unit symbols, with "unknown" first.
+    #:set symbols = ', '.join('"{}"'.format(item[3]) for item in group['items'])
+    #:set width = max([7] + [len(item[3]) for item in group['items']])
+    character(len=*), parameter :: SYMBOLS_${group['suffix']}$(0:${count}$) = [character(len=${width}$) :: "unknown", ${symbols}$]
+    !> The values in the base unit, with 0 first for an unknown identifier.
+    #:set values = ', '.join('{}_real64'.format(item[4]) for item in group['items'])
+    real(real64), parameter :: VALUES_${group['suffix']}$(0:${count}$) = [0.0_real64, ${values}$]
+    !> The identifiers, with -1 first for an unknown name.
+    #:set ids = ', '.join('{}_{}'.format(group['obj_name'], item[0]) for item in group['items'])
+    integer(int32), parameter :: IDS_${group['suffix']}$(0:${count}$) = [-1_int32, ${ids}$]
+
     #:endfor
 contains
     #:for group in constant_value_groups
@@ -44,14 +60,7 @@ contains
         !> Identifier of the name
         integer(int32) :: id
 
-        select case (strip(to_lower(name)))
-        #:for item in group['items']
-        case ("${item[1]}$")
-            id = ${group['obj_name']}$_${item[0]}$
-        #:endfor
-        case default
-            id = -1
-        end select
+        id = IDS_${group['suffix']}$(findloc(NAMES_${group['suffix']}$(1:), strip(to_lower(name)), dim=1))
     end function to_id_${group['suffix']}$
 
     !> The name of an identifier in ${group['description']}$, or "unknown".
@@ -63,15 +72,11 @@ contains
         integer(int32), intent(in) :: id
         !> Name of the identifier
         character(len=:), allocatable :: name
+        integer(int32) :: k
 
-        select case (id)
-        #:for item in group['items']
-        case (${group['obj_name']}$_${item[0]}$)
-            name = "${item[1]}$"
-        #:endfor
-        case default
-            name = "unknown"
-        end select
+        k = findloc(IDS_${group['suffix']}$(1:), id, dim=1, kind=int32)
+        allocate (character(len=len_trim(NAMES_${group['suffix']}$(k))) :: name)
+        name(:) = NAMES_${group['suffix']}$(k)
     end function to_name_${group['suffix']}$
 
     !> The unit symbol of an identifier in ${group['description']}$, or "unknown".
@@ -83,15 +88,11 @@ contains
         integer(int32), intent(in) :: id
         !> Unit symbol
         character(len=:), allocatable :: symbol
+        integer(int32) :: k
 
-        select case (id)
-        #:for item in group['items']
-        case (${group['obj_name']}$_${item[0]}$)
-            symbol = "${item[3]}$"
-        #:endfor
-        case default
-            symbol = "unknown"
-        end select
+        k = findloc(IDS_${group['suffix']}$(1:), id, dim=1, kind=int32)
+        allocate (character(len=len_trim(SYMBOLS_${group['suffix']}$(k))) :: symbol)
+        symbol(:) = SYMBOLS_${group['suffix']}$(k)
     end function symbol_${group['suffix']}$
 
     !> The value of an identifier in the base unit of ${group['description']}$, or 0.
@@ -104,14 +105,7 @@ contains
         !> Value in the base unit
         real(real64) :: value
 
-        select case (id)
-        #:for item in group['items']
-        case (${group['obj_name']}$_${item[0]}$)
-            value = ${item[4]}$_real64
-        #:endfor
-        case default
-            value = 0.0_real64
-        end select
+        value = VALUES_${group['suffix']}$(findloc(IDS_${group['suffix']}$(1:), id, dim=1))
     end function value_${group['suffix']}$
 
     #:endfor

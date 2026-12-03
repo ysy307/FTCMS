@@ -10,6 +10,9 @@ PETSC_INTERN PetscErrorCode ftcms_space_shapes(DM dm, PetscInt *count, PetscInt 
 /* The DS whose elements live on cells of one shape; an error when the DM has none. */
 PETSC_INTERN PetscErrorCode ftcms_shape_ds(DM dm, DMPolytopeType shape, PetscDS *ds);
 
+/* Whether another rank owns a point of the mesh. */
+PETSC_INTERN PetscErrorCode ftcms_is_remote(DM dm, PetscInt point, PetscBool *remote);
+
 /* The DS of one cell. */
 PETSC_INTERN PetscErrorCode ftcms_cell_ds(DM dm, PetscInt cell, PetscDS *ds);
 

@@ -2,21 +2,21 @@ submodule(io_input) input_conditions_base
     use :: core_parallel_mpi, only: type_communicator
     implicit none (type, external)
 contains
-    module subroutine initialize_type_conditions(self, file_name, input)
+    module subroutine initialize_type_conditions(self, file_name, is_active)
         implicit none (type, external)
         class(type_conditions), intent(inout), target :: self
         character(len=*), intent(in) :: file_name
-        class(abst_input), intent(in) :: input
+        logical, intent(in) :: is_active(:)
         type(type_json_document) :: json
 
-        self%file_name = file_name
+        call allocate_array(self%file_name, file_name)
         call json%initialize()
         call json%load(filename=self%file_name)
         call json%print_error_message(output_unit)
 
         call self%read_time_controls(json)
-        call self%read_boundary_conditions(json, input)
-        call self%read_initial_conditions(json, input)
+        call self%read_boundary_conditions(json, is_active)
+        call self%read_initial_conditions(json, is_active)
 
         call json%destroy()
         call json%print_error_message(output_unit)

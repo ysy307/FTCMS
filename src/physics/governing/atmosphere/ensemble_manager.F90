@@ -66,7 +66,7 @@ contains
 
         self%n_nodes = n_nodes
         allocate (self%z(n_nodes), self%T(n_nodes), self%q(n_nodes), self%U(n_nodes))
-        self%z = z_nodes
+        self%z(:) = z_nodes
         self%T = 3.0_real64    ! background [C]: Jan mean near-surface temp (updated by ETKF)
         self%q = 3.0e-3_real64   ! background [kg/kg]: typical winter specific humidity
         self%U = 2.0_real64    ! background [m/s]: light background wind
@@ -189,15 +189,15 @@ contains
         mean_state%U = 0.0_real64
 
         do k = 1, self%n_members
-            mean_state%T = mean_state%T + self%members(k)%T
-            mean_state%q = mean_state%q + self%members(k)%q
-            mean_state%U = mean_state%U + self%members(k)%U
+            mean_state%T(:) = mean_state%T + self%members(k)%T
+            mean_state%q(:) = mean_state%q + self%members(k)%q
+            mean_state%U(:) = mean_state%U + self%members(k)%U
         end do
 
         inv_N = 1.0_real64 / real(self%n_members, real64)
-        mean_state%T = mean_state%T * inv_N
-        mean_state%q = mean_state%q * inv_N
-        mean_state%U = mean_state%U * inv_N
+        mean_state%T(:) = mean_state%T * inv_N
+        mean_state%q(:) = mean_state%q * inv_N
+        mean_state%U(:) = mean_state%U * inv_N
     end subroutine compute_mean_ensemble
 
     !> Returns anomaly matrix Xf(n_state, n_members), n_state = 3*n_nodes.
@@ -236,9 +236,9 @@ contains
         class(type_atmos_state), intent(inout) :: self
         real(real64), intent(in) :: vector(:)
 
-        self%T = vector(1:self%n_nodes)
-        self%q = vector(self%n_nodes + 1:2*self%n_nodes)
-        self%U = vector(2*self%n_nodes + 1:3*self%n_nodes)
+        self%T(:) = vector(1:self%n_nodes)
+        self%q(:) = vector(self%n_nodes + 1:2*self%n_nodes)
+        self%U(:) = vector(2*self%n_nodes + 1:3*self%n_nodes)
     end subroutine set_vector_atmos_state
 
     !> Hold the top node at the upper boundary values.

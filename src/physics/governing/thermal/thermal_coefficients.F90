@@ -4,9 +4,9 @@
 !> - Calculates thermal coefficients and governing equation terms
 !> - Assembles enthalpy, transient, mass, diffusion, advection, and latent terms
 submodule(physics_governing_thermal) thermal_coefficients
-    use :: constitutive_constants, only:tangent_pressure, tangent_temperature
     use :: constitutive_laws, only:ENTHALPY_DENSITY
-    use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XYZ_3D, COMP_TYPES_XZ_2D
+    use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XYZ_3D, COMP_TYPES_XZ_2D, tangent_pressure, &
+            tangent_temperature
     implicit none (type, external)
 
 contains
@@ -15,7 +15,7 @@ contains
     !>
     !> Mathematical definition:
     !> - Equation of state: \( U = f(T, \phi, \dots) \)
-    module subroutine calc_enthalpy_density_thermal(self, material_id, state, U, tangent)
+    pure module subroutine calc_enthalpy_density_thermal(self, material_id, state, U, tangent)
         implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
@@ -140,7 +140,7 @@ contains
     ! --------------------------------------------------------------------------
 
     !> Wrapper to calculate water density
-    module subroutine calc_density_water_thermal(self, state, rho_water)
+    pure module subroutine calc_density_water_thermal(self, state, rho_water)
         implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
@@ -154,7 +154,7 @@ contains
     end subroutine calc_density_water_thermal
 
     !> Wrapper to calculate ice density
-    module subroutine calc_density_ice_thermal(self, state, rho_ice)
+    pure module subroutine calc_density_ice_thermal(self, state, rho_ice)
         implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
@@ -168,7 +168,7 @@ contains
     end subroutine calc_density_ice_thermal
 
     !> Wrapper to update water phases
-    module subroutine update_water_phases_thermal(self, material_id, state)
+    pure module subroutine update_water_phases_thermal(self, material_id, state)
         implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
@@ -193,7 +193,7 @@ contains
     !>
     !> Mathematical definition:
     !> - Assembles thermal conductivity tensor based on spatial dimensions
-    module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
+    pure module subroutine compute_diffusion_term_thermal(self, material_id, state, D_TT, isotropic_tangent)
         implicit none (type, external)
         !> Thermal governing equation object
         class(type_thermal), intent(in) :: self
@@ -233,7 +233,7 @@ contains
 
     !> \((\partial\lambda_0/\partial p_w,\partial\lambda_0/\partial T)\) of the isotropic conductivity
     !> alone, for a caller that holds the tensor already.
-    module subroutine compute_conductivity_tangent_thermal(self, material_id, state, isotropic_tangent)
+    pure module subroutine compute_conductivity_tangent_thermal(self, material_id, state, isotropic_tangent)
         implicit none (type, external)
         class(type_thermal), intent(in) :: self
         integer(int32), intent(in) :: material_id
@@ -245,7 +245,7 @@ contains
         call self%physics%calc_thermal_conductivity(material_id, state, lambda_0, isotropic_tangent)
     end subroutine compute_conductivity_tangent_thermal
 
-    module subroutine calc_specific_heat_water_thermal(self, state, c_w)
+    pure module subroutine calc_specific_heat_water_thermal(self, state, c_w)
         implicit none (type, external)
         class(type_thermal), intent(in) :: self
         type(type_state), intent(in) :: state

@@ -51,7 +51,7 @@ contains
         call self%properties%mark_initialized()
     end subroutine initialize_evaporation_model
 
-    subroutine calc_latent_heat_vaporization(self, state, latent_heat, dlatent_heat_dT)
+    pure subroutine calc_latent_heat_vaporization(self, state, latent_heat, dlatent_heat_dT)
         implicit none (type, external)
         class(type_evaporation), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -71,7 +71,7 @@ contains
     end subroutine calc_latent_heat_vaporization
 
     !> @brief Calculate Relative Humidity (Kelvin equation)
-    subroutine calc_relative_humidity_evaporation(self, state, relative_humidity)
+    pure subroutine calc_relative_humidity_evaporation(self, state, relative_humidity)
         implicit none (type, external)
         class(type_evaporation), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -238,7 +238,7 @@ contains
     !> Numerical guarantee: algebraically equivalent to the separate value and derivative procedures.
     !> Computational complexity: \(O(1)\) arithmetic and memory.
     !> Failure behavior: propagates the underlying IAPWS property behavior.
-    subroutine calc_vapor_content_with_derivatives(self, state, vapor_content, dvapor_dP, dvapor_dT)
+    pure subroutine calc_vapor_content_with_derivatives(self, state, vapor_content, dvapor_dP, dvapor_dT)
         implicit none (type, external)
         class(type_evaporation), intent(in) :: self
         type(type_state), intent(in) :: state

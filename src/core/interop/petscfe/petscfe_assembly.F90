@@ -5,6 +5,7 @@
 !> here is `[q][k][c]` there.
 module core_interop_petscfe_assembly
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_double, c_f_pointer, c_loc, c_null_char, c_null_ptr, c_ptr
+    use :: core_allocate, only: allocate_array
     implicit none (type, external)
     private
 
@@ -69,6 +70,56 @@ module core_interop_petscfe_assembly
             integer(c_int), intent(inout) :: c_end
             integer(c_int) :: ierr
         end function ftcms_assembly_cells
+
+        function ftcms_assembly_owned(dm, num_points, points, owned) bind(c, name="ftcms_assembly_owned") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: num_points
+            integer(c_int), intent(in) :: points(*)
+            integer(c_int), intent(inout) :: owned(*)
+            integer(c_int) :: ierr
+        end function ftcms_assembly_owned
+
+        function ftcms_assembly_interior_faces(dm, count, faces, cells, assembled) &
+            bind(c, name="ftcms_assembly_interior_faces") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), intent(inout) :: count
+            integer(c_int), intent(inout) :: faces(*)
+            integer(c_int), intent(inout) :: cells(*)
+            integer(c_int), intent(inout) :: assembled(*)
+            integer(c_int) :: ierr
+        end function ftcms_assembly_interior_faces
+
+        function ftcms_assembly_trace_basis(dm, cell, num_points, coordinates, num_dofs, max_components, values, gradients) &
+            bind(c, name="ftcms_assembly_trace_basis") result(ierr)
+            import :: c_double, c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: cell
+            integer(c_int), value :: num_points
+            real(c_double), intent(in) :: coordinates(*)
+            integer(c_int), value :: num_dofs
+            integer(c_int), value :: max_components
+            real(c_double), intent(inout) :: values(*)
+            real(c_double), intent(inout) :: gradients(*)
+            integer(c_int) :: ierr
+        end function ftcms_assembly_trace_basis
+
+        function ftcms_assembly_face_geometry(dm, face, num_cells, cells, centers, extent) &
+            bind(c, name="ftcms_assembly_face_geometry") result(ierr)
+            import :: c_double, c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: face
+            integer(c_int), value :: num_cells
+            integer(c_int), intent(in) :: cells(*)
+            real(c_double), intent(inout) :: centers(*)
+            real(c_double), intent(inout) :: extent
+            integer(c_int) :: ierr
+        end function ftcms_assembly_face_geometry
 
         function ftcms_assembly_closure_map(dm, num_cells, cells, num_dofs, dofs, signs, rows) &
             bind(c, name="ftcms_assembly_closure_map") result(ierr)
@@ -213,6 +264,10 @@ module core_interop_petscfe_assembly
         procedure, public, pass(self) :: get_face_sizes
         procedure, public, pass(self) :: get_label_faces
         procedure, public, pass(self) :: get_face_basis
+        procedure, public, pass(self) :: get_owned
+        procedure, public, pass(self) :: get_interior_faces
+        procedure, public, pass(self) :: get_trace_basis
+        procedure, public, pass(self) :: get_face_geometry
     end type type_petscfe_assembly
 
     !> The one instance the calls are made through.
@@ -339,7 +394,7 @@ contains
         found = 0
         ierr = ftcms_assembly_shapes(dm, count, found)
         if (ierr /= 0) return
-        shapes = found(1:count)
+        call allocate_array(shapes, found(1:count))
     end subroutine get_shapes
 
     !> The shape of every given cell. Costs \(O(N)\).
@@ -521,10 +576,8 @@ contains
         if (ierr /= 0) return
         if (allocated(faces)) deallocate (faces)
         if (allocated(cells)) deallocate (cells)
-        allocate (faces(max(count, 1)), cells(max(count, 1)))
+        allocate (faces(count), cells(count))
         if (count > 0) ierr = ftcms_assembly_label_faces(dm, name, value, count, faces, cells)
-        faces = faces(1:count)
-        cells = cells(1:count)
     end subroutine get_label_faces
 
     !> The physical basis of a cell's closure at the face points of one of its faces.
@@ -555,5 +608,94 @@ contains
         ierr = ftcms_assembly_face_basis(dm, face, cell, size(values, 3, kind=c_int), size(values, 2, kind=c_int), &
                                          size(values, 1, kind=c_int), coordinates, normals, measure, values, gradients)
     end subroutine get_face_basis
+
+    !> Which of some points this rank owns. Costs \(O(N\log N_{leaf})\).
+    subroutine get_owned(self, dm, points, owned, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point numbers.
+        integer(c_int), intent(in), contiguous :: points(:)
+        !> Whether no other rank owns the point; reallocated.
+        logical, allocatable, intent(inout) :: owned(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int) :: marks(size(points))
+
+        ierr = ftcms_assembly_owned(dm, size(points, kind=c_int), points, marks)
+        call allocate_array(owned, marks /= 0_c_int)
+    end subroutine get_owned
+
+    !> The faces between two cells of which this rank owns at least one. Costs \(O(N_F)\).
+    subroutine get_interior_faces(self, dm, faces, cells, assembled, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point numbers of the faces; reallocated.
+        integer(c_int), allocatable, intent(inout) :: faces(:)
+        !> PETSc point numbers of the cells of each face at (side, face); reallocated.
+        integer(c_int), allocatable, intent(inout) :: cells(:, :)
+        !> Whether the face is this rank's to assemble; reallocated.
+        logical, allocatable, intent(inout) :: assembled(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int), allocatable :: marks(:)
+        integer(c_int) :: count, none(1), no_cells(2)
+
+        count = 0
+        ierr = ftcms_assembly_interior_faces(dm, count, none, no_cells, none)
+        if (ierr /= 0) return
+        if (allocated(faces)) deallocate (faces)
+        if (allocated(cells)) deallocate (cells)
+        allocate (faces(count), cells(2, count), marks(count))
+        if (count > 0) ierr = ftcms_assembly_interior_faces(dm, count, faces, cells, marks)
+        call allocate_array(assembled, marks /= 0_c_int)
+    end subroutine get_interior_faces
+
+    !> The physical basis of a cell's closure at physical points of one of its faces.
+    !>
+    !> Costs \(O(N_q N_{dof} n_c d)\), and the inversion of the cell's map at every point.
+    subroutine get_trace_basis(self, dm, cell, coordinates, values, gradients, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point number of the cell.
+        integer(c_int), intent(in) :: cell
+        !> Physical coordinates of the points, shape (dim, num_points).
+        real(c_double), intent(in) :: coordinates(:, :)
+        !> Basis values at (c, k, q), shape (max_components, num_dofs, num_points).
+        real(c_double), intent(inout) :: values(:, :, :)
+        !> Basis gradients \(\partial\phi/\partial x_d\) at (d, c, k, q).
+        real(c_double), intent(inout) :: gradients(:, :, :, :)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_assembly_trace_basis(dm, cell, size(values, 3, kind=c_int), coordinates, size(values, 2, kind=c_int), &
+                                          size(values, 1, kind=c_int), values, gradients)
+    end subroutine get_trace_basis
+
+    !> The centroids of a face's cells, and the mean of their measures per measure of the face.
+    subroutine get_face_geometry(self, dm, face, cells, centers, extent, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point number of the face.
+        integer(c_int), intent(in) :: face
+        !> PETSc point numbers of its cells.
+        integer(c_int), intent(in), contiguous :: cells(:)
+        !> Centroids at (d, side).
+        real(c_double), intent(inout) :: centers(:, :)
+        real(c_double), intent(inout) :: extent
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_assembly_face_geometry(dm, face, size(cells, kind=c_int), cells, centers, extent)
+    end subroutine get_face_geometry
 
 end module core_interop_petscfe_assembly

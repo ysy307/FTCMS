@@ -7,6 +7,7 @@
 !> `PETSC_COMM_WORLD`, is adopted with `initialize`.
 module core_parallel_mpi
     use, intrinsic :: iso_fortran_env, only: error_unit, int32, real64
+    use :: core_allocate, only: allocate_array
 #ifdef _MPI
     use :: mpi_f08, only: MPI_Abort, MPI_Allreduce, MPI_Barrier, MPI_Bcast, MPI_CHARACTER, MPI_Comm, MPI_Comm_rank, &
             MPI_Comm_size, MPI_COMM_WORLD, MPI_DOUBLE_PRECISION, MPI_IN_PLACE, MPI_INTEGER, MPI_MAX, MPI_Reduce, MPI_SUM
@@ -113,7 +114,7 @@ contains
 
         nul = scan(buffer, achar(0))
         if (nul > 0) buffer(nul:) = ''
-        value = trim(buffer)
+        call allocate_array(value, trim(buffer))
     end subroutine broadcast_environment_variable_communicator
 
     !> Copy `value` from rank `root` to every rank.

@@ -1,7 +1,7 @@
 submodule(materials_thermal_conductivity) thermal_conductivity_multiphase
-    use :: constitutive_constants, only:tangent_pressure, tangent_temperature
     use :: constitutive_laws, only:THERMAL_CONDUCTIVITY_GEOMETRIC2, THERMAL_CONDUCTIVITY_GEOMETRIC3, &
             THERMAL_CONDUCTIVITY_GEOMETRIC4, THERMAL_CONDUCTIVITY_CAMPBELL_HANSSON
+    use :: core_constants_ids, only: tangent_pressure, tangent_temperature
     implicit none (type, external)
 
     !> The solid fraction \(1-\phi\) is fixed, so its tangent is zero.
@@ -10,7 +10,7 @@ submodule(materials_thermal_conductivity) thermal_conductivity_multiphase
 contains
 
     !> The \((p_w,T)\) tangents of the liquid and ice contents the split published.
-    subroutine get_content_tangents(state, dwater, dice)
+    pure subroutine get_content_tangents(state, dwater, dice)
         implicit none (type, external)
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dwater(2), dice(2)
@@ -19,7 +19,7 @@ contains
                        dQi_dP=dice(tangent_pressure), dQi_dT=dice(tangent_temperature))
     end subroutine get_content_tangents
 
-    module subroutine calc_thc_gp_1phase(self, state, lambda, tangent)
+    pure module subroutine calc_thc_gp_1phase(self, state, lambda, tangent)
         implicit none (type, external)
         class(type_thc_1phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -31,7 +31,7 @@ contains
 
     end subroutine calc_thc_gp_1phase
 
-    module subroutine calc_thc_dispersivity_gp_1phase(self, state, lambda)
+    pure module subroutine calc_thc_dispersivity_gp_1phase(self, state, lambda)
         implicit none (type, external)
         class(type_thc_1phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -39,7 +39,7 @@ contains
 
         real(real64) :: lambda_0
         real(real64) :: flux(3)
-        type(type_coordinate_dp), pointer :: water_flux
+        type(type_coordinate_dp) :: water_flux
 
         call state%get(water_flux=water_flux)
 
@@ -49,7 +49,7 @@ contains
 
     end subroutine calc_thc_dispersivity_gp_1phase
 
-    module subroutine calc_thc_gp_2phase(self, state, lambda, tangent)
+    pure module subroutine calc_thc_gp_2phase(self, state, lambda, tangent)
         implicit none (type, external)
         class(type_thc_2phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -71,7 +71,7 @@ contains
 
     end subroutine calc_thc_gp_2phase
 
-    module subroutine calc_thc_dispersivity_gp_2phase(self, state, lambda)
+    pure module subroutine calc_thc_dispersivity_gp_2phase(self, state, lambda)
         implicit none (type, external)
         class(type_thc_2phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -79,7 +79,7 @@ contains
 
         real(real64) :: lambda_0
         real(real64) :: flux(3)
-        type(type_coordinate_dp), pointer :: water_flux
+        type(type_coordinate_dp) :: water_flux
 
         real(real64) :: htc_water, rho_water, cp_water
 
@@ -95,7 +95,7 @@ contains
 
     end subroutine calc_thc_dispersivity_gp_2phase
 
-    module subroutine calc_thc_gp_3phase(self, state, lambda, tangent)
+    pure module subroutine calc_thc_gp_3phase(self, state, lambda, tangent)
         implicit none (type, external)
         class(type_thc_3phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -120,7 +120,7 @@ contains
 
     end subroutine calc_thc_gp_3phase
 
-    module subroutine calc_thc_dispersivity_gp_3phase(self, state, lambda)
+    pure module subroutine calc_thc_dispersivity_gp_3phase(self, state, lambda)
         implicit none (type, external)
         class(type_thc_3phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -128,14 +128,14 @@ contains
 
         real(real64) :: lambda_0
         real(real64) :: flux(3)
-        type(type_coordinate_dp), pointer :: water_flux
+        type(type_coordinate_dp) :: water_flux
 
         real(real64) :: qx, qy, qz
         real(real64) :: htc_water, rho_water, cp_water
 
         htc_water = 0.0_real64
         call state%get(water_flux=water_flux)
-        if (associated(water_flux)) then
+        if (state%has_water_flux()) then
             ! Without a flux there is no dispersion to weight.
             call self%calc_water_density(state, rho_water)
             call self%calc_water_cp(state, cp_water)
@@ -155,7 +155,7 @@ contains
 
     end subroutine calc_thc_dispersivity_gp_3phase
 
-    module subroutine calc_thc_gp_4phase(self, state, lambda, tangent)
+    pure module subroutine calc_thc_gp_4phase(self, state, lambda, tangent)
         implicit none (type, external)
         class(type_thc_4phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -205,7 +205,7 @@ contains
 
     end subroutine calc_thc_gp_4phase
 
-    module subroutine calc_thc_dispersivity_gp_4phase(self, state, lambda)
+    pure module subroutine calc_thc_dispersivity_gp_4phase(self, state, lambda)
         implicit none (type, external)
         class(type_thc_4phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -213,14 +213,14 @@ contains
 
         real(real64) :: lambda_0
         real(real64) :: flux(3)
-        type(type_coordinate_dp), pointer :: water_flux
+        type(type_coordinate_dp) :: water_flux
 
         real(real64) :: qx, qy, qz
         real(real64) :: htc_water, rho_water, cp_water
 
         htc_water = 0.0_real64
         call state%get(water_flux=water_flux)
-        if (associated(water_flux)) then
+        if (state%has_water_flux()) then
             ! Without a flux there is no dispersion to weight.
             call self%calc_water_density(state, rho_water)
             call self%calc_water_cp(state, cp_water)

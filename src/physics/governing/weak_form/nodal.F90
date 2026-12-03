@@ -36,17 +36,14 @@
 !> split its residual solved there. Only the flow part is ever evaluated.
 module physics_governing_weak_form_nodal
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: constitutive_constants, only: tangent_pressure, tangent_temperature
-    use :: physics_governing_weak_form_closure, only: CLOSURE_CONDUCTIVITY, CLOSURE_LIQUID_PRESSURE, NUM_CLOSURE_SLOPES, &
-            NUM_CLOSURE_VALUES, type_closure, type_closure_fault, type_closure_point
-    use :: physics_governing_weak_form_plane, only: PLANE_DIMENSION
+    use :: physics_governing_weak_form_closure, only: type_closure, type_closure_fault, type_closure_point
+    use :: core_constants_ids, only: CLOSURE_CONDUCTIVITY, CLOSURE_COUNT, CLOSURE_LIQUID_PRESSURE, &
+            CLOSURE_SLOPES_COUNT, tangent_pressure, tangent_temperature
+    use :: core_constants_sizes, only: MAX_CELL_NODES, PLANE_DIMENSION
     implicit none (type, external)
     private
 
     public :: type_nodal_flux
-
-    !> The largest number of nodes of a cell.
-    integer(int32), parameter, public :: MAX_NODES = 4
 
     !> The Darcy term of a nodal Lagrange pressure, as the mesh and the materials decide it.
     type :: type_nodal_flux
@@ -86,9 +83,9 @@ contains
 
         allocate (self%num_basis(num_cells), source=0_int32)
         allocate (self%slot(num_cells), source=0_int32)
-        allocate (self%node(MAX_NODES, num_cells), source=0_int32)
-        allocate (self%matrix(MAX_NODES, MAX_NODES, num_cells), source=0.0_real64)
-        allocate (self%load(MAX_NODES, num_cells), source=0.0_real64)
+        allocate (self%node(MAX_CELL_NODES, num_cells), source=0_int32)
+        allocate (self%matrix(MAX_CELL_NODES, MAX_CELL_NODES, num_cells), source=0.0_real64)
+        allocate (self%load(MAX_CELL_NODES, num_cells), source=0.0_real64)
         allocate (self%nodes(num_nodes))
     end subroutine initialize_nodal_flux
 
@@ -114,7 +111,7 @@ contains
         integer(int32) :: i, j, n, q
 
         n = size(nodes, kind=int32)
-        if (n > MAX_NODES) error stop "The nodal flux holds cells of at most four nodes"
+        if (n > MAX_CELL_NODES) error stop "The nodal flux holds cells of at most four nodes"
         self%num_basis(cell) = n
         self%slot(cell) = slot
         self%node(:n, cell) = nodes
@@ -134,25 +131,26 @@ contains
     !> Costs \(n_K\) closure evaluations, or nothing at a node that already holds
     !> the state. Records a fault and fails with `ok = .false.` when the closure
     !> cannot answer at a node.
-    subroutine evaluate_nodes(self, closure, cell, temperature, pressure, with_tangents, conductivity, liquid, slopes, fault, ok)
+    pure subroutine evaluate_nodes(self, closure, cell, temperature, pressure, with_tangents, conductivity, liquid, slopes, &
+                                   fault, ok)
         implicit none (type, external)
         class(type_nodal_flux), intent(inout) :: self
         class(type_closure), intent(inout) :: closure
         integer(int32), intent(in) :: cell
         !> Temperature, C, and pore pressure, Pa, at each node.
-        real(real64), intent(in) :: temperature(MAX_NODES)
-        real(real64), intent(in) :: pressure(MAX_NODES)
+        real(real64), intent(in) :: temperature(MAX_CELL_NODES)
+        real(real64), intent(in) :: pressure(MAX_CELL_NODES)
         logical, intent(in) :: with_tangents
         !> \(\bar k_r^K\) and \(p_l\) at each node.
         real(real64), intent(inout) :: conductivity
-        real(real64), intent(inout) :: liquid(MAX_NODES)
+        real(real64), intent(inout) :: liquid(MAX_CELL_NODES)
         !> The closure's slopes at each node, when asked for.
-        real(real64), intent(inout) :: slopes(2, NUM_CLOSURE_SLOPES, MAX_NODES)
+        real(real64), intent(inout) :: slopes(2, CLOSURE_SLOPES_COUNT, MAX_CELL_NODES)
         type(type_closure_fault), intent(inout) :: fault
         logical, intent(inout) :: ok
 
-        real(real64) :: values(NUM_CLOSURE_VALUES), log_mean
-        logical :: flow(NUM_CLOSURE_VALUES)
+        real(real64) :: values(CLOSURE_COUNT), log_mean
+        logical :: flow(CLOSURE_COUNT)
         integer(int32) :: i
 
         flow = .false.
@@ -176,8 +174,8 @@ contains
         implicit none (type, external)
         class(type_nodal_flux), intent(in) :: self
         integer(int32), intent(in) :: cell
-        real(real64), intent(in) :: liquid(MAX_NODES)
-        real(real64) :: rows(MAX_NODES)
+        real(real64), intent(in) :: liquid(MAX_CELL_NODES)
+        real(real64) :: rows(MAX_CELL_NODES)
 
         integer(int32) :: i, n
 
@@ -202,8 +200,8 @@ contains
         !> \(s\).
         real(real64), intent(in) :: scale
         !> What `compute_rows` gives, and the closure's slopes at each node.
-        real(real64), intent(in) :: rows(MAX_NODES)
-        real(real64), intent(in) :: slopes(2, NUM_CLOSURE_SLOPES, MAX_NODES)
+        real(real64), intent(in) :: rows(MAX_CELL_NODES)
+        real(real64), intent(in) :: slopes(2, CLOSURE_SLOPES_COUNT, MAX_CELL_NODES)
         !> \(s_u\) of the temperature and of the pressure.
         real(real64), intent(in) :: temperature_scale
         real(real64), intent(in) :: pressure_scale

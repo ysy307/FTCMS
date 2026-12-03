@@ -1,6 +1,6 @@
 submodule(physics_governing_hydraulic) hydraulic_coefficients
-    use :: constitutive_constants, only:tangent_pressure, tangent_temperature
     use :: constitutive_laws, only:TOTAL_STORED_WATER
+    use :: core_constants_ids, only: tangent_pressure, tangent_temperature
     implicit none (type, external)
 contains
 
@@ -11,7 +11,7 @@ contains
     !>   D_HH = K_flh / (rho_w g)
     !>   The vapour conductivity is a separate tensor: it is driven by the gas
     !>   pressure, not by the liquid potential. See compute_diffusion_term_gas.
-    module subroutine compute_diffusion_term_hydraulic(self, material_id, state, D_HH, log_conductivity_tangent)
+    pure module subroutine compute_diffusion_term_hydraulic(self, material_id, state, D_HH, log_conductivity_tangent)
         implicit none (type, external)
         class(type_hydraulic), intent(in) :: self
         integer(int32), intent(in) :: material_id
@@ -39,7 +39,7 @@ contains
     ! Coupling Coefficients
     ! ==========================================================================
 
-    module subroutine update_water_phases_hydraulic(self, material_id, state)
+    pure module subroutine update_water_phases_hydraulic(self, material_id, state)
         implicit none (type, external)
         class(type_hydraulic), intent(in) :: self
         integer(int32), intent(in) :: material_id
@@ -48,7 +48,7 @@ contains
     end subroutine update_water_phases_hydraulic
 
 
-    module subroutine compute_total_storage_hydraulic(self, material_id, state, Theta, tangent)
+    pure module subroutine compute_total_storage_hydraulic(self, material_id, state, Theta, tangent)
         implicit none (type, external)
         class(type_hydraulic), intent(in) :: self
         integer(int32), intent(in) :: material_id
@@ -81,16 +81,20 @@ contains
         end if
     end subroutine compute_total_storage_hydraulic
 
-    module subroutine hold_unfrozen_saturation_hydraulic(self, material_id, porosity)
+    module subroutine hold_unfrozen_saturation_hydraulic(self, material_ids, porosities)
         implicit none (type, external)
         class(type_hydraulic), intent(inout) :: self
-        integer(int32), intent(in) :: material_id
-        real(real64), intent(in) :: porosity
+        integer(int32), intent(in) :: material_ids(:)
+        real(real64), intent(in) :: porosities(:)
 
-        call self%physics%hold_unfrozen_saturation(material_id, porosity)
+        integer(int32) :: m
+
+        do m = 1, size(material_ids, kind=int32)
+            call self%physics%hold_unfrozen_saturation(material_ids(m), porosities(m))
+        end do
     end subroutine hold_unfrozen_saturation_hydraulic
 
-    module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
+    pure module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
         implicit none (type, external)
         class(type_hydraulic), intent(in) :: self
         integer(int32), intent(in) :: material_id

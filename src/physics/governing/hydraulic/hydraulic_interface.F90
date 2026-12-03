@@ -2,9 +2,9 @@ module physics_governing_hydraulic
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: constitutive_properties, type_config_constitutive, type_config_gcc, type_config_hcf, &
             type_config_wrf, type_state
-    use :: module_input, only:type_input, input_translator
-    use :: module_constitutive, only: g => gravity_acceleration, rho_std => reference_water_density, tangent_pressure, &
-            tangent_temperature, type_constitutive_manager
+    use :: module_input, only: type_input, MODEL_TRANSLATOR, PROPERTY_TRANSLATOR
+    use :: module_constitutive, only: g => gravity_acceleration, rho_std => reference_water_density, &
+            type_constitutive_manager
     implicit none (type, external)
     private
 
@@ -91,7 +91,7 @@ module physics_governing_hydraulic
         end subroutine destroy_type_hydraulic
 
         ! --- Physics Term Interfaces ---
-        module subroutine compute_diffusion_term_hydraulic(self, material_id, state, D_HH, log_conductivity_tangent)
+        pure module subroutine compute_diffusion_term_hydraulic(self, material_id, state, D_HH, log_conductivity_tangent)
             implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -108,7 +108,7 @@ module physics_governing_hydraulic
             logical :: enabled
         end function is_vapor_transport_enabled_hydraulic
 
-        module subroutine update_water_phases_hydraulic(self, material_id, state)
+        pure module subroutine update_water_phases_hydraulic(self, material_id, state)
             implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -124,7 +124,7 @@ module physics_governing_hydraulic
         !> capacity in compute_C_eq leaves a matrix diagonal that no residual
         !> term corresponds to, which is exactly where the medium saturates and
         !> \( d\theta_{SWRC}/dp \) vanishes.
-        module subroutine compute_total_storage_hydraulic(self, material_id, state, Theta, tangent)
+        pure module subroutine compute_total_storage_hydraulic(self, material_id, state, Theta, tangent)
             implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id
@@ -135,15 +135,15 @@ module physics_governing_hydraulic
             real(real64), intent(inout), optional :: tangent(2)
         end subroutine compute_total_storage_hydraulic
 
-        !> Keep the saturation pressure of a material's ice-free states of one porosity.
-        module subroutine hold_unfrozen_saturation_hydraulic(self, material_id, porosity)
+        !> Keep the saturation pressure of each material's ice-free states of its porosity.
+        module subroutine hold_unfrozen_saturation_hydraulic(self, material_ids, porosities)
             implicit none (type, external)
             class(type_hydraulic), intent(inout) :: self
-            integer(int32), intent(in) :: material_id
-            real(real64), intent(in) :: porosity
+            integer(int32), intent(in) :: material_ids(:)
+            real(real64), intent(in) :: porosities(:)
         end subroutine hold_unfrozen_saturation_hydraulic
 
-        module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
+        pure module subroutine compute_compressive_storage_hydraulic(self, material_id, state, storage, tangent)
             implicit none (type, external)
             class(type_hydraulic), intent(in) :: self
             integer(int32), intent(in) :: material_id

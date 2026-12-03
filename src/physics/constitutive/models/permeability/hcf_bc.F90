@@ -2,7 +2,7 @@ submodule(models_hcf) hcf_bc
     use :: constitutive_laws, only:KR_BROOKS_COREY
     implicit none (type, external)
 contains
-    module subroutine calc_kr_base_bc(self, h, kr, dkr_dh)
+    pure module subroutine calc_kr_base_bc(self, h, kr, dkr_dh)
         implicit none (type, external)
         class(type_hcf_base_bc), intent(in) :: self
         real(real64), intent(in) :: h

@@ -41,6 +41,7 @@ module core_allocate
                 module procedure :: allocate_rank3_${suffix}$_sz_${akind}$
             #:endfor
         #:endfor
+        module procedure :: allocate_character_source
     end interface
 
 contains
@@ -237,5 +238,27 @@ contains
         #:endfor
 
     #:endfor
+
+    !> A deferred-length string holding `source`, reused when it already has its length.
+    !>
+    !> `source` must not be part of `array`.
+    subroutine allocate_character_source(array, source)
+        implicit none (type, external)
+        character(len=:), intent(inout), allocatable :: array
+        character(len=*), intent(in) :: source
+        integer(int32) :: stat
+
+        if (allocated(array)) then
+            if (len(array) == len(source)) then
+                array(:) = source
+                return
+            end if
+            deallocate (array)
+        end if
+        allocate (character(len=len(source)) :: array, stat=stat)
+        if (stat /= 0) call ERROR%raise(ERROR_CODES_ALLOC_FAILED, scope="core_allocate:allocate_character_source", &
+                                        line=__LINE__)
+        array(:) = source
+    end subroutine allocate_character_source
 
 end module core_allocate

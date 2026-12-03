@@ -98,13 +98,7 @@ contains
             end do
 
             ! Allocate return array with collected field names
-            if (num_fields > 0) then
-                allocate (field_list(num_fields))
-                field_list = temp_list(1:num_fields)
-            else
-                ! If none found, allocate size-0 array and return
-                allocate (field_list(0))
-            end if
+            allocate (field_list, source=temp_list(1:num_fields))
         end select
     end subroutine collect_fields_from_conditions
 

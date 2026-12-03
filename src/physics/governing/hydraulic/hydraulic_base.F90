@@ -49,11 +49,11 @@ contains
 
             call density_info(j)%reset()
 
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_DENSITY, &
+            call PROPERTY_TRANSLATOR%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_DENSITY, &
                                           density_info(j))
-            call input_translator%execute(input, material_idx, wrf_model_info(j))
-            call input_translator%execute(input, material_idx, hcf_model_info(j))
-            call input_translator%execute(input, material_idx, gcc_model_info(j))
+            call MODEL_TRANSLATOR%execute(input, material_idx, wrf_model_info(j))
+            call MODEL_TRANSLATOR%execute(input, material_idx, hcf_model_info(j))
+            call MODEL_TRANSLATOR%execute(input, material_idx, gcc_model_info(j))
         end do
 
         ! The specific storage of each active region, in the order the

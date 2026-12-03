@@ -45,7 +45,7 @@ contains
     end subroutine update_provider_data_abst_bc
 
     !> The provider's data at `current_time`, without the state-dependent part.
-    module subroutine get_data_abst_bc(self, current_time, values)
+    pure module subroutine get_data_abst_bc(self, current_time, values)
         implicit none (type, external)
         class(abst_bc), intent(inout) :: self
         real(real64), intent(in) :: current_time

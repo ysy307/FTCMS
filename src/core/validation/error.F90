@@ -45,9 +45,9 @@ contains
         ! 1. Base Message Construction
         if (present(opt)) then
             ! replace_placeholder now handles stripming correctly
-            msg_body = replace_placeholder(ERROR_CODES%message(code), opt)
+            allocate (msg_body, source=replace_placeholder(ERROR_CODES%message(code), opt))
         else
-            msg_body = strip(ERROR_CODES%message(code))
+            allocate (msg_body, source=strip(ERROR_CODES%message(code)))
         end if
 
         ! 2. Start constructing the full message
@@ -102,9 +102,9 @@ contains
         if (idx > 0) then
             ! Replace first occurrence of {}
             ! Critical: strip(tmpl(idx+2:)) prevents including huge trailing spaces from fixed-length strings
-            res = tmpl(1:idx - 1)//strip(val)//strip(tmpl(idx + 2:))
+            allocate (res, source=tmpl(1:idx - 1)//strip(val)//strip(tmpl(idx + 2:)))
         else
-            res = strip(tmpl)
+            allocate (res, source=strip(tmpl))
         end if
     end function replace_placeholder
 

@@ -8,7 +8,7 @@ contains
 
     module subroutine execute_basic_properties(self, input, material_id, target_property, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_property_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         integer(int32), intent(in) :: material_id
         integer(int32), intent(in) :: target_property
@@ -19,74 +19,19 @@ contains
         end if
 
         associate (material => input%basic%materials(material_id))
+            call config%set_base_values(material_id=material_id)
+            call config%set_base_values(num_phases=material%phase)
             select case (target_property)
             case (CONSTITUTIVE_PROPERTIES_DENSITY)
-                call config%set_base_values(material_id=material_id)
-                call config%set_base_values(num_phases=material%phase)
-                if (allocated(material%density%value)) then
-                    call config%set_values(solid=material%density%value(1))
-                    if (material%phase >= 2 .and. size(material%density%value) >= 2) then
-                        call config%set_values(water=material%density%value(2))
-                    end if
-                    if (material%phase >= 3 .and. size(material%density%value) >= 3) then
-                        call config%set_values(ice=material%density%value(3))
-                    end if
-                    if (material%phase >= 4 .and. size(material%density%value) >= 4) then
-                        call config%set_values(vapor=material%density%value(4))
-                    end if
-                end if
+                call set_phase_values(config, material%phase, material%density%value)
             case (CONSTITUTIVE_PROPERTIES_SPECIFIC_HEAT)
-                call config%set_base_values(material_id=material_id)
-                call config%set_base_values(num_phases=material%phase)
-                if (allocated(material%specific_heat%value)) then
-                    call config%set_values(solid=material%specific_heat%value(1))
-                    if (material%phase >= 2 .and. size(material%specific_heat%value) >= 2) then
-                        call config%set_values(water=material%specific_heat%value(2))
-                    end if
-                    if (material%phase >= 3 .and. size(material%specific_heat%value) >= 3) then
-                        call config%set_values(ice=material%specific_heat%value(3))
-                    end if
-                    if (material%phase >= 4 .and. size(material%specific_heat%value) >= 4) then
-                        call config%set_values(vapor=material%specific_heat%value(4))
-                    end if
-                end if
+                call set_phase_values(config, material%phase, material%specific_heat%value)
             case (CONSTITUTIVE_PROPERTIES_VOLUMETRIC_HEAT_CAPACITY)
-                call config%set_base_values(material_id=material_id)
-                call config%set_base_values(num_phases=material%phase)
-                if (allocated(material%volumetric_heat_capacity%value)) then
-                    call config%set_values(solid=material%volumetric_heat_capacity%value(1))
-                    if (material%phase >= 2 .and. size(material%volumetric_heat_capacity%value) >= 2) then
-                        call config%set_values(water=material%volumetric_heat_capacity%value(2))
-                    end if
-                    if (material%phase >= 3 .and. size(material%volumetric_heat_capacity%value) >= 3) then
-                        call config%set_values(ice=material%volumetric_heat_capacity%value(3))
-                    end if
-                    if (material%phase >= 4 .and. size(material%volumetric_heat_capacity%value) >= 4) then
-                        call config%set_values(vapor=material%volumetric_heat_capacity%value(4))
-                        if (allocated(material%volumetric_heat_capacity%params)) then
-                            call config%set_values(params=material%volumetric_heat_capacity%params)
-                        end if
-                    end if
-                end if
+                call set_phase_values(config, material%phase, material%volumetric_heat_capacity%value, &
+                                      material%volumetric_heat_capacity%params)
             case (CONSTITUTIVE_PROPERTIES_THERMAL_CONDUCTIVITY)
-                call config%set_base_values(material_id=material_id)
-                call config%set_base_values(num_phases=material%phase)
-                if (allocated(material%thermal_conductivity%value)) then
-                    call config%set_values(solid=material%thermal_conductivity%value(1))
-                    if (material%phase >= 2 .and. size(material%thermal_conductivity%value) >= 2) then
-                        call config%set_values(water=material%thermal_conductivity%value(2))
-                    end if
-                    if (material%phase >= 3 .and. size(material%thermal_conductivity%value) >= 3) then
-                        call config%set_values(ice=material%thermal_conductivity%value(3))
-                    end if
-                    if (material%phase >= 4 .and. size(material%thermal_conductivity%value) >= 4) then
-                        call config%set_values(vapor=material%thermal_conductivity%value(4))
-                        if (allocated(material%thermal_conductivity%params)) then
-                            call config%set_values(params=material%thermal_conductivity%params)
-                        end if
-                    end if
-                end if
-
+                call set_phase_values(config, material%phase, material%thermal_conductivity%value, &
+                                      material%thermal_conductivity%params)
                 if (material%thermal_conductivity%is_dispersed .and. &
                     allocated(material%thermal_conductivity%dispersivity)) then
                     call config%set_values(dispersivity=material%thermal_conductivity%dispersivity)
@@ -98,9 +43,27 @@ contains
 
     end subroutine execute_basic_properties
 
+    !> The value of a property in each phase the material has, and its parameters with a fourth phase.
+    subroutine set_phase_values(config, phase, value, params)
+        implicit none (type, external)
+        type(type_config_constitutive), intent(inout) :: config
+        integer(int32), intent(in) :: phase
+        real(real64), allocatable, intent(in) :: value(:)
+        real(real64), allocatable, intent(in), optional :: params(:)
+
+        if (.not. allocated(value)) return
+        call config%set_values(solid=value(1))
+        if (phase >= 2 .and. size(value) >= 2) call config%set_values(water=value(2))
+        if (phase >= 3 .and. size(value) >= 3) call config%set_values(ice=value(3))
+        if (phase < 4 .or. size(value) < 4) return
+        call config%set_values(vapor=value(4))
+        if (.not. present(params)) return
+        if (allocated(params)) call config%set_values(params=params)
+    end subroutine set_phase_values
+
     module subroutine execute_basic_swcc(self, input, material_id, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_model_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         integer(int32), intent(in) :: material_id
         class(type_config_wrf), intent(inout) :: config
@@ -235,7 +198,7 @@ contains
 
     module subroutine execute_basic_gcc(self, input, material_id, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_model_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         integer(int32), intent(in) :: material_id
         type(type_config_gcc), intent(inout) :: config
@@ -248,13 +211,12 @@ contains
         ! GCC model processing
         !==================================================
 
-        associate (material => input%basic%materials(material_id)%phase_change%equilibrium_model, &
-                   phase => input%basic%materials(material_id)%phase_change)
+        associate (phase => input%basic%materials(material_id)%phase_change)
 
             call config%reset()
 
             call config%set_base_values(material_id=material_id)
-            if (material%segregation .or. phase%segregation_potential > 0.0_real64) then
+            if (phase%segregation .or. phase%segregation_potential > 0.0_real64) then
                 call config%set_values(gcc_model=GCC_TYPES_SEGREGATION)
             else
                 call config%set_values(gcc_model=GCC_TYPES_NON_SEGREGATION)

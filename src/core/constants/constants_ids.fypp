@@ -14,7 +14,7 @@ module core_constants_ids
 
     #:for group in constant_id_groups
     #:for item in group['items']
-    !> ${group['description']}$: ${item[2]}$.
+    !> ${group['description']}$: ${item[3] if len(item) > 3 else item[2]}$.
     integer(int32), parameter, public :: ${group['obj_name']}$_${item[0]}$ = ${item[1]}$
     #:endfor
     !> Number of identifiers in ${group['description']}$.
@@ -31,6 +31,15 @@ module core_constants_ids
     !> The ${group['description']}$ group.
     type(${group['type_name']}$), parameter, public :: ${group['obj_name']}$ = ${group['type_name']}$()
 
+    #:set count = len(group['items'])
+    !> The names in ${group['description']}$, with "unknown" first.
+    #:set names = ', '.join('"{}"'.format(item[2]) for item in group['items'])
+    #:set width = max([7] + [len(item[2]) for item in group['items']])
+    character(len=*), parameter :: NAMES_${group['suffix']}$(0:${count}$) = [character(len=${width}$) :: "unknown", ${names}$]
+    !> The identifiers, with -1 first for an unknown name.
+    #:set ids = ', '.join('{}_{}'.format(group['obj_name'], item[0]) for item in group['items'])
+    integer(int32), parameter :: IDS_${group['suffix']}$(0:${count}$) = [-1_int32, ${ids}$]
+
     #:endfor
 contains
     #:for group in constant_id_groups
@@ -44,14 +53,7 @@ contains
         !> Identifier of the name
         integer(int32) :: id
 
-        select case (strip(to_lower(name)))
-        #:for item in group['items']
-        case ("${item[2]}$")
-            id = ${group['obj_name']}$_${item[0]}$
-        #:endfor
-        case default
-            id = -1
-        end select
+        id = IDS_${group['suffix']}$(findloc(NAMES_${group['suffix']}$(1:), strip(to_lower(name)), dim=1))
     end function to_id_${group['suffix']}$
 
     !> The name of an identifier in ${group['description']}$, or "unknown".
@@ -63,15 +65,11 @@ contains
         integer(int32), intent(in) :: id
         !> Name of the identifier
         character(len=:), allocatable :: name
+        integer(int32) :: k
 
-        select case (id)
-        #:for item in group['items']
-        case (${group['obj_name']}$_${item[0]}$)
-            name = "${item[2]}$"
-        #:endfor
-        case default
-            name = "unknown"
-        end select
+        k = findloc(IDS_${group['suffix']}$(1:), id, dim=1, kind=int32)
+        allocate (character(len=len_trim(NAMES_${group['suffix']}$(k))) :: name)
+        name(:) = NAMES_${group['suffix']}$(k)
     end function to_name_${group['suffix']}$
 
     !> Whether an identifier lies in the range of ${group['description']}$.

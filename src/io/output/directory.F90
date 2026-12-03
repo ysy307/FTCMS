@@ -2,6 +2,7 @@
 module io_output_directory
     use, intrinsic :: iso_fortran_env, only: int32
     use :: core_parallel_mpi, only: type_communicator
+    use :: core_allocate, only: allocate_array
     implicit none (type, external)
     private
 
@@ -42,7 +43,7 @@ contains
             project(length + 1:length + 1) = "/"
             length = length + 1
         end if
-        self%path = project(:length)//"Output/"
+        call allocate_array(self%path, project(:length)//"Output/")
         self%root = comm%get_rank() == 0
         if (self%root) call execute_command_line("mkdir -p '"//self%path//"Files'", exitstat=status)
         call comm%barrier(mpi_ierr)
@@ -64,7 +65,7 @@ contains
         class(type_output_directory), intent(in) :: self
         character(len=:), allocatable :: path
 
-        path = self%path
+        allocate (path, source=self%path)
     end function get_directory_path
 
 end module io_output_directory

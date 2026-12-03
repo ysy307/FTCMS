@@ -77,7 +77,7 @@ module models_wrf
 
     abstract interface
         !> Calculate water content based on pressure head.
-        subroutine abst_calc_wrf(self, h, Qw)
+        pure subroutine abst_calc_wrf(self, h, Qw)
             import :: abst_wrf, real64
             implicit none (type, external)
             class(abst_wrf), intent(in) :: self
@@ -88,7 +88,7 @@ module models_wrf
         end subroutine abst_calc_wrf
 
         !> Calculate derivative of water content with respect to pressure head.
-        subroutine abst_calc_wrf_derivative(self, h, dQw_dh)
+        pure subroutine abst_calc_wrf_derivative(self, h, dQw_dh)
             import :: abst_wrf, real64
             implicit none (type, external)
             class(abst_wrf), intent(in) :: self
@@ -184,7 +184,7 @@ module models_wrf
         !> - Model assumes saturation for \(h \geq -1/\alpha\)
         !> - Physically valid for \(\alpha > 0\) and \(n > 1\)
         !> @endnote
-        module subroutine calculate_wrf_bc(self, h, Qw)
+        pure module subroutine calculate_wrf_bc(self, h, Qw)
             implicit none (type, external)
             class(type_wrf_bc), intent(in) :: self
             real(real64), intent(in) :: h
@@ -202,7 +202,7 @@ module models_wrf
         !> - Use same valid ranges as water content function
         !> - Physically valid for \(\alpha > 0\) and \(n > 1\)
         !> @endnote
-        module subroutine calculate_wrf_bc_derivative(self, h, dQw_dh)
+        pure module subroutine calculate_wrf_bc_derivative(self, h, dQw_dh)
             implicit none (type, external)
             class(type_wrf_bc), intent(in) :: self
             real(real64), intent(in) :: h
@@ -227,7 +227,7 @@ module models_wrf
         !> - Common assumption: \(m = 1 - 1/n\) for \(n > 1\)
         !> - Physically valid for \(\alpha>0\) and \(n>1\)
         !> @endnote
-        module subroutine calculate_wrf_vg(self, h, Qw)
+        pure module subroutine calculate_wrf_vg(self, h, Qw)
             implicit none (type, external)
             class(type_wrf_vg), intent(in) :: self
             real(real64), intent(in) :: h
@@ -245,7 +245,7 @@ module models_wrf
         !> - Use same valid ranges as water content function
         !> - Physically valid for \(\alpha>0\), \(n>1\)
         !> @endnote
-        module subroutine calculate_wrf_vg_derivative(self, h, dQw_dh)
+        pure module subroutine calculate_wrf_vg_derivative(self, h, dQw_dh)
             implicit none (type, external)
             class(type_wrf_vg), intent(in) :: self
             real(real64), intent(in) :: h
@@ -270,7 +270,7 @@ module models_wrf
         !> - Requires \(h < 0\) for logarithmic operation
         !> - Physically valid for \(\sigma>0\)
         !> @endnote
-        module subroutine calculate_wrf_ko(self, h, Qw)
+        pure module subroutine calculate_wrf_ko(self, h, Qw)
             implicit none (type, external)
             class(type_wrf_ko), intent(in) :: self
             real(real64), intent(in) :: h
@@ -288,7 +288,7 @@ module models_wrf
         !> - Requires \(h < 0\)
         !> - Physically valid for \(\sigma>0\)
         !> @endnote
-        module subroutine calculate_wrf_ko_derivative(self, h, dQw_dh)
+        pure module subroutine calculate_wrf_ko_derivative(self, h, dQw_dh)
             implicit none (type, external)
             class(type_wrf_ko), intent(in) :: self
             real(real64), intent(in) :: h
@@ -305,7 +305,7 @@ module models_wrf
         !> - Uses \(h_\mathrm{crit}\) to prevent air-entry problems near saturation
         !> - Physically valid for \(\alpha>0\), \(n>0\)
         !> @endnote
-        module subroutine calculate_wrf_mvg(self, h, Qw)
+        pure module subroutine calculate_wrf_mvg(self, h, Qw)
             implicit none (type, external)
             class(type_wrf_mvg), intent(in) :: self
             real(real64), intent(in) :: h
@@ -322,7 +322,7 @@ module models_wrf
         !> @note
         !> - Use same valid ranges as water content function
         !> @endnote
-        module subroutine calculate_wrf_mvg_derivative(self, h, dQw_dh)
+        pure module subroutine calculate_wrf_mvg_derivative(self, h, dQw_dh)
             implicit none (type, external)
             class(type_wrf_mvg), intent(in) :: self
             real(real64), intent(in) :: h
@@ -339,7 +339,7 @@ module models_wrf
         !> @note
         !> - Requires \(w_1 + w_2 = 1\)
         !> @endnote
-        module subroutine calculate_wrf_durner(self, h, Qw)
+        pure module subroutine calculate_wrf_durner(self, h, Qw)
             implicit none (type, external)
             class(type_wrf_durner), intent(in) :: self
             real(real64), intent(in) :: h
@@ -356,7 +356,7 @@ module models_wrf
         !> @note
         !> - Use same valid ranges as water content function
         !> @endnote
-        module subroutine calculate_wrf_durner_derivative(self, h, dQw_dh)
+        pure module subroutine calculate_wrf_durner_derivative(self, h, dQw_dh)
             implicit none (type, external)
             class(type_wrf_durner), intent(in) :: self
             real(real64), intent(in) :: h
@@ -373,7 +373,7 @@ module models_wrf
         !> @note
         !> - Assumes a common scaling parameter \(\alpha\) (common head)
         !> @endnote
-        module subroutine calculate_wrf_dvgch(self, h, Qw)
+        pure module subroutine calculate_wrf_dvgch(self, h, Qw)
             implicit none (type, external)
             class(type_wrf_dvgch), intent(in) :: self
             real(real64), intent(in) :: h
@@ -390,7 +390,7 @@ module models_wrf
         !> @note
         !> - Use same valid ranges as water content function
         !> @endnote
-        module subroutine calculate_wrf_dvgch_derivative(self, h, dQw_dh)
+        pure module subroutine calculate_wrf_dvgch_derivative(self, h, dQw_dh)
             implicit none (type, external)
             class(type_wrf_dvgch), intent(in) :: self
             real(real64), intent(in) :: h
@@ -401,7 +401,7 @@ module models_wrf
 contains
 
     !> `calc` of the model this holder holds.
-    subroutine calc_holder_wrfs(self, h, Qw)
+    pure subroutine calc_holder_wrfs(self, h, Qw)
         implicit none (type, external)
         class(holder_wrfs), intent(in) :: self
         real(real64), intent(in) :: h
@@ -411,7 +411,7 @@ contains
     end subroutine calc_holder_wrfs
 
     !> `deriv` of the model this holder holds.
-    subroutine deriv_holder_wrfs(self, h, dQw_dh)
+    pure subroutine deriv_holder_wrfs(self, h, dQw_dh)
         implicit none (type, external)
         class(holder_wrfs), intent(in) :: self
         real(real64), intent(in) :: h

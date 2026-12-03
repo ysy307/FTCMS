@@ -94,7 +94,7 @@ contains
         self%z = value(3)
     end subroutine set_coordinate_dp_array
 
-    subroutine reset_coordinate_dp(self)
+    pure subroutine reset_coordinate_dp(self)
         implicit none (type, external)
         class(type_coordinate_dp), intent(inout) :: self
 
@@ -103,7 +103,7 @@ contains
         self%z = 0.0_real64
     end subroutine reset_coordinate_dp
 
-    subroutine to_array_coordinate_dp(self, arr)
+    pure subroutine to_array_coordinate_dp(self, arr)
         implicit none (type, external)
         class(type_coordinate_dp), intent(in) :: self
         real(real64), intent(inout) :: arr(3)
@@ -168,7 +168,7 @@ contains
         self%z = value(3)
     end subroutine set_coordinate_int_array
 
-    subroutine reset_coordinate_int(self)
+    pure subroutine reset_coordinate_int(self)
         implicit none (type, external)
         class(type_coordinate_int), intent(inout) :: self
 
@@ -177,7 +177,7 @@ contains
         self%z = 0
     end subroutine reset_coordinate_int
 
-    subroutine to_array_coordinate_int(self, arr)
+    pure subroutine to_array_coordinate_int(self, arr)
         implicit none (type, external)
         class(type_coordinate_int), intent(in) :: self
         integer(int32), intent(inout) :: arr(3)

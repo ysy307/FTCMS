@@ -6,6 +6,7 @@ module core_interop_petscplex
 
     public :: create_plex_from_cells
     public :: refine_plex
+    public :: couple_plex
 
     interface
         function ftcms_plex_from_cells(dim, num_cells, num_vertices, corners, cells, cdim, coordinates, dm) &
@@ -29,6 +30,14 @@ module core_interop_petscplex
             type(c_ptr), intent(inout) :: dm
             integer(c_int) :: ierr
         end function ftcms_plex_refine
+
+        function ftcms_plex_couple(dm, coupled) bind(c, name="ftcms_plex_couple") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            type(c_ptr), intent(inout) :: coupled
+            integer(c_int) :: ierr
+        end function ftcms_plex_couple
     end interface
 
 contains
@@ -69,5 +78,22 @@ contains
 
         ierr = ftcms_plex_refine(dm)
     end subroutine refine_plex
+
+    !> A copy of a mesh on which unknowns may be coupled across faces. Collective.
+    !>
+    !> Every rank holds the cells that touch its own besides them, and a matrix takes
+    !> its nonzeros from its first assembly.
+    subroutine couple_plex(dm, coupled, ierr)
+        implicit none (type, external)
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> The copy, as its C handle.
+        type(c_ptr), intent(inout) :: coupled
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        coupled = c_null_ptr
+        ierr = ftcms_plex_couple(dm, coupled)
+    end subroutine couple_plex
 
 end module core_interop_petscplex

@@ -42,7 +42,10 @@ WIDTH, HEIGHT = 0.08, 0.2
 # What the cells of a replaced mesh are, how far its inner vertices are moved, in cells, and how often it is halved.
 # `halves` has triangles below and quadrilaterals above, so some rank of a partition holds one shape alone.
 MESHES = {"mixed": ("mixed", 0.0, 0), "distorted": ("mixed", 0.25, 0), "halves": ("halves", 0.0, 0),
-          "quadrilaterals": ("quadrilaterals", 0.25, 0), "refined": ("mixed", 0.25, 2)}
+          "quadrilaterals": ("quadrilaterals", 0.25, 0), "refined": ("mixed", 0.25, 2),
+          "rectangles": ("quadrilaterals", 0.0, 0),
+          # Small enough for a difference of the residual per unknown: how many cells each way.
+          "tiny": ("mixed", 0.25, 0, 2, 3), "tiny_triangles": ("triangles", 0.25, 0, 2, 3)}
 
 
 def write_mesh(path: Path, cells: str, distortion: float, upper: int, nx: int = 4, nz: int = 10) -> None:
@@ -68,7 +71,7 @@ def write_mesh(path: Path, cells: str, distortion: float, upper: int, nx: int = 
             material = upper if 2 * j >= nz else 1
             corners = [number(i, j), number(i + 1, j), number(i + 1, j + 1), number(i, j + 1)]
             turned = corners[(i + j) % 4:] + corners[:(i + j) % 4]
-            if (cells == "mixed" and (i + 2 * j) % 3 == 0) or (cells == "halves" and 2 * j < nz):
+            if cells == "triangles" or (cells == "mixed" and (i + 2 * j) % 3 == 0) or (cells == "halves" and 2 * j < nz):
                 elements += [(2, material, turned[:3]), (2, material, [turned[0], turned[2], turned[3]])]
             else:
                 elements.append((3, material, turned))
@@ -117,6 +120,13 @@ def layers(space: str, degree: int, evaluation: str) -> dict:
         "type": "dirichlet", "value_type": "constant", "values": [10000.0]}
     case["Conditions.json"]["initial_conditions.hydraulic.value"] = 10000.0
     case["Output.json"]["history_output.coordinates"] = [{"x": 0.04, "y": 0.0, "z": z} for z in LAYER_HEIGHTS]
+    return case
+
+
+def layers_in_form(form: str) -> dict:
+    """The two-layer flow with the water in one of its forms."""
+    case = layers_flux("lagrange", 1)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
     return case
 
 
@@ -209,6 +219,11 @@ def radiation() -> dict:
     return case
 
 
+def mesh_of(form: str) -> tuple:
+    """The mesh of MESHES a form is verified on, none for the project's own triangles."""
+    return {"volume": ("rectangles",), "crouzeix_raviart": ()}.get(form, ("distorted",))
+
+
 INFLOW = {"type": "flux", "value_type": "constant", "values": [1.0e-8]}
 
 RAVIART_THOMAS, BREZZI_DOUGLAS_MARINI = "raviart_thomas", "brezzi_douglas_marini"
@@ -216,12 +231,25 @@ RAVIART_THOMAS, BREZZI_DOUGLAS_MARINI = "raviart_thomas", "brezzi_douglas_marini
 # Each equation in one of its forms: the space and the degree.
 FORMS = {"lagrange": ("lagrange", 1), "lagrange_2": ("lagrange", 2), "mixed": ("mixed", 0), "mixed_1": ("mixed", 1),
          "expanded": ("expanded_mixed", 0), "expanded_1": ("expanded_mixed", 1)}
+# The forms that hold cells together across their faces, and Crouzeix-Raviart, whose cells share the means on them.
+# An incomplete penalty form of an even degree converges one order short, so those of degree two are symmetric.
+FACE_FORMS = {"discontinuous": ("discontinuous", 1), "discontinuous_2": ("discontinuous", 2, {"symmetry": "symmetric"}),
+              "enriched": ("enriched_galerkin", 1), "enriched_2": ("enriched_galerkin", 2, {"symmetry": "symmetric"}),
+              "local": ("local_discontinuous", 1),
+              "local_2": ("local_discontinuous", 2), "volume": ("finite_volume", 0), "crouzeix_raviart": ("crouzeix_raviart", 1)}
+ALL_FORMS = FORMS | FACE_FORMS
+
+
+def settings_of(form: str) -> dict:
+    """The discretization settings of an equation in one of its forms."""
+    space, degree, *keys = ALL_FORMS[form]
+    return discretization(space, degree, "quadrature") | (keys[0] if keys else {})
 
 
 def in_forms(case: dict, thermal: str, hydraulic: str) -> dict:
     """The same case with the heat and the water equation in the forms named."""
     for equation, form in (("thermal", thermal), ("hydraulic", hydraulic)):
-        case["Basic.json"][f"discretization_settings.{equation}"] = discretization(*FORMS[form], "quadrature")
+        case["Basic.json"][f"discretization_settings.{equation}"] = settings_of(form)
     return case
 
 
@@ -284,15 +312,19 @@ def heat_order(thermal: str, hydraulic: str) -> list[dict]:
     return [SAMPLING] + [refined(observed(at_rest(thermal, hydraulic), ["temperature"], PROBES), k) for k in range(3)]
 
 
+def infiltration(hydraulic: str) -> dict:
+    """Water that infiltrates steadily above 2 kPa of suction at the base."""
+    case = isothermal("lagrange", 1, "quadrature", {"type": "flux", "value_type": "constant", "values": [INFILTRATION]}, 1.0)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(hydraulic)
+    case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
+                                                                      "values": [REST_PRESSURE]}
+    case["Conditions.json"]["initial_conditions.hydraulic.value"] = REST_PRESSURE
+    return observed(steady(case), ["pressure", "water_flux"], PROBES)
+
+
 def water_order(hydraulic: str) -> list[dict]:
-    """The sampled column, and the water that infiltrates steadily above 2 kPa of suction, on three meshes."""
-    def infiltration() -> dict:
-        case = isothermal(*FORMS[hydraulic], "quadrature", {"type": "flux", "value_type": "constant", "values": [INFILTRATION]}, 1.0)
-        case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
-                                                                          "values": [REST_PRESSURE]}
-        case["Conditions.json"]["initial_conditions.hydraulic.value"] = REST_PRESSURE
-        return observed(steady(case), ["pressure", "water_flux"], PROBES)
-    return [SAMPLING] + [refined(infiltration(), k) for k in range(3)]
+    """The sampled column, and the infiltration on three meshes."""
+    return [SAMPLING] + [refined(infiltration(hydraulic), k) for k in range(3)]
 
 
 def carried(thermal: str, hydraulic: str) -> dict:
@@ -330,10 +362,18 @@ def frozen_face(thermal: str, hydraulic: str) -> dict:
 FACE_TEMPERATURE = -0.02
 
 
-def jacobian_onset() -> dict:
+def jacobian_drained(form: str) -> dict:
+    """The check at the onset of freezing over a base that is held at a pressure and not at a temperature."""
+    case = jacobian_in_forms(form, form, -0.04)
+    case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = BASE_DIRICHLET
+    return case
+
+
+def jacobian_onset(form: str = "lagrange") -> dict:
     """Water drawn out of the top of a column held at the onset of freezing, its Jacobians checked against differences."""
     case = isothermal("lagrange", 1, "quadrature", {"type": "dirichlet", "value_type": "constant", "values": [-60000.0]}, 1.0)
     case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
     case["Conditions.json"] |= {"initial_conditions.thermal.value": -0.036,
                                 "time_controls.simulation_period": {"unit": "second", "start": 0.0, "end": 600.0}}
     return case
@@ -356,9 +396,62 @@ def deep(thermal: str, hydraulic: str) -> dict:
     return observed(case, ["temperature", "water_flux"], [(0.04, 0.19)])
 
 
+def inflow_in_form(form: str) -> dict:
+    """A day of the inflow at the top, with the water in one of its forms."""
+    case = isothermal("lagrange", 1, "quadrature", INFLOW, 1.0)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
+    return case
+
+
+CENTRES = (0.19, 0.11, 0.09, 0.01)
+
+
+def hung(form: str) -> dict:
+    """Water at rest below a pressure held at the top."""
+    case = isothermal("lagrange", 1, "quadrature", BASE_DIRICHLET, 1.0)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
+    case["Conditions.json"]["initial_conditions.hydraulic.value"] = BASE_PRESSURE
+    return observed(steady(case), ["pressure"], [(0.04, z) for z in CENTRES])
+
+
+def jacobian_layers(form: str) -> dict:
+    """An inflow into two unsaturated layers, its Jacobians checked against differences: the sides of their face differ."""
+    case = isothermal("lagrange", 1, "quadrature", INFLOW, 1.0)
+    case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
+    case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
+    case["Conditions.json"]["initial_conditions.hydraulic.value"] = BASE_PRESSURE
+    case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "second", "start": 0.0, "end": 600.0}
+    return case
+
+
+def warming(form: str) -> dict:
+    """Six hours of heat alone between 10 C and 2 C, in one of its forms."""
+    case = conduction()
+    case["Basic.json"]["discretization_settings.thermal"] = settings_of(form)
+    hours = {"unit": "hour", "value": 6.0}
+    case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "hour", "start": 0.0, "end": 6.0}
+    case["Output.json"] |= {"history_output.output_interval": hours, "field_output.output_interval": hours}
+    return case
+
+
+def radiating(thermal: str) -> dict:
+    """The long-wave exchange of the top with the heat in one of its forms: a flux that depends on the temperature there."""
+    case = radiation()
+    case["Basic.json"]["discretization_settings.thermal"] = settings_of(thermal)
+    return steady(case)
+
+
+def with_keys(case: dict, equation: str, **keys) -> dict:
+    """The same case with more keys for one equation."""
+    for key, value in keys.items():
+        case["Basic.json"][f"discretization_settings.{equation}.{key}"] = value
+    return case
+
+
 def heated(thermal: str) -> dict:
     """Heat alone between 2 C at the base and an inflow of 20 W/m2 at the top."""
-    case = heat(FORMS[thermal][1], FORMS[thermal][0])
+    case = conduction()
+    case["Basic.json"]["discretization_settings.thermal"] = settings_of(thermal)
     case["Conditions.json"]["boundary_conditions"][3]["thermal"] = {"type": "flux", "value_type": "constant", "values": [20.0]}
     return steady(observed(case, ["temperature", "thermal_conductivity"], [(0.04, 0.19), (0.04, 0.10), (0.04, 0.01)]))
 
@@ -411,6 +504,9 @@ CASES: dict[str, tuple] = {
     # Each equation in each of its forms: the rate of its errors, its Jacobian, and the same answers from all of them.
     **{f"order_heat_{form}": ("soil-column", heat_order(form, form), "order_T", "distorted") for form in FORMS},
     **{f"order_water_{form}": ("soil-column", water_order(form), "order_P", "distorted") for form in FORMS},
+    # A two-point flux is one where the lines between centres are normal to the faces, and Crouzeix-Raviart lives on triangles.
+    **{f"order_heat_{form}": ("soil-column", heat_order(form, form), "order_T", *mesh_of(form)) for form in FACE_FORMS},
+    **{f"order_water_{form}": ("soil-column", water_order(form), "order_P", *mesh_of(form)) for form in FACE_FORMS},
     **{f"jacobian_{thermal}_{hydraulic}": ("soil-column", [jacobian_in_forms(thermal, hydraulic)], "jacobian_forms")
        for thermal, hydraulic in (("lagrange", "expanded"), ("mixed", "lagrange"), ("mixed", "mixed"), ("mixed", "expanded"),
                                   ("expanded", "lagrange"), ("expanded", "mixed"), ("expanded", "expanded"))},
@@ -437,6 +533,85 @@ CASES: dict[str, tuple] = {
         ("lagrange", "mixed"), ("mixed", "mixed"), ("expanded", "expanded"))], "same_face"),
     "deep_forms": ("soil-column", [deep(form, "lagrange_2") for form in ("lagrange_2", "mixed_1", "expanded_1")], "same_deep"),
     "heated_forms": ("soil-column", [heated(form) for form in ("lagrange", "mixed_1", "expanded_1")], "heated", "distorted"),
+    # Cells held together across their faces: exact fluxes through two layers, one rate and one answer whatever the form.
+    **{f"cells_{form}": ("soil-layers", [layers_in_form(form)], "exact_flux", *(
+        ("halves",) if form.endswith("_2") else mesh_of(form))) for form in FACE_FORMS},
+    **{f"jacobian_{thermal}_{hydraulic}": ("soil-column", [jacobian_in_forms(thermal, hydraulic)], "jacobian_faces",
+                                           "tiny_triangles" if thermal == "crouzeix_raviart" else "tiny")
+       for thermal, hydraulic in (("discontinuous", "discontinuous"), ("discontinuous_2", "discontinuous_2"),
+                                  ("enriched", "enriched"), ("local", "local"), ("volume", "volume"),
+                                  ("crouzeix_raviart", "crouzeix_raviart"), ("mixed", "discontinuous"), ("discontinuous", "mixed"),
+                                  ("lagrange", "enriched"), ("volume", "local"))},
+    **{f"jacobian_carried_{thermal}_{hydraulic}": ("soil-column", [jacobian_carried(thermal, hydraulic)], "jacobian_faces",
+                                                   "tiny")
+       for thermal, hydraulic in (("discontinuous", "discontinuous"), ("enriched", "lagrange"), ("volume", "volume"),
+                                  ("local", "discontinuous"), ("discontinuous", "mixed"))},
+    "jacobian_onset_discontinuous": ("soil-column", [jacobian_onset("discontinuous")], "jacobian_faces", "tiny"),
+    "jacobian_drained_discontinuous": ("soil-column", [jacobian_drained("discontinuous")], "jacobian_faces", "tiny"),
+    # A key that chooses among forms of one problem has to choose: the answers of a coarse mesh are not the same.
+    "penalty_differs": ("soil-column", [with_keys(infiltration("discontinuous"), "hydraulic", penalty=penalty)
+                                        for penalty in (2.0, 200.0)], "different", "mixed"),
+    "reduced_basis_differs": ("soil-column", [with_keys(infiltration("discontinuous"), "hydraulic", basis=basis)
+                                              for basis in ("full", "reduced")], "different", "distorted"),
+    "carried_faces": ("soil-column", [carried(*forms) for forms in (
+        ("lagrange_2", "lagrange_2"), ("discontinuous_2", "discontinuous_2"), ("enriched_2", "enriched_2"),
+        ("local_2", "local_2"), ("discontinuous", "mixed_1"), ("lagrange_2", "discontinuous_2"), ("local", "enriched"),
+        ("crouzeix_raviart", "crouzeix_raviart"), ("enriched", "lagrange"))], "same_carried"),
+    # Transient, so that what a step keeps of the one before counts.
+    "inflow_faces": ("soil-column", [inflow_in_form(form) for form in (
+        "lagrange_2", "discontinuous_2", "enriched_2", "local_2", "crouzeix_raviart")], "same_inflow"),
+    # The number per cell is small where the form is good: on a coarse mesh and with little penalty it shows.
+    "inflow_enriched": ("soil-column", [inflow_in_form("lagrange_2"), inflow_in_form("enriched")], "same_inflow_coarse",
+                        "distorted"),
+    "inflow_enriched_2": ("soil-column", [inflow_in_form("lagrange_2"),
+                                          with_keys(inflow_in_form("enriched_2"), "hydraulic", penalty=1.0)],
+                          "same_inflow_fine", "distorted"),
+    # Between the centres of cells a two-point flux through layers is exact, heads and all.
+    "layers_volume": ("soil-layers", [observed(layers_in_form("volume"), ["pressure", "water_flux"],
+                                               [(0.04, z) for z in CENTRES])], "layers_centres", "rectangles"),
+    "hung_faces": ("soil-column", [hung(form) for form in ("volume", "discontinuous", "enriched", "local")], "hung",
+                   "rectangles"),
+    # Continuous, they would be one form: nothing is held at the boundary of this flow.
+    "discontinuous_differs": ("soil-column", [inflow_in_form(form) for form in ("lagrange", "discontinuous")], "different",
+                              "distorted"),
+    "jacobian_layers_discontinuous": ("soil-layers", [jacobian_layers("discontinuous")], "jacobian_carried", "tiny"),
+    "jacobian_layers_volume": ("soil-layers", [jacobian_layers("volume")], "jacobian_carried", "tiny"),
+    # The rim of what a rank holds is no boundary, and a flux that is continuous must not be closed there.
+    "unlisted_carried": ("soil-column", [sides_unlisted(carried(*forms)) for forms in (
+        ("lagrange_2", "lagrange_2"), ("discontinuous", "mixed_1"), ("local", "mixed_1"), ("mixed_1", "local"))],
+                         "same_carried"),
+    "warming_faces": ("soil-column", [warming(form) for form in (
+        "lagrange_2", "discontinuous_2", "enriched_2", "local_2", "crouzeix_raviart")], "same_warming"),
+    "frozen_face_faces": ("soil-column", [frozen_face(*forms) for forms in (
+        ("lagrange", "mixed"), ("discontinuous", "mixed"), ("enriched", "expanded"))], "same_face"),
+    "frozen_face_volumes": ("soil-column", [frozen_face("volume", water) for water in ("mixed", "volume")], "same_face",
+                            "rectangles"),
+    "carried_volumes": ("soil-column", [carried("volume", water) for water in ("volume", "mixed", "local")], "same_volumes",
+                        "rectangles"),
+    "heated_faces": ("soil-column", [heated(form) for form in ("lagrange", "discontinuous", "enriched", "local")], "heated",
+                     "distorted"),
+    "radiating_faces": ("soil-column", [radiating(form) for form in ("lagrange", "discontinuous", "enriched", "local")],
+                        "radiating", "distorted"),
+    "unlisted_faces": ("soil-column", [sides_unlisted(observed(at_rest(form, form), ["temperature", "pressure", "water_flux"],
+                                                               [(0.04, 0.19), (0.04, 0.10), (0.04, 0.01)]))
+                                       for form in ("lagrange_2", "discontinuous_2", "enriched_2", "local_2")], "same_rest",
+                       "distorted"),
+    "reduced_basis": ("soil-layers", [with_keys(layers_in_form(form), "hydraulic", basis="reduced")
+                                      for form in ("discontinuous", "local")], "exact_fluxes", "mixed"),
+    "volume_no_advection": ("soil-column", [no_advection(at_rest("lagrange", "volume"))], "finite", "rectangles"),
+    "freezing_volume": ("soil-column", [frozen("volume", "volume")], "freezing", "rectangles"),
+    "field_file_discontinuous": ("soil-column", [with_keys(heat(1, "discontinuous"), "thermal", penalty=20.0)],
+                                 "field_file_heat", "distorted"),
+    "refuse_volume_lagrange": ("soil-column", [at_rest("volume", "lagrange")], "refused"),
+    "refuse_lagrange_volume": ("soil-column", [at_rest("lagrange", "volume")], "refused"),
+    "refuse_volume_degree": ("soil-layers", [layers_flux("finite_volume", 1)], "refused"),
+    "refuse_crouzeix_raviart_quadrilaterals": ("soil-layers", [layers_in_form("crouzeix_raviart")], "refused", "mixed"),
+    "refuse_symmetry_lagrange": ("soil-layers", [with_keys(layers_in_form("lagrange"), "hydraulic", symmetry="symmetric")],
+                                 "refused"),
+    "refuse_penalty_volume": ("soil-layers", [with_keys(layers_in_form("volume"), "hydraulic", penalty=10.0)], "refused"),
+    "refuse_basis_mixed": ("soil-layers", [with_keys(layers_in_form("mixed"), "hydraulic", basis="reduced")], "refused"),
+    "refuse_discontinuous_seepage": ("soil-column", [isothermal("discontinuous", 1, "quadrature", {
+        "type": "seepage", "value_type": "constant", "values": [2.0e-7, -1.0e9, 0.0]}, 1.0)], "refused"),
     # What a field file says about its own mesh: point data in the default format, cell data in the one it names.
     "field_file_points": ("soil-column", [heat(1)], "field_file_points", "distorted"),
     "field_file_cells": ("soil-layers", [still_layers()], "field_file_cells", "distorted"),
@@ -667,6 +842,35 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         conductivity = last_row(directories[0], "TC")[1]
         return all([expect(f"T(z={z})", last_row(directory, "T")[k + 1], 2.0 + 20.0 / conductivity * z, 1.0e-6)
                     for directory in directories for k, z in enumerate((0.19, 0.10, 0.01))])
+    if kind == "different":
+        rows = [last_row(directory, "P")[1:] for directory in directories]
+        apart = max(abs(a - b) for a, b in zip(*rows))
+        print(f"largest difference of P: {apart:.3g} Pa -> {'pass' if apart > 1.0e-4 else 'FAIL'}")
+        return apart > 1.0e-4
+    if kind == "same_inflow":
+        return check_agreement(directories, {"P": 5.0})
+    if kind == "same_inflow_coarse":
+        return check_agreement(directories, {"P": 8.0})
+    if kind == "same_inflow_fine":
+        return check_agreement(directories, {"P": 0.15})
+    if kind == "layers_centres":
+        heads = [p / (DENSITY * GRAVITY) + z for p, z in zip(last_row(directories[0], "P")[1:], CENTRES)]
+        upper, lower = (heads[0] - heads[1]) / 0.08, (heads[2] - heads[3]) / 0.08
+        return all([expect("upper / lower head gradient", upper / lower, LAYER_RATIO, 1.0e-9),
+                    expect("head over the layers' face", heads[1] - heads[2], 0.01 * (upper + lower), 1.0e-9)])
+    if kind == "hung":
+        # Hydrostatic below a pressure held at the top.
+        return all([expect(f"p(z={z}) [Pa]", pressure, BASE_PRESSURE + DENSITY * GRAVITY * (HEIGHT - z), 1.0e-4)
+                    for directory in directories for z, pressure in zip(CENTRES, last_row(directory, "P")[1:])])
+    if kind == "same_warming":
+        return check_agreement(directories, {"T": 5.0e-3})
+    if kind == "same_volumes":
+        # The values of cells, whose carried heat is that of the water's faces in every form of it.
+        return check_agreement(directories, {"T": 1.0e-6, "Flux": 1.0e-12})
+    if kind == "same_rest":
+        return check_agreement(directories, {"T": 1.0e-6, "P": 1.0e-6, "Flux": 1.0e-15})
+    if kind == "radiating":
+        return check_agreement(directories, {"T": 1.0e-6}) and check("radiation_balance", directories, results, ftcms)
     if kind == "same_lowest":
         return check_agreement(directories, {"T": 1.0e-4, "Qi": 1.0e-5, "P": 1.0, "Flux": 1.0e-11})
     if kind == "same_first":
@@ -691,11 +895,11 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         return check_field_file(directories[0], ftcms, "temperature", False, lambda z: 2.0 + 8.0 * z / HEIGHT, 1.0e-6)
     if kind == "field_file_cells":
         return check_field_file(directories[0], ftcms, "pressure", False, lambda z: 1.0e4 - DENSITY * GRAVITY * z, 1.0e-6)
-    if kind == "exact_flux":
-        flux = last_row(directories[0], "Flux")[1:]
+    if kind in ("exact_flux", "exact_fluxes"):
         # Three components per observation: none along the layers, the inflow of 2e-7 m/s down through them.
         return all([expect(f"q_{axis} at observation {k // 3 + 1} [m/s]", value, -2.0e-7 if axis == "z" else 0.0, 2.0e-17)
-                    for k, value in enumerate(flux) for axis in ["xyz"[k % 3]]])
+                    for directory in directories for k, value in enumerate(last_row(directory, "Flux")[1:])
+                    for axis in ["xyz"[k % 3]]])
     if kind == "radiation_balance":
         temperature = last_row(directories[0], "T")
         conductivity = last_row(directories[0], "TC")
@@ -744,9 +948,12 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         # flux rows, 1e-6 for an expanded one and 7e-5 for a Lagrange one (2e-6 over the one short step of the forms);
         # a missing block is fifty times that, where it is in the norm at all.
         space = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["hydraulic"]["space"]
-        tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": 5.0e-8, "expanded_mixed": 5.0e-6}[space]
         if kind == "jacobian_carried":
             tolerance = 5.0e-7
+        elif kind == "jacobian_faces":
+            tolerance = 2.0e-5
+        else:
+            tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": 5.0e-8, "expanded_mixed": 5.0e-6}[space]
         return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0, tolerance)
     if kind == "finite":
         temperature = last_row(directories[0], "T")
@@ -772,11 +979,11 @@ def main() -> int:
                             arguments.work.resolve() / f"{arguments.case}_np{arguments.ranks}_{index}")
         refinements = change.get("refinements", 0)
         if mesh:
-            cells, distortion, more = MESHES[mesh[0]]
+            cells, distortion, more, *counts = MESHES[mesh[0]]
             refinements += more
             settings = json.loads((directory / "Input" / "Basic.json").read_text())
             write_mesh(directory / "Input" / settings["geometry_settings"]["mesh_file_name"], cells, distortion,
-                       upper=settings["materials"][-1]["id"])
+                       settings["materials"][-1]["id"], *counts)
         directories.append(directory)
         results.append(run(directory, arguments, refinements))
     return 0 if check(kind, directories, results, arguments.ftcms) else 1

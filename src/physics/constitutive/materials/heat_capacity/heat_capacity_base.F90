@@ -31,7 +31,7 @@ contains
 
     end subroutine initialize_holder_vhcs
 
-    module subroutine calc_vhc_2(vhc_soil, phi_soil, &
+    pure module subroutine calc_vhc_2(vhc_soil, phi_soil, &
                                  vhc_water, phi_water, vhc)
         implicit none (type, external)
         real(real64), intent(in) :: vhc_soil
@@ -51,7 +51,7 @@ contains
     !> as rho_w*dQw = -rho_i*dQi. Using rho_w*dQw_dT directly would overestimate
     !> the latent term by rho_w/rho_i. This matches the analytic C_TT tangent in
     !> thermal_coefficients.F90.
-    module subroutine calc_vhc_3a(vhc_soil, phi_soil, vhc_water, phi_water, &
+    pure module subroutine calc_vhc_3a(vhc_soil, phi_soil, vhc_water, phi_water, &
                                   vhc_ice, phi_ice, density_ice, latent_heat_fusion, dQi_dT, vhc)
         implicit none (type, external)
         real(real64), intent(in) :: vhc_soil
@@ -68,7 +68,7 @@ contains
         vhc = vhc_soil * phi_soil + vhc_water * phi_water + vhc_ice * phi_ice - latent_heat_fusion * density_ice * dQi_dT
     end subroutine calc_vhc_3a
 
-    module subroutine calc_vhc_4a(vhc_soil, phi_soil, vhc_water, phi_water, &
+    pure module subroutine calc_vhc_4a(vhc_soil, phi_soil, vhc_water, phi_water, &
                                   vhc_ice, phi_ice, phi_vapor, vhc_vapor, density_water, density_ice, &
                                   latent_heat_fusion, dQi_dT, latent_heat_vaporization, dQv_dT, vhc)
         implicit none (type, external)

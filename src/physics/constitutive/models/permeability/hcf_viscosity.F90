@@ -18,7 +18,7 @@ contains
         call self%calc_mu(temp_critical, self%mu_zero)
     end subroutine initialize_abst_hcf_viscosity
 
-    module subroutine calc_kr_abst_hcf_viscosity(self, temperature, kr, dkr_dT)
+    pure module subroutine calc_kr_abst_hcf_viscosity(self, temperature, kr, dkr_dT)
         implicit none (type, external)
         class(abst_hcf_viscosity), intent(in) :: self
         real(real64), intent(in) :: temperature
@@ -38,7 +38,7 @@ contains
 
     end subroutine calc_kr_abst_hcf_viscosity
 
-    module subroutine calc_mu_exponential(self, temperature, mu, dmu_dT)
+    pure module subroutine calc_mu_exponential(self, temperature, mu, dmu_dT)
         implicit none (type, external)
         class(type_hcf_viscosity_exp), intent(in) :: self
         real(real64), intent(in) :: temperature
@@ -55,7 +55,7 @@ contains
         end if
     end subroutine calc_mu_exponential
 
-    module subroutine calc_mu_exponential_supercooled(self, temperature, mu, dmu_dT)
+    pure module subroutine calc_mu_exponential_supercooled(self, temperature, mu, dmu_dT)
         implicit none (type, external)
         class(type_hcf_viscosity_supercool), intent(in) :: self
         real(real64), intent(in) :: temperature

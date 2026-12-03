@@ -6,7 +6,7 @@
 !> that of a flux unknown is its functional of the unit outward normal, so the
 !> value of a flux condition is the outward normal component.
 submodule(app_ftcms) ftcms_boundary_registry
-    use :: module_weak_form, only: SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL
+    use :: core_constants_ids, only: SLOT_ESSENTIAL_FLUX, SLOT_ESSENTIAL_POTENTIAL
     implicit none (type, external)
 
 contains
@@ -22,29 +22,20 @@ contains
             essential%num_conditions = essential%num_conditions + 1
             essential%conditions(essential%num_conditions) = type_essential_condition(slot, kind)
             ierr = 0
-            call self%elements%constrain(field, label, label_value, essential%num_conditions, ierr)
+            call self%field_table%elements%constrain(field, label, label_value, essential%num_conditions, ierr)
             if (ierr /= 0) error stop "PETSc rejected an essential boundary condition"
         end associate
     end procedure add_essential
 
     module procedure build_section
-        integer(int32), allocatable :: dofs(:), numbers(:)
-        real(real64), allocatable :: weights(:)
-        integer(int32) :: f
         integer(c_int) :: ierr
 
         ierr = 0
-        call self%elements%build_section(ierr)
+        call self%field_table%elements%build_section(ierr)
         if (ierr /= 0) error stop "PETSc could not build the section of the fields"
         associate (essential => self%essential)
-            allocate (essential%dofs(0), essential%numbers(0), essential%weights(0))
-            do f = 1, self%num_fields
-                call self%elements%get_constrained(f - 1_int32, dofs, numbers, weights, ierr)
-                if (ierr /= 0) error stop "PETSc could not list the constrained unknowns"
-                essential%dofs = [essential%dofs, dofs]
-                essential%numbers = [essential%numbers, numbers]
-                essential%weights = [essential%weights, weights]
-            end do
+            call self%field_table%elements%get_constrained(essential%dofs, essential%numbers, essential%weights, ierr)
+            if (ierr /= 0) error stop "PETSc could not list the constrained unknowns"
             allocate (essential%values(size(essential%dofs)), source=0.0_real64)
         end associate
     end procedure build_section

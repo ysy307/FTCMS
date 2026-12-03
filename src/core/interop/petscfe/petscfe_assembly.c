@@ -148,6 +148,21 @@ PetscErrorCode ftcms_assembly_cells(DM dm, PetscInt *c_start, PetscInt *c_end)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* Which of some points this rank owns: one if it does, zero if another rank does. */
+PetscErrorCode ftcms_assembly_owned(DM dm, PetscInt num_points, const PetscInt points[], PetscInt owned[])
+{
+  PetscInt i;
+
+  PetscFunctionBegin;
+  for (i = 0; i < num_points; ++i) {
+    PetscBool remote;
+
+    PetscCall(ftcms_is_remote(dm, points[i], &remote));
+    owned[i] = remote ? 0 : 1;
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /*
  * Where every closure dof of some cells is kept.
  *
@@ -290,6 +305,45 @@ static PetscErrorCode push_field(DM dm, PetscFE fe, PetscTabulation T, PetscInt 
 }
 
 /*
+ * The physical basis of every closure dof of one cell at given points of its
+ * reference cell. J, invJ and detJ are filled with the cell's map there.
+ */
+static PetscErrorCode basis_at(DM dm, PetscInt cell, PetscInt num_points, const PetscReal reference[], PetscInt num_dofs,
+                               PetscInt max_components, PetscReal coordinates[], PetscReal J[], PetscReal invJ[], PetscReal detJ[],
+                               PetscReal values[], PetscReal gradients[])
+{
+  PetscDS         ds;
+  PetscQuadrature cell_points;
+  PetscReal      *point_copy, *weight_copy;
+  PetscInt        dim, num_fields, f, q, k = 0;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(ftcms_cell_ds(dm, cell, &ds));
+  PetscCall(PetscDSGetNumFields(ds, &num_fields));
+  /* The cell's map at the points, through a quadrature that holds them. */
+  PetscCall(PetscMalloc1(num_points * dim, &point_copy));
+  PetscCall(PetscMalloc1(num_points, &weight_copy));
+  for (q = 0; q < num_points * dim; ++q) point_copy[q] = reference[q];
+  for (q = 0; q < num_points; ++q) weight_copy[q] = 1.0;
+  PetscCall(PetscQuadratureCreate(PETSC_COMM_SELF, &cell_points));
+  PetscCall(PetscQuadratureSetData(cell_points, dim, 1, num_points, point_copy, weight_copy));
+  PetscCall(DMPlexComputeCellGeometryFEM(dm, cell, cell_points, coordinates, J, invJ, detJ));
+  PetscCall(PetscQuadratureDestroy(&cell_points));
+  for (f = 0; f < num_fields; ++f) {
+    PetscFE         fe;
+    PetscTabulation T;
+
+    PetscCall(PetscDSGetDiscretization(ds, f, (PetscObject *)&fe));
+    PetscCall(PetscFECreateTabulation(fe, 1, num_points, reference, 1, &T));
+    PetscCall(push_field(dm, fe, T, k, num_points, num_dofs, max_components, coordinates, J, invJ, detJ, values, gradients));
+    k += T->Nb;
+    PetscCall(PetscTabulationDestroy(&T));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
  * The physical basis of every closure dof at every quadrature point of one cell.
  *
  *   coordinates : num_points * dim                              [q][d]
@@ -360,8 +414,9 @@ PetscErrorCode ftcms_assembly_face_sizes(DM dm, PetscInt shape, PetscInt *num_po
  * The faces of one value of a label, and the cell each is integrated from.
  *
  * A face is a point of height one, and its cell is the first of its support,
- * as in PETSc's own boundary integration. On entry count is the capacity of
- * faces and cells, zero to count only; on return it is the number of faces.
+ * as in PETSc's own boundary integration; one of another rank is that rank's to
+ * integrate. On entry count is the capacity of faces and cells, zero to count
+ * only; on return it is the number of faces.
  */
 PetscErrorCode ftcms_assembly_label_faces(DM dm, const char label_name[], PetscInt value, PetscInt *count, PetscInt faces[],
                                           PetscInt cells[])
@@ -370,6 +425,7 @@ PetscErrorCode ftcms_assembly_label_faces(DM dm, const char label_name[], PetscI
   IS              points;
   const PetscInt *indices;
   PetscInt        f_start, f_end, n = 0, i, k = 0, capacity = *count;
+  PetscBool       remote;
 
   PetscFunctionBegin;
   PetscCall(DMGetLabel(dm, label_name, &label));
@@ -387,9 +443,11 @@ PetscErrorCode ftcms_assembly_label_faces(DM dm, const char label_name[], PetscI
     if (indices[i] < f_start || indices[i] >= f_end) continue;
     PetscCall(DMPlexGetSupportSize(dm, indices[i], &size));
     if (size < 1) continue;
+    PetscCall(DMPlexGetSupport(dm, indices[i], &support));
+    PetscCall(ftcms_is_remote(dm, support[0], &remote));
+    if (remote) continue;
     if (capacity > 0) {
       PetscCheck(k < capacity, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ, "More faces than the caller's %" PetscInt_FMT, *count);
-      PetscCall(DMPlexGetSupport(dm, indices[i], &support));
       faces[k] = indices[i];
       cells[k] = support[0];
     }
@@ -426,18 +484,17 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
   PetscFE          first;
   PetscDualSpace   dual;
   DM               reference_cell;
-  PetscQuadrature  face_quadrature, cell_points;
+  PetscQuadrature  face_quadrature;
   const PetscInt  *cone, *reference_cone;
   const PetscReal *points, *weights;
-  PetscReal       *J, *invJ, *detJ, *reference, *point_copy, *weight_copy;
+  PetscReal       *J, *invJ, *detJ, *reference;
   PetscReal        origin[3], face_map[9], face_det, volume, centroid[3];
-  PetscInt         dim, num_fields, Nq, size, reference_size, local, f, q, d, e, k = 0;
+  PetscInt         dim, Nq, size, reference_size, local, q, d, e;
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
   PetscCheck(dim == 2, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "The face assembly is two-dimensional, not %" PetscInt_FMT "-dimensional", dim);
   PetscCall(ftcms_cell_ds(dm, cell, &ds));
-  PetscCall(PetscDSGetNumFields(ds, &num_fields));
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetFaceQuadrature(first, &face_quadrature));
   PetscCall(PetscQuadratureGetData(face_quadrature, NULL, NULL, &Nq, &points, &weights));
@@ -468,16 +525,7 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
       reference[q * dim + d] = origin[d];
       for (e = 0; e < dim - 1; ++e) reference[q * dim + d] += face_map[d * dim + e] * (points[q * (dim - 1) + e] + 1.0);
     }
-
-  /* The cell's map at those points, through a quadrature that holds them. */
-  PetscCall(PetscMalloc1(Nq * dim, &point_copy));
-  PetscCall(PetscMalloc1(Nq, &weight_copy));
-  for (q = 0; q < Nq * dim; ++q) point_copy[q] = reference[q];
-  for (q = 0; q < Nq; ++q) weight_copy[q] = 1.0;
-  PetscCall(PetscQuadratureCreate(PETSC_COMM_SELF, &cell_points));
-  PetscCall(PetscQuadratureSetData(cell_points, dim, 1, Nq, point_copy, weight_copy));
-  PetscCall(DMPlexComputeCellGeometryFEM(dm, cell, cell_points, coordinates, J, invJ, detJ));
-  PetscCall(PetscQuadratureDestroy(&cell_points));
+  PetscCall(basis_at(dm, cell, Nq, reference, num_dofs, max_components, coordinates, J, invJ, detJ, values, gradients));
 
   /* The tangent's length is the area element, and its rotation the normal, turned out of the cell. */
   PetscCall(DMPlexComputeCellGeometryFVM(dm, cell, &volume, centroid, NULL));
@@ -495,21 +543,103 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
       for (d = 0; d < dim; ++d) normals[q * dim + d] = -normals[q * dim + d];
   }
 
-  for (f = 0; f < num_fields; ++f) {
-    PetscFE         fe;
-    PetscTabulation T;
-
-    PetscCall(PetscDSGetDiscretization(ds, f, (PetscObject *)&fe));
-    PetscCall(PetscFECreateTabulation(fe, 1, Nq, reference, 1, &T));
-    PetscCall(push_field(dm, fe, T, k, Nq, num_dofs, max_components, coordinates, J, invJ, detJ, values, gradients));
-    k += T->Nb;
-    PetscCall(PetscTabulationDestroy(&T));
-  }
-
   PetscCall(DMRestoreWorkArray(dm, Nq * dim, MPIU_REAL, &reference));
   PetscCall(DMRestoreWorkArray(dm, Nq, MPIU_REAL, &detJ));
   PetscCall(DMRestoreWorkArray(dm, Nq * dim * dim, MPIU_REAL, &invJ));
   PetscCall(DMRestoreWorkArray(dm, Nq * dim * dim, MPIU_REAL, &J));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The faces between two cells at least one of which this rank owns.
+ *
+ *   faces     : count
+ *   cells     : count * 2, the cells of each face                  [i][side]
+ *   assembled : count, one where this rank owns the face, zero otherwise
+ *
+ * Every face is assembled by the one rank that owns it, which holds both its cells
+ * where the mesh overlaps by one layer of cells. On entry count is the capacity of
+ * the arrays, zero to count only.
+ */
+PetscErrorCode ftcms_assembly_interior_faces(DM dm, PetscInt *count, PetscInt faces[], PetscInt cells[], PetscInt assembled[])
+{
+  PetscInt f_start, f_end, f, n = 0, capacity = *count;
+
+  PetscFunctionBegin;
+  PetscCall(DMPlexGetHeightStratum(dm, 1, &f_start, &f_end));
+  for (f = f_start; f < f_end; ++f) {
+    const PetscInt *support;
+    PetscInt        size;
+    PetscBool       remote, remote_cells[2];
+
+    PetscCall(DMPlexGetSupportSize(dm, f, &size));
+    PetscCall(ftcms_is_remote(dm, f, &remote));
+    if (size != 2) continue;
+    PetscCall(DMPlexGetSupport(dm, f, &support));
+    PetscCall(ftcms_is_remote(dm, support[0], &remote_cells[0]));
+    PetscCall(ftcms_is_remote(dm, support[1], &remote_cells[1]));
+    if (remote_cells[0] && remote_cells[1]) continue;
+    if (capacity > 0) {
+      PetscCheck(n < capacity, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ, "More faces than the caller's %" PetscInt_FMT, capacity);
+      faces[n]         = f;
+      cells[2 * n]     = support[0];
+      cells[2 * n + 1] = support[1];
+      assembled[n]     = remote ? 0 : 1;
+    }
+    ++n;
+  }
+  *count = n;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The physical basis of every closure dof of a cell at given physical points, which
+ * a face of the cell holds: what the cell on the other side of the face sees there.
+ * The layouts are those of ftcms_assembly_face_basis.
+ */
+PetscErrorCode ftcms_assembly_trace_basis(DM dm, PetscInt cell, PetscInt num_points, const PetscReal coordinates[], PetscInt num_dofs,
+                                          PetscInt max_components, PetscReal values[], PetscReal gradients[])
+{
+  PetscReal *J, *invJ, *detJ, *reference, *mapped;
+  PetscInt   dim;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMGetWorkArray(dm, num_points * dim * dim, MPIU_REAL, &J));
+  PetscCall(DMGetWorkArray(dm, num_points * dim * dim, MPIU_REAL, &invJ));
+  PetscCall(DMGetWorkArray(dm, num_points, MPIU_REAL, &detJ));
+  PetscCall(DMGetWorkArray(dm, num_points * dim, MPIU_REAL, &reference));
+  PetscCall(DMGetWorkArray(dm, num_points * dim, MPIU_REAL, &mapped));
+  PetscCall(DMPlexCoordinatesToReference(dm, cell, num_points, coordinates, reference));
+  PetscCall(basis_at(dm, cell, num_points, reference, num_dofs, max_components, mapped, J, invJ, detJ, values, gradients));
+  PetscCall(DMRestoreWorkArray(dm, num_points * dim, MPIU_REAL, &mapped));
+  PetscCall(DMRestoreWorkArray(dm, num_points * dim, MPIU_REAL, &reference));
+  PetscCall(DMRestoreWorkArray(dm, num_points, MPIU_REAL, &detJ));
+  PetscCall(DMRestoreWorkArray(dm, num_points * dim * dim, MPIU_REAL, &invJ));
+  PetscCall(DMRestoreWorkArray(dm, num_points * dim * dim, MPIU_REAL, &J));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The centroids of the cells of one face and the mean of their measures per measure of the face.
+ *
+ *   centers : num_cells * dim
+ */
+PetscErrorCode ftcms_assembly_face_geometry(DM dm, PetscInt face, PetscInt num_cells, const PetscInt cells[], PetscReal centers[],
+                                            PetscReal *extent)
+{
+  PetscReal measure, center[3], normal[3], total = 0.0;
+  PetscInt  dim, c, d;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetDimension(dm, &dim));
+  for (c = 0; c < num_cells; ++c) {
+    PetscCall(DMPlexComputeCellGeometryFVM(dm, cells[c], &measure, center, NULL));
+    for (d = 0; d < dim; ++d) centers[c * dim + d] = center[d];
+    total += measure;
+  }
+  PetscCall(DMPlexComputeCellGeometryFVM(dm, face, &measure, center, normal));
+  *extent = total / (num_cells * measure);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

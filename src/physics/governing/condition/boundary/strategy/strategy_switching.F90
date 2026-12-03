@@ -2,7 +2,7 @@ submodule(boundary_strategy) strategy_switching
     implicit none (type, external)
 contains
 
-    module subroutine evaluate_atmospheric_bc(self, current_time, u_curr, result)
+    pure module subroutine evaluate_atmospheric_bc(self, current_time, u_curr, result)
         implicit none (type, external)
         class(type_bc_atmospheric), intent(inout) :: self
         real(real64), intent(in) :: current_time
@@ -27,7 +27,7 @@ contains
     !>
     !> values(1) = emissivity [-], values(2) = sky temperature [C]. The law is
     !> written in kelvin; the soil temperature arrives in degrees Celsius.
-    module subroutine evaluate_radiation_bc(self, current_time, u_curr, result)
+    pure module subroutine evaluate_radiation_bc(self, current_time, u_curr, result)
         implicit none (type, external)
         class(type_bc_radiation), intent(inout) :: self
         real(real64), intent(in) :: current_time
@@ -50,7 +50,7 @@ contains
         result%flux_derivative = -4.0_real64*emissivity*STEFAN_BOLTZMANN*surface_kelvin**3
     end subroutine evaluate_radiation_bc
 
-    module subroutine evaluate_convective_bc(self, current_time, u_curr, result)
+    pure module subroutine evaluate_convective_bc(self, current_time, u_curr, result)
         implicit none (type, external)
         class(type_bc_convective), intent(inout) :: self
         real(real64), intent(in) :: current_time
@@ -70,7 +70,7 @@ contains
         result%flux_derivative = -transfer_coeff
     end subroutine evaluate_convective_bc
 
-    module subroutine evaluate_seepage_bc(self, current_time, u_curr, result)
+    pure module subroutine evaluate_seepage_bc(self, current_time, u_curr, result)
         implicit none (type, external)
         class(type_bc_seepage), intent(inout) :: self
         real(real64), intent(in) :: current_time

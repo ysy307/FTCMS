@@ -1,4 +1,4 @@
-!> The boundary integrands, and what the boundary terms hold for the engine.
+!> The boundary integrands.
 !>
 !> A natural condition is integrated by the face assembly, which asks for it by
 !> slot.
@@ -8,42 +8,48 @@ submodule(physics_governing_weak_form) weak_form_face
 
 contains
 
-    ! ---- Conditions ----
+    ! ---- The requests of the weak form, beside what answers them so the call folds in ----
 
-    module procedure install_boundary_conditions
-        call self%boundary%initialize(physics_id, configs)
-    end procedure install_boundary_conditions
+    pure module subroutine compute_weak_form_face_residual(self, boundary, x, normal, center, extent, u, u_x, a, f0, f1, ok)
+        implicit none (type, external)
+        class(type_weak_form), intent(inout) :: self
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: f0(:)
+        real(real64), intent(inout) :: f1(:, :)
+        logical, intent(inout) :: ok
 
-    module procedure add_boundary_slot
-        integer(int32) :: component
+        call INTEGRANDS%compute_face_residual(self%layout, self%evaluator, self%boundary, boundary, x, normal, center, &
+                                              extent, u, u_x, a, f0, f1, ok)
+    end subroutine compute_weak_form_face_residual
 
-        component = 0
-        if (field >= lbound(self%field_offset, 1) .and. field <= ubound(self%field_offset, 1)) then
-            component = self%field_offset(field)
-        end if
-        if (component == 0) error stop "A boundary condition names a field the layout does not hold"
-        slot = self%boundary%add_slot(kind, physics_id, condition, component, unknown_scale, row_scale, label, label_value)
-    end procedure add_boundary_slot
+    pure module subroutine compute_weak_form_face_jacobian(self, boundary, x, normal, center, extent, u, u_x, a, g0, g1, g2, &
+                                                           g3, ok)
+        implicit none (type, external)
+        class(type_weak_form), intent(inout) :: self
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+        real(real64), intent(inout) :: g2(:, :, :)
+        real(real64), intent(inout) :: g3(:, :, :, :)
+        logical, intent(inout) :: ok
 
-    module procedure set_time
-        call self%boundary%set_time(time)
-    end procedure set_time
-
-    module procedure read_boundary_data
-        call self%boundary%read_data(slot, values)
-    end procedure read_boundary_data
-
-    module procedure assimilate
-        call self%boundary%assimilate(controller, time, day)
-    end procedure assimilate
-
-    module procedure compute_essential_potential
-        call self%boundary%compute_essential_potential(slot, value)
-    end procedure compute_essential_potential
-
-    module procedure compute_essential_flux
-        call self%boundary%compute_essential_flux(slot, flux)
-    end procedure compute_essential_flux
+        call INTEGRANDS%compute_face_jacobian(self%layout, self%evaluator, self%boundary, boundary, x, normal, center, &
+                                              extent, u, u_x, a, g0, g1, g2, g3, ok)
+    end subroutine compute_weak_form_face_jacobian
 
     ! ---- Boundary integrands ----
 
@@ -58,97 +64,146 @@ contains
     !> parts: the prescribed temperature, or the liquid pressure the closure gives at
     !> the boundary temperature and the prescribed pore pressure; its tangent in
     !> \(T\) is not assembled, so Newton sees it lagged in \(T\).
-    module procedure compute_face_residual
-        real(real64) :: values(NUM_CLOSURE_VALUES), slopes(2, NUM_CLOSURE_SLOPES), temperature, potential, slope
-        integer(int32) :: kind, component, law, material, d
+    pure module subroutine compute_face_residual(self, layout, evaluator, conditions, boundary, x, normal, center, extent, u, u_x, &
+                                                 a, f0, f1, ok)
+        implicit none (type, external)
+        class(type_integrands), intent(in) :: self
+        class(type_law_layout), intent(in) :: layout
+        class(type_closure_evaluator), intent(inout) :: evaluator
+        class(type_boundary_terms), intent(inout) :: conditions
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: f0(:)
+        real(real64), intent(inout) :: f1(:, :)
+        logical, intent(inout) :: ok
+
+        real(real64) :: whole(size(u))
+        integer(int32) :: kind, component
 
         if (size(normal) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
-        call self%boundary%get_role(boundary, kind, component)
+        whole = u
+        if (layout%enriched) call fold_potentials(layout%forms, 1_int32, whole)
+        call conditions%get_role(boundary, kind, component)
+        if (kind == SLOT_WEAK_POTENTIAL .or. kind == SLOT_OPEN_FLUX) then
+            call self%compute_face_weak_residual(layout, evaluator, conditions, boundary, x, normal, center, extent, whole, &
+                                                 u_x, a, f0, f1, ok)
+        else
+            call add_natural_residual(layout, evaluator, conditions, boundary, normal, whole, a, f0, ok)
+        end if
+        if (layout%enriched) call unfold_rows(layout%forms, 1_int32, f0)
+    end subroutine compute_face_residual
+
+    !> A condition that enters the rows of one potential or of one flux.
+    pure subroutine add_natural_residual(layout, evaluator, conditions, boundary, normal, u, a, f0, ok)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        class(type_closure_evaluator), intent(inout) :: evaluator
+        class(type_boundary_terms), intent(inout) :: conditions
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: f0(:)
+        logical, intent(inout) :: ok
+
+        real(real64) :: values(CLOSURE_COUNT), slopes(2, CLOSURE_SLOPES_COUNT), temperature, potential, slope
+        integer(int32) :: kind, component, law, material, d
+
+        call conditions%get_role(boundary, kind, component)
         select case (kind)
         case (SLOT_INFLOW)
-            call self%boundary%compute_inflow(boundary, u(component), f0(component), slope)
+            call conditions%compute_inflow(boundary, u(component), f0(component), slope)
         case (SLOT_SEEPAGE)
-            call self%boundary%compute_seepage_flux(boundary, f0(component))
+            call conditions%compute_seepage_flux(boundary, f0(component))
         case (SLOT_POTENTIAL)
             law = tangent_pressure
-            if (component == self%forms(tangent_temperature)%potential) law = tangent_temperature
-            call self%boundary%compute_potential(boundary, potential)
+            if (component == layout%forms(tangent_temperature)%potential) law = tangent_temperature
+            call conditions%compute_potential(boundary, potential)
             if (law == tangent_pressure) then
                 material = nint(a(A_MATERIAL), int32)
-                call read_boundary_temperature(self, boundary, u, temperature)
+                call read_boundary_temperature(layout, conditions, boundary, u, temperature)
                 ok = .false.
                 ! The liquid pressure comes with the phase split: no other value is read.
-                call self%closure%evaluate(self%free_point, material, temperature, potential, NO_PARTS, .false., values, &
-                                           slopes, ok)
+                call evaluator%evaluate_free(material, temperature, potential, NO_PARTS, .false., values, slopes, ok)
                 if (.not. ok) then
-                    call self%fault%note(material, temperature, potential)
-                    f0(self%forms(law)%flux:self%forms(law)%flux + PLANE_DIMENSION - 1) = ieee_value(1.0_real64, ieee_quiet_nan)
+                    call evaluator%note_fault(material, temperature, potential)
+                    f0(layout%forms(law)%flux:layout%forms(law)%flux + PLANE_DIMENSION - 1) = ieee_value(1.0_real64, ieee_quiet_nan)
                     return
                 end if
                 potential = values(CLOSURE_LIQUID_PRESSURE)
             end if
             do d = 1, PLANE_DIMENSION
-                f0(self%forms(law)%flux + d - 1) = potential*normal(d)/self%forms(law)%potential_scale
+                f0(layout%forms(law)%flux + d - 1) = potential*normal(d)/layout%forms(law)%potential_scale
             end do
         case default
             error stop "An essential slot has no boundary integrand"
         end select
-    end procedure compute_face_residual
+    end subroutine add_natural_residual
 
     !> The temperature of a face point of one slot: the one prescribed there, where the
     !> unknown has no trace, and the unknown's otherwise.
-    subroutine read_boundary_temperature(self, slot, u, temperature)
+    pure subroutine read_boundary_temperature(layout, conditions, slot, u, temperature)
         implicit none (type, external)
-        class(type_weak_form), intent(inout) :: self
+        class(type_law_layout), intent(in) :: layout
+        class(type_boundary_terms), intent(inout) :: conditions
         integer(int32), intent(in) :: slot
         real(real64), intent(in) :: u(:)
         real(real64), intent(inout) :: temperature
 
         integer(int32) :: prescribed
 
-        temperature = self%fixed_temperature
-        associate (heat => self%forms(tangent_temperature))
+        temperature = layout%fixed_temperature
+        associate (heat => layout%forms(tangent_temperature))
             if (heat%potential == 0) return
             temperature = heat%potential_scale*u(heat%potential)
-            prescribed = self%boundary%find_beside(slot, SLOT_POTENTIAL, heat%potential)
+            prescribed = conditions%find_beside(slot, SLOT_POTENTIAL, heat%potential)
+            if (prescribed == 0) prescribed = conditions%find_beside(slot, SLOT_WEAK_POTENTIAL, heat%potential)
         end associate
-        if (prescribed > 0) call self%boundary%compute_potential(prescribed, temperature)
+        if (prescribed > 0) call conditions%compute_potential(prescribed, temperature)
     end subroutine read_boundary_temperature
 
     !> \(g_0^\partial=-(\partial q_\mathrm{in}/\partial u)\,s_u\,s_\mathrm{row}\) of an
-    !> inflow; the other natural conditions do not depend on the state.
-    module procedure compute_face_jacobian
-        real(real64) :: row
+    !> inflow; the other natural conditions of one row do not depend on the state.
+    pure module subroutine compute_face_jacobian(self, layout, evaluator, conditions, boundary, x, normal, center, extent, u, u_x, &
+                                                 a, g0, g1, g2, g3, ok)
+        implicit none (type, external)
+        class(type_integrands), intent(in) :: self
+        class(type_law_layout), intent(in) :: layout
+        class(type_closure_evaluator), intent(inout) :: evaluator
+        class(type_boundary_terms), intent(inout) :: conditions
+        integer(int32), intent(in) :: boundary
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+        real(real64), intent(inout) :: g2(:, :, :)
+        real(real64), intent(inout) :: g3(:, :, :, :)
+        logical, intent(inout) :: ok
+
+        real(real64) :: whole(size(u)), row
         integer(int32) :: kind, component
 
-        call self%boundary%get_role(boundary, kind, component)
-        if (kind /= SLOT_INFLOW) return
-        call self%boundary%compute_inflow(boundary, u(component), row, g0(component, component))
-    end procedure compute_face_jacobian
-
-    module procedure compute_boundary_residual
-        character(len=BOUNDARY_LABEL_LENGTH) :: label
-        integer(int32) :: slot, label_value
-
-        do slot = 1, self%boundary%get_num_slots()
-            if (.not. self%boundary%is_natural(slot)) cycle
-            call self%boundary%get_faces(slot, label, label_value)
-            call faces%compute_residual(self, slot, label, label_value, local_x, local_f, ok, ierr, local_a)
-            if (ierr /= 0) return
-        end do
-    end procedure compute_boundary_residual
-
-    module procedure compute_boundary_jacobian
-        character(len=BOUNDARY_LABEL_LENGTH) :: label
-        integer(int32) :: slot, label_value, kind, component
-
-        do slot = 1, self%boundary%get_num_slots()
-            call self%boundary%get_role(slot, kind, component)
-            if (kind /= SLOT_INFLOW) cycle
-            call self%boundary%get_faces(slot, label, label_value)
-            call faces%compute_jacobian(self, slot, label, label_value, local_x, matrix, ok, ierr, local_a)
-            if (ierr /= 0) return
-        end do
-    end procedure compute_boundary_jacobian
+        whole = u
+        if (layout%enriched) call fold_potentials(layout%forms, 1_int32, whole)
+        call conditions%get_role(boundary, kind, component)
+        if (kind == SLOT_WEAK_POTENTIAL .or. kind == SLOT_OPEN_FLUX) then
+            call self%compute_face_weak_jacobian(layout, evaluator, conditions, boundary, x, normal, center, extent, whole, &
+                                                 u_x, a, g0, g1, g2, g3, ok)
+        else if (kind == SLOT_INFLOW) then
+            call conditions%compute_inflow(boundary, whole(component), row, g0(component, component))
+        end if
+        if (layout%enriched) call unfold_slopes(layout%forms, 1_int32, g0, g1, g2)
+    end subroutine compute_face_jacobian
 
 end submodule weak_form_face

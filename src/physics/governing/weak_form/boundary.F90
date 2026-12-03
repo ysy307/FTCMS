@@ -7,7 +7,8 @@
 !> | space      | prescribed potential (Dirichlet) | flux, Robin, atmospheric, ... |
 !> | ---------- | -------------------------------- | ----------------------------- |
 !> | `lagrange` | essential on the potential       | natural on the potential row  |
-!> | others     | natural on the flux row          | essential on the flux (normal) |
+!> | H(div)     | natural on the flux row          | essential on the flux (normal) |
+!> | broken     | weak, on every row of the form   | natural on every row of the form |
 !>
 !> ## Sign and scale
 !>
@@ -19,25 +20,15 @@
 module physics_governing_weak_form_boundary
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: type_config_bc
-    use :: core_constants_ids, only: PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
-    use :: module_boundary, only: BC_DATA_SIZE, type_bc_manager, type_bc_result
+    use :: core_constants_ids, only: PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, SLOT_INFLOW, &
+            SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL
+    use :: module_boundary, only: type_bc_manager, type_bc_result
     use :: governing_atmosphere, only: type_assimilation_controller
+    use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, MAX_BOUNDARY_SLOTS
     implicit none (type, external)
     private
 
     public :: type_boundary_terms
-
-    !> How many (equation, boundary) pairs one run may register.
-    integer(int32), parameter, public :: MAX_BOUNDARY_SLOTS = 64
-    !> Length of the name of a boundary label.
-    integer(int32), parameter, public :: BOUNDARY_LABEL_LENGTH = 32
-
-    ! What a boundary slot does to the weak form.
-    integer(int32), parameter, public :: SLOT_ESSENTIAL_POTENTIAL = 1 !< Prescribed potential, essential.
-    integer(int32), parameter, public :: SLOT_ESSENTIAL_FLUX = 2      !< Prescribed normal flux of an H(div) field.
-    integer(int32), parameter, public :: SLOT_INFLOW = 3              !< Inflow on a potential row, natural.
-    integer(int32), parameter, public :: SLOT_POTENTIAL = 4           !< Prescribed potential on a flux row, natural.
-    integer(int32), parameter, public :: SLOT_SEEPAGE = 5             !< Potential flux of a seepage face, natural.
 
     !> One registered boundary condition.
     type :: type_boundary_slot
@@ -131,7 +122,7 @@ contains
         !> `SLOT_*`.
         integer(int32), intent(in) :: kind
         integer(int32), intent(in) :: physics_id
-        !> Index of the condition in its equation's manager.
+        !> Index of the condition in its equation's manager, zero for a closed face.
         integer(int32), intent(in) :: condition
         !> Component of the state vector the condition's unknown starts at, from 1.
         integer(int32), intent(in) :: component
@@ -167,7 +158,7 @@ contains
     end subroutine set_boundary_time
 
     !> \(-q_\mathrm{in}\,s_\mathrm{row}\) of one slot and its derivative in the unknown.
-    subroutine compute_inflow(self, slot, unknown, row, slope)
+    pure subroutine compute_inflow(self, slot, unknown, row, slope)
         implicit none (type, external)
         class(type_boundary_terms), intent(inout) :: self
         integer(int32), intent(in) :: slot
@@ -178,6 +169,10 @@ contains
 
         type(type_bc_result) :: result
 
+        row = 0.0_real64
+        slope = 0.0_real64
+        ! A slot without a condition is closed.
+        if (self%slots(slot)%condition < 1) return
         associate (entry => self%slots(slot))
             call self%evaluate(slot, entry%unknown_scale*unknown, result)
             row = -result%get_flux_value()*entry%row_scale
@@ -186,7 +181,7 @@ contains
     end subroutine compute_inflow
 
     !> The prescribed potential of one slot, in C or Pa.
-    subroutine compute_potential(self, slot, value)
+    pure subroutine compute_potential(self, slot, value)
         implicit none (type, external)
         class(type_boundary_terms), intent(inout) :: self
         integer(int32), intent(in) :: slot
@@ -223,7 +218,7 @@ contains
     end subroutine compute_essential_flux
 
     !> The potential flux of a seepage face in its row, \(q_\mathrm{pot}\,s_\mathrm{row}\).
-    subroutine compute_seepage_flux(self, slot, row)
+    pure subroutine compute_seepage_flux(self, slot, row)
         implicit none (type, external)
         class(type_boundary_terms), intent(inout) :: self
         integer(int32), intent(in) :: slot
@@ -236,7 +231,7 @@ contains
     end subroutine compute_seepage_flux
 
     !> The provider data of one slot at the time being solved for.
-    subroutine read_slot_data(self, slot, values)
+    pure subroutine read_slot_data(self, slot, values)
         implicit none (type, external)
         class(type_boundary_terms), intent(inout) :: self
         integer(int32), intent(in) :: slot
@@ -258,7 +253,7 @@ contains
     end subroutine assimilate_boundary
 
     !> Evaluate one slot's condition at the physical unknown `value`.
-    subroutine evaluate_slot(self, slot, value, result)
+    pure subroutine evaluate_slot(self, slot, value, result)
         implicit none (type, external)
         class(type_boundary_terms), intent(inout) :: self
         integer(int32), intent(in) :: slot
@@ -275,7 +270,7 @@ contains
         integer(int32), intent(in) :: slot
         logical :: natural
 
-        natural = any(self%slots(slot)%kind == [SLOT_INFLOW, SLOT_POTENTIAL, SLOT_SEEPAGE])
+        natural = any(self%slots(slot)%kind == [SLOT_INFLOW, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, SLOT_OPEN_FLUX])
     end function is_slot_natural
 
     !> How many slots are registered.
@@ -323,8 +318,12 @@ contains
         integer(int32), intent(in) :: component
         integer(int32) :: found
 
+        found = 0
+        ! The closed faces of an equation have a label of their own.
+        if (self%slots(slot)%condition < 1) return
         do found = self%num_slots, 1, -1
             if (self%slots(found)%kind == kind .and. self%slots(found)%component == component &
+                .and. self%slots(found)%condition > 0 &
                 .and. self%slots(found)%label_value == self%slots(slot)%label_value) return
         end do
     end function find_slot_beside

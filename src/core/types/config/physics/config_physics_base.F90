@@ -12,10 +12,7 @@ module types_config_physics_base
         private
         integer(int32) :: material_id = 0
     contains
-        procedure, public, pass(self) :: copy => copy_config_physics_model
         procedure, public, pass(self) :: reset => reset_config_physics_model
-        !> The part every model carries, for an extension's own `copy` and `reset`.
-        procedure, public, pass(self), non_overridable :: copy_base => copy_config_physics_model
         procedure, public, pass(self), non_overridable :: reset_base => reset_config_physics_model
         procedure, public, pass(self) :: set_base_values => set_base_values_abst_config_physics_model
         procedure, public, pass(self) :: get_base_values => get_base_values_abst_config_physics_model
@@ -26,10 +23,7 @@ module types_config_physics_base
         integer(int32) :: material_id = 0
         integer(int32) :: num_phases = 0
     contains
-        procedure, public, pass(self) :: copy => copy_config_physics_material
         procedure, public, pass(self) :: reset => reset_config_physics_material
-        !> The part every material carries, for an extension's own `copy` and `reset`.
-        procedure, public, pass(self), non_overridable :: copy_base => copy_config_physics_material
         procedure, public, pass(self), non_overridable :: reset_base => reset_config_physics_material
         procedure, public, pass(self) :: set_base_values => set_base_values_abst_config_physics_material
         procedure, public, pass(self) :: get_base_values => get_base_values_abst_config_physics_material
@@ -37,34 +31,11 @@ module types_config_physics_base
 
 contains
 
-    subroutine copy_config_physics_model(self, source)
-        implicit none (type, external)
-        class(abst_config_physics_model), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        select type (source)
-        class is (abst_config_physics_model)
-            call self%set(self%material_id, source%material_id)
-        end select
-    end subroutine copy_config_physics_model
-
     subroutine reset_config_physics_model(self)
         implicit none (type, external)
         class(abst_config_physics_model), intent(inout) :: self
         self%material_id = 0
     end subroutine reset_config_physics_model
-
-    subroutine copy_config_physics_material(self, source)
-        implicit none (type, external)
-        class(abst_config_physics_material), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        select type (source)
-        class is (abst_config_physics_material)
-            call self%set(self%material_id, source%material_id)
-            call self%set(self%num_phases, source%num_phases)
-        end select
-    end subroutine copy_config_physics_material
 
     subroutine reset_config_physics_material(self)
         implicit none (type, external)

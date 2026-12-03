@@ -41,7 +41,7 @@ module materials_heat_capacity
     end type abst_vhc
 
     abstract interface
-        subroutine abst_calc_vhc_gp(self, state, vhc)
+        pure subroutine abst_calc_vhc_gp(self, state, vhc)
             import :: abst_vhc, type_state, real64
             implicit none (type, external)
             class(abst_vhc), intent(in) :: self
@@ -56,7 +56,7 @@ module materials_heat_capacity
     end type type_vhc_1phase
 
     interface
-        module subroutine calc_vhc_gp_1phase(self, state, vhc)
+        pure module subroutine calc_vhc_gp_1phase(self, state, vhc)
             implicit none (type, external)
             class(type_vhc_1phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -70,7 +70,7 @@ module materials_heat_capacity
     end type type_vhc_2phase
 
     interface
-        module subroutine calc_vhc_gp_2phase(self, state, vhc)
+        pure module subroutine calc_vhc_gp_2phase(self, state, vhc)
             implicit none (type, external)
             class(type_vhc_2phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -84,7 +84,7 @@ module materials_heat_capacity
     end type type_vhc_3phase
 
     interface
-        module subroutine calc_vhc_gp_3phase(self, state, vhc)
+        pure module subroutine calc_vhc_gp_3phase(self, state, vhc)
             implicit none (type, external)
             class(type_vhc_3phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -98,7 +98,7 @@ module materials_heat_capacity
     end type type_vhc_4phase
 
     interface
-        module subroutine calc_vhc_gp_4phase(self, state, vhc)
+        pure module subroutine calc_vhc_gp_4phase(self, state, vhc)
             implicit none (type, external)
             class(type_vhc_4phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -107,7 +107,7 @@ module materials_heat_capacity
     end interface
 
     interface
-        module subroutine calc_vhc_2(vhc_soil, phi_soil, &
+        pure module subroutine calc_vhc_2(vhc_soil, phi_soil, &
                                      vhc_water, phi_water, vhc)
             implicit none (type, external)
             real(real64), intent(in) :: vhc_soil
@@ -118,7 +118,7 @@ module materials_heat_capacity
 
         end subroutine calc_vhc_2
 
-        module subroutine calc_vhc_3a(vhc_soil, phi_soil, vhc_water, phi_water, &
+        pure module subroutine calc_vhc_3a(vhc_soil, phi_soil, vhc_water, phi_water, &
                                       vhc_ice, phi_ice, density_ice, latent_heat_fusion, dQi_dT, vhc)
             implicit none (type, external)
             real(real64), intent(in) :: vhc_soil
@@ -134,7 +134,7 @@ module materials_heat_capacity
 
         end subroutine calc_vhc_3a
 
-        module subroutine calc_vhc_4a(vhc_soil, phi_soil, vhc_water, phi_water, &
+        pure module subroutine calc_vhc_4a(vhc_soil, phi_soil, vhc_water, phi_water, &
                                       vhc_ice, phi_ice, phi_vapor, vhc_vapor, density_water, density_ice, &
                                       latent_heat_fusion, dQi_dT, latent_heat_vaporization, dQv_dT, vhc)
             implicit none (type, external)
@@ -160,7 +160,7 @@ module materials_heat_capacity
 contains
 
     !> `calc` of the model this holder holds.
-    subroutine calc_holder_vhcs(self, state, vhc)
+    pure subroutine calc_holder_vhcs(self, state, vhc)
         implicit none (type, external)
         class(holder_vhcs), intent(in) :: self
         type(type_state), intent(in) :: state

@@ -19,28 +19,12 @@ module types_config_physics_gcc
         !> Upper bound of freezing fringe [deg C]
         real(real64) :: T_fringe_high = 0.0_real64
     contains
-        procedure, public, pass(self) :: copy => copy_config_gcc
         procedure, public, pass(self) :: reset => reset_config_gcc
         procedure, public, pass(self) :: set_values => set_values_config_gcc
         procedure, public, pass(self) :: get_values => get_values_config_gcc
     end type type_config_gcc
 
 contains
-
-    subroutine copy_config_gcc(self, source)
-        implicit none (type, external)
-        class(type_config_gcc), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        call self%copy_base(source)
-        select type (source)
-        type is (type_config_gcc)
-            call self%set(self%gcc_model, source%gcc_model)
-            self%segregation_potential = source%segregation_potential
-            self%T_fringe_low = source%T_fringe_low
-            self%T_fringe_high = source%T_fringe_high
-        end select
-    end subroutine copy_config_gcc
 
     subroutine reset_config_gcc(self)
         implicit none (type, external)

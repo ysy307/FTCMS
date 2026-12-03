@@ -131,8 +131,9 @@ contains
         type(type_config_wrf), intent(in) :: config
 
         call config%get_values(swcc_model=self%swcc_model, theta_r=self%theta_r, theta_s=self%theta_s, alpha1=self%alpha1, &
-                               n1=self%n1, m1=self%m1, h_crit=self%h_crit, alpha2=self%alpha2, &
-                               n2=self%n2, m2=self%m2, w1=self%w1, w2=self%w2)
+                               n1=self%n1, m1=self%m1)
+        call config%get_modified_values(h_crit=self%h_crit, alpha2=self%alpha2, n2=self%n2, m2=self%m2, w1=self%w1, &
+                                        w2=self%w2)
         self%initialized = .true.
         call self%update_pressure_capacity_bound()
     end subroutine initialize_abst_wrf

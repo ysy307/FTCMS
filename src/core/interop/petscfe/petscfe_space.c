@@ -74,6 +74,26 @@ PetscErrorCode ftcms_shape_ds(DM dm, DMPolytopeType shape, PetscDS *ds)
   SETERRQ(PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "The DM has no element for cells of shape %s", DMPolytopeTypes[shape]);
 }
 
+PetscErrorCode ftcms_is_remote(DM dm, PetscInt point, PetscBool *remote)
+{
+  PetscSF         sf;
+  const PetscInt *leaves;
+  PetscInt        num_roots, num_leaves, position;
+
+  PetscFunctionBegin;
+  *remote = PETSC_FALSE;
+  PetscCall(DMGetPointSF(dm, &sf));
+  PetscCall(PetscSFGetGraph(sf, &num_roots, &num_leaves, &leaves, NULL));
+  if (num_roots < 0) PetscFunctionReturn(PETSC_SUCCESS);
+  if (!leaves) {
+    *remote = point < num_leaves ? PETSC_TRUE : PETSC_FALSE;
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+  PetscCall(PetscFindInt(point, num_leaves, leaves, &position));
+  *remote = position >= 0 ? PETSC_TRUE : PETSC_FALSE;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 PetscErrorCode ftcms_cell_ds(DM dm, PetscInt cell, PetscDS *ds)
 {
   DMPolytopeType shape;
@@ -143,6 +163,24 @@ PetscErrorCode ftcms_space_shapes(DM dm, PetscInt *count, PetscInt shapes[])
 PetscInt ftcms_space_is_tensor(PetscInt shape)
 {
   return shape == DM_POLYTOPE_QUADRILATERAL || shape == DM_POLYTOPE_HEXAHEDRON ? 1 : 0;
+}
+
+/* Whether one map with one Jacobian carries the reference cell to every cell of the mesh, on every rank. Collective. */
+PetscErrorCode ftcms_space_is_affine(DM dm, PetscInt *affine)
+{
+  PetscInt c_start, c_end, c;
+
+  PetscFunctionBegin;
+  *affine = 1;
+  PetscCall(DMPlexGetHeightStratum(dm, 0, &c_start, &c_end));
+  for (c = c_start; c < c_end && *affine; ++c) {
+    PetscBool cell_affine;
+
+    PetscCall(ftcms_cell_is_affine(dm, c, &cell_affine));
+    if (!cell_affine) *affine = 0;
+  }
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, affine, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)dm)));
+  PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 /* The scalar space of one component of a tensor cell: degree degrees[d] in direction d. */
@@ -418,23 +456,24 @@ PetscErrorCode ftcms_space_attach(DM dm, PetscInt num_shapes, const PetscInt sha
 }
 
 /*
- * Constrain a field on the faces of one label value, as condition `number` >= 1.
+ * Constrain a field on the faces or the cells of one label value, as condition `number` >= 1.
  *
- * Every point of the faces' closures is marked; a point two conditions share
- * belongs to the one with the larger number. Call it before the section is built,
- * on every rank, whether or not it holds such a face.
+ * Every point of the faces' closures is marked, and of a cell the cell alone; a
+ * point two conditions share belongs to the one with the larger number. Call it
+ * before the section is built, on every rank, whether or not it holds such a point.
  */
 PetscErrorCode ftcms_space_constrain(DM dm, PetscInt field, const char label_name[], PetscInt value, PetscInt number)
 {
   DMLabel         label, marks;
   IS              points;
   const PetscInt *indices;
-  PetscInt        f_start, f_end, n = 0, i, k;
+  PetscInt        c_start, c_end, f_start, f_end, n = 0, i, k;
 
   PetscFunctionBegin;
   PetscCall(get_constraint_label(dm, field, PETSC_TRUE, &marks));
   PetscCall(DMGetLabel(dm, label_name, &label));
   PetscCheck(label, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG, "The DM has no label %s", label_name);
+  PetscCall(DMPlexGetHeightStratum(dm, 0, &c_start, &c_end));
   PetscCall(DMPlexGetHeightStratum(dm, 1, &f_start, &f_end));
   PetscCall(DMLabelGetStratumIS(label, value, &points));
   if (!points) PetscFunctionReturn(PETSC_SUCCESS);
@@ -443,9 +482,12 @@ PetscErrorCode ftcms_space_constrain(DM dm, PetscInt field, const char label_nam
   for (i = 0; i < n; ++i) {
     PetscInt *closure = NULL, size;
 
-    if (indices[i] < f_start || indices[i] >= f_end) continue;
+    const PetscBool is_cell = indices[i] >= c_start && indices[i] < c_end ? PETSC_TRUE : PETSC_FALSE;
+
+    if (!is_cell && (indices[i] < f_start || indices[i] >= f_end)) continue;
     PetscCall(DMPlexGetTransitiveClosure(dm, indices[i], PETSC_TRUE, &size, &closure));
-    for (k = 0; k < size; ++k) {
+    /* The first point of a closure is the point itself. */
+    for (k = 0; k < (is_cell ? 1 : size); ++k) {
       PetscInt held;
 
       PetscCall(DMLabelGetValue(marks, closure[2 * k], &held));
@@ -644,7 +686,6 @@ PetscErrorCode ftcms_space_build_section(DM dm)
       PetscCall(PetscSectionAddDof(section, p, n));
       PetscCall(get_constraint(constraints, p, &number));
       if (n > 0 && number > 0) {
-        PetscCheck(depth < dim, PETSC_COMM_SELF, PETSC_ERR_PLIB, "The unknowns interior to a cell are not constrained");
         PetscCall(PetscSectionSetFieldConstraintDof(section, p, f, n));
         PetscCall(PetscSectionAddConstraintDof(section, p, n));
       }

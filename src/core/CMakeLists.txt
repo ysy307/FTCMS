@@ -24,6 +24,7 @@ fypp_F90("" "${CORE_CONSTANTS_FYPP}" CORE_CONSTANTS_GENERATED)
 
 target_sources(SOLVER_CORE PRIVATE
     constants/physical_constants.F90
+    constants/constants_sizes.F90
     constants/constants.F90
     ${CORE_CONSTANTS_GENERATED}
 )
@@ -33,6 +34,7 @@ target_sources(SOLVER_CORE PRIVATE
 # ------------------------------------------------------------
 target_sources(SOLVER_CORE PRIVATE
     validation/error.F90
+    validation/check_status.F90
 )
 
 # ------------------------------------------------------------
@@ -97,6 +99,7 @@ target_sources(SOLVER_CORE PRIVATE
     interop/petscfe/petscfe_assembly.c
     interop/petscfe/petscfe_assembly.F90
     interop/petscfe/petscfe_volume.F90
+    interop/petscfe/petscfe_interior.F90
     interop/petscds/petscds_shim.c
     interop/petscds/petscds_wrapper.F90
     interop/petscplex/petscplex_shim.c

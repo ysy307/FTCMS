@@ -1,13 +1,13 @@
 module physics_governing_boundary_manager
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: HYDRAULIC_BC_TYPES, PHYSICS_TYPES, THERMAL_BC_TYPES, type_config_bc
-    use :: boundary_data_provider, only: BC_DATA_SIZE
     use :: boundary_strategy, only: abst_bc, type_bc_result, type_bc_atmospheric, type_bc_convective, type_bc_dirichlet, &
             type_bc_flux, type_bc_radiation, type_bc_robin, type_bc_seepage
     use :: core_constants_ids, only: HYDRAULIC_BC_TYPES_ATMOSPHERIC, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
             HYDRAULIC_BC_TYPES_ROBIN, HYDRAULIC_BC_TYPES_SEEPAGE, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
             THERMAL_BC_TYPES_ATMOSPHERIC, THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, &
             THERMAL_BC_TYPES_RADIATION, THERMAL_BC_TYPES_ROBIN
+    use :: core_constants_sizes, only: BC_DATA_SIZE
     implicit none (type, external)
     private
 
@@ -80,7 +80,7 @@ contains
 
     end subroutine destroy_bc_manager
 
-    subroutine evaluate_bc_manager(self, bc_id, current_time, u_curr, result)
+    pure subroutine evaluate_bc_manager(self, bc_id, current_time, u_curr, result)
         implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32), intent(in) :: bc_id
@@ -166,7 +166,7 @@ contains
     end subroutine get_bc_index_bc_manager
 
     !> The provider data of the condition at index `bc_index`, at `current_time`.
-    subroutine get_data_bc_manager(self, bc_index, current_time, values)
+    pure subroutine get_data_bc_manager(self, bc_index, current_time, values)
         implicit none (type, external)
         class(type_bc_manager), intent(inout) :: self
         integer(int32), intent(in) :: bc_index

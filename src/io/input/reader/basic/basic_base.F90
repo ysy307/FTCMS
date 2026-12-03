@@ -10,7 +10,7 @@ contains
         character(len=*), intent(in) :: file_name
         type(type_json_document) :: json
 
-        self%file_name = file_name
+        call allocate_array(self%file_name, file_name)
         call json%initialize()
 
         call json%load(filename=self%file_name)
@@ -21,7 +21,7 @@ contains
         call self%read_geometry_settings(json)
         call self%read_materials(json)
         call self%read_solver_settings(json)
-        call self%read_discretization_settings(json)
+        call self%discretization_settings%read(json, self%analysis_controls%is_active)
 
         call json%destroy()
         call json%print_error_message(output_unit)

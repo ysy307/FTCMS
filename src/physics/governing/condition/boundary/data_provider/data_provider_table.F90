@@ -8,8 +8,7 @@ contains
         class(type_bc_data_table), intent(inout) :: self
         type(type_config_bc), intent(in) :: config
 
-        call config%get_values(time_points=self%time_points)
-        call config%get_values(values=self%table_values)
+        call config%get_series(time_points=self%time_points, values=self%table_values)
 
         self%current_idx = 0
 

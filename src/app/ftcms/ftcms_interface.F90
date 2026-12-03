@@ -15,9 +15,10 @@
 !> ## Field table
 !>
 !> Equations enter in `PHYSICS_TYPES` order. A `lagrange` equation contributes
-!> one field, its potential; a `mixed` one its flux and then its potential, and
-!> an `expanded_mixed` one its gradient besides. A combination without kernels
-!> is refused by name at setup, never replaced by another one.
+!> one field, its potential; a `mixed` one its flux and then its potential, an
+!> `expanded_mixed` one its gradient besides, and an `enriched_galerkin` one a
+!> number per cell besides its potential. A combination without kernels is
+!> refused by name at setup, never replaced by another one.
 !>
 !> ## Time integration
 !>
@@ -54,21 +55,24 @@ module app_ftcms
     use :: core_parallel_mpi, only: type_communicator
     use :: module_input, only:type_input
     use :: core_interop_petscfe_space, only: type_element_description, type_petscfe_space
-    use :: core_interop_petscfe_volume, only:type_face_assembler, type_volume_assembler
+    use :: core_interop_petscfe_volume, only:type_face_assembler, type_interior_assembler, type_volume_assembler
     use :: module_output, only: type_field_writer, type_history_writer
-    use :: module_weak_form, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION, type_weak_form
+    use :: module_weak_form, only: type_weak_form
     use :: governing_atmosphere, only:type_assimilation_controller
-    use :: core_constants_ids, only: PHYSICS_TYPES_COUNT
+    use :: core_constants_ids, only: FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, FE_SPACES_EXPANDED_MIXED, &
+            FE_SPACES_FINITE_VOLUME, FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_MIXED, PHYSICS_TYPES_COUNT
+    use :: core_constants_sizes, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION
     implicit none (type, external)
     private
 
     public :: type_ftcms
 
     !> What a field of the table carries for its equation.
-    integer(int32), parameter, public :: ROLE_POTENTIAL = 1
-    integer(int32), parameter, public :: ROLE_FLUX = 2
-    integer(int32), parameter, public :: ROLE_GRADIENT = 3
-    integer(int32), parameter :: NUM_ROLES = 3
+    integer(int32), parameter :: ROLE_POTENTIAL = 1
+    integer(int32), parameter :: ROLE_FLUX = 2
+    integer(int32), parameter :: ROLE_GRADIENT = 3
+    integer(int32), parameter :: ROLE_CONSTANT = 4
+    integer(int32), parameter :: NUM_ROLES = 4
 
     !> How many fields one table may hold: every role of every equation.
     integer(int32), parameter :: MAX_FIELDS = NUM_ROLES*PHYSICS_TYPES_COUNT
@@ -91,21 +95,13 @@ module app_ftcms
         type(type_element_description) :: element
     end type type_field_entry
 
-    !> How the length of the next step is chosen.
-    type :: type_step_control
+    !> The fields of the system, in DS order, and the elements they are discretised with.
+    type :: type_field_table
         private
-        !> The length the first step is attempted at, the floor and the cap, s.
-        real(real64) :: initial = 300.0_real64
-        real(real64) :: minimum = 1.0_real64
-        real(real64) :: maximum = 30000.0_real64
-        !> Iteration counts a step is kept between.
-        integer(int32) :: iterations_low = 5
-        integer(int32) :: iterations_high = 16
-        !> Factors on an easy step, a laboured step and a refusal.
-        real(real64) :: grow = 1.25_real64
-        real(real64) :: shrink = 0.8_real64
-        real(real64) :: retry = 0.5_real64
-    end type type_step_control
+        type(type_field_entry) :: fields(MAX_FIELDS)
+        integer(int32) :: num_fields = 0
+        type(type_petscfe_space) :: elements
+    end type type_field_table
 
     !> The local-error control of `Conditions.json`.
     type :: type_error_control
@@ -122,6 +118,45 @@ module app_ftcms
         real(real64) :: previous_error = 1.0_real64
         logical :: after_rejection = .false.
     end type type_error_control
+
+    !> How the length of the next step is chosen.
+    type :: type_step_control
+        private
+        !> The length the first step is attempted at, the floor and the cap, s.
+        real(real64) :: initial = 300.0_real64
+        real(real64) :: minimum = 1.0_real64
+        real(real64) :: maximum = 30000.0_real64
+        !> Iteration counts a step is kept between.
+        integer(int32) :: iterations_low = 5
+        integer(int32) :: iterations_high = 16
+        !> Factors on an easy step, a laboured step and a refusal.
+        real(real64) :: grow = 1.25_real64
+        real(real64) :: shrink = 0.8_real64
+        real(real64) :: retry = 0.5_real64
+        !> The control of the local error, which chooses the length where it is active.
+        type(type_error_control) :: error
+    end type type_step_control
+
+    !> The assemblers of the cells, of the boundary faces and of the faces between cells.
+    type :: type_assemblers
+        private
+        type(type_volume_assembler) :: volume
+        type(type_face_assembler) :: faces
+        type(type_interior_assembler) :: interior
+    contains
+        ! ---- Lifecycle ----
+        procedure, public, pass(self) :: destroy => destroy_assemblers
+    end type type_assemblers
+
+    !> The writers of the output: the fields and the time series.
+    type :: type_output_writers
+        private
+        type(type_field_writer) :: fields
+        type(type_history_writer) :: history
+    contains
+        ! ---- Lifecycle ----
+        procedure, public, pass(self) :: destroy => destroy_output_writers
+    end type type_output_writers
 
     !> The C handles an assembly is called with.
     type :: type_assembly_handles
@@ -168,13 +203,15 @@ module app_ftcms
         integer(int32) :: evaluation(PHYSICS_TYPES_COUNT) = 0
         !> The flux space of an equation with a flux, 0 where the input states none.
         integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
+        !> What an equation whose cells share no unknowns states besides, 0, 0 and negative where the input does not.
+        integer(int32) :: basis(PHYSICS_TYPES_COUNT) = 0
+        integer(int32) :: symmetry(PHYSICS_TYPES_COUNT) = 0
+        real(real64) :: penalty(PHYSICS_TYPES_COUNT) = -1.0_real64
         !> `COMP_TYPES` id of the analysis.
         integer(int32) :: computation_type = 0
-        !> The field table.
-        type(type_field_entry) :: fields(MAX_FIELDS)
-        integer(int32) :: num_fields = 0
-        !> The elements of the fields on every cell shape of the mesh, and their quadrature's order.
-        type(type_petscfe_space) :: elements
+        !> The field table, with the elements of the fields on every cell shape of the mesh.
+        type(type_field_table) :: field_table
+        !> The order of the elements' quadrature.
         integer(int32) :: quadrature_order = 0
         !> Zero-based field number of each role of each equation, -1 for an absent field,
         !> and those of the two potentials.
@@ -200,8 +237,11 @@ module app_ftcms
 
         !> The weak form and the cell and face loops that integrate it.
         type(type_weak_form) :: physics
-        type(type_volume_assembler) :: volume
-        type(type_face_assembler) :: faces
+        type(type_assemblers) :: assembly
+        !> Whether unknowns are coupled across faces, so the mesh overlaps and the faces are integrated.
+        logical :: coupled = .false.
+        !> What the faces of each local cell make of its water flux, m/s, at (d, cell); of cell values only.
+        real(real64), allocatable :: cell_fluxes(:, :)
 
         ! ---- PETSc objects ----
         !> PETSc's communicator.
@@ -233,7 +273,6 @@ module app_ftcms
         real(real64) :: dt = 0.0_real64
         real(real64) :: next_step = 0.0_real64
         type(type_step_control) :: step_control
-        type(type_error_control) :: error_control
         !> The BDF order asked for in `Basic.json`, and the weights of the step being solved.
         integer(int32) :: target_order = 1
         integer(int32) :: order = 1
@@ -252,8 +291,7 @@ module app_ftcms
         integer(int32) :: total_iterations = 0
 
         ! ---- Output ----
-        type(type_field_writer) :: field_writer
-        type(type_history_writer) :: history_writer
+        type(type_output_writers) :: writers
         !> The DM of the field files: one field per quantity, on the points or the cells.
         DM :: output_dm
         logical :: has_output_dm = .false.
@@ -290,10 +328,44 @@ module app_ftcms
             class(type_ftcms), intent(inout) :: self
         end subroutine destroy_ftcms
 
-        module subroutine store_constants(self, ierr)
+        ! ---- ftcms_discretization ----
+
+        !> Read which equations are solved and how each is discretised.
+        !>
+        !> Fails by `error stop` on a combination without kernels, and on what the engine
+        !> must not ignore silently.
+        module subroutine choose_discretization(self)
             implicit none (type, external)
             class(type_ftcms), intent(inout) :: self
-            PetscErrorCode, intent(inout) :: ierr
+        end subroutine choose_discretization
+
+        !> One table entry per field, equations in `PHYSICS_TYPES` order.
+        module subroutine build_field_table(self)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+        end subroutine build_field_table
+
+        !> Give the DM the element of every table entry, on every cell shape of the mesh.
+        module subroutine build_fields(self)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+        end subroutine build_fields
+
+        !> Tell the physics which components of a point are which field, and what crosses the faces.
+        module subroutine set_physics_layout(self)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+        end subroutine set_physics_layout
+
+        !> Hold one number per cell of an enriched equation at zero, on one rank.
+        module subroutine pin_constants(self)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
+        end subroutine pin_constants
+
+        module subroutine store_constants(self)
+            implicit none (type, external)
+            class(type_ftcms), intent(inout) :: self
         end subroutine store_constants
 
         !> DMSNES local boundary: the essential values of the step into a local state.
@@ -368,20 +440,18 @@ module app_ftcms
         end subroutine hold_essential_values
 
         !> Write the held essential values into a local state.
-        module subroutine insert_essential_values(self, local, ierr)
+        module subroutine insert_essential_values(self, local)
             implicit none (type, external)
             class(type_ftcms), intent(in) :: self
             Vec, intent(inout) :: local
-            PetscErrorCode, intent(inout) :: ierr
         end subroutine insert_essential_values
 
         ! ---- ftcms_nodal_flux ----
 
         !> Integrate the nodal Darcy term of every local cell.
-        module subroutine install_nodal_flux(self, ierr)
+        module subroutine install_nodal_flux(self)
             implicit none (type, external)
             class(type_ftcms), intent(inout) :: self
-            PetscErrorCode, intent(inout) :: ierr
         end subroutine install_nodal_flux
 
         !> The cell-average liquid flux of the nodal form at the local solution, m/s.
@@ -399,10 +469,9 @@ module app_ftcms
             class(type_ftcms), intent(inout) :: self
         end subroutine run_ftcms
 
-        module subroutine publish_accepted_state(self, ierr)
+        module subroutine publish_accepted_state(self)
             implicit none (type, external)
             class(type_ftcms), intent(inout) :: self
-            PetscErrorCode, intent(inout) :: ierr
         end subroutine publish_accepted_state
 
         ! ---- ftcms_assimilation ----
@@ -429,13 +498,57 @@ module app_ftcms
             logical, intent(in) :: force
         end subroutine write_output
 
-        module subroutine destroy_output(self)
-            implicit none (type, external)
-            class(type_ftcms), intent(inout) :: self
-        end subroutine destroy_output
     end interface
 
 contains
+
+    !> Whether the normal component of the flux of equation `id` is continuous, and an unknown.
+    pure logical function has_flux(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        has_flux = self%space(id) == FE_SPACES_MIXED .or. self%space(id) == FE_SPACES_EXPANDED_MIXED
+    end function has_flux
+
+    !> Whether what equation `id` conducts crosses faces by terms of its own.
+    pure logical function has_jumps(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        has_jumps = any(self%space(id) == [FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, &
+                                           FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_FINITE_VOLUME])
+    end function has_jumps
+
+    pure function to_text(value) result(text)
+        implicit none (type, external)
+        integer(int32), intent(in) :: value
+        character(len=:), allocatable :: text
+
+        character(len=16) :: buffer
+
+        write (buffer, '(i0)') value
+        allocate (text, source=trim(buffer))
+    end function to_text
+
+    !> Release the three assemblers.
+    subroutine destroy_assemblers(self)
+        implicit none (type, external)
+        class(type_assemblers), intent(inout) :: self
+
+        call self%faces%destroy()
+        call self%interior%destroy()
+        call self%volume%destroy()
+    end subroutine destroy_assemblers
+
+    !> Release what the writers hold.
+    subroutine destroy_output_writers(self)
+        implicit none (type, external)
+        class(type_output_writers), intent(inout) :: self
+
+        call self%history%destroy()
+    end subroutine destroy_output_writers
 
     !> Whether this rank holds no point of "Face Sets" value `value`.
     !>

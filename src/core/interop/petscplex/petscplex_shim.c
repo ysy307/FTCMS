@@ -77,3 +77,36 @@ PetscErrorCode ftcms_plex_refine(DM *dm)
   }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+/*
+ * A copy of the mesh on which unknowns may be coupled across the faces of cells. Collective.
+ *
+ * Every rank gets the cells that touch its own besides them, and the label "vtk",
+ * by which PETSc's VTU writer knows a rank's own cells. A matrix of it takes its
+ * nonzeros from the first assembly: PETSc's own pattern either couples the unknowns
+ * of one cell's points or those of two cells' interiors, and a method here may need both.
+ */
+PetscErrorCode ftcms_plex_couple(DM dm, DM *coupled)
+{
+  PetscMPIInt size;
+
+  PetscFunctionBegin;
+  PetscCallMPI(MPI_Comm_size(PetscObjectComm((PetscObject)dm), &size));
+  if (size == 1) {
+    PetscCall(DMClone(dm, coupled));
+  } else {
+    PetscInt c_start, c_end, c;
+
+    PetscCall(DMPlexDistributeOverlap(dm, 1, NULL, coupled));
+    PetscCall(DMCreateLabel(*coupled, "vtk"));
+    PetscCall(DMPlexGetHeightStratum(*coupled, 0, &c_start, &c_end));
+    for (c = c_start; c < c_end; ++c) {
+      PetscBool remote;
+
+      PetscCall(ftcms_is_remote(*coupled, c, &remote));
+      if (!remote) PetscCall(DMSetLabelValue(*coupled, "vtk", c, 1));
+    }
+  }
+  PetscCall(DMSetMatrixPreallocateSkip(*coupled, PETSC_TRUE));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}

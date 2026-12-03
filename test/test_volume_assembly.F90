@@ -530,12 +530,12 @@ contains
         if (cerr == 0) call space%attach(2*(element%get_polynomial_degree() + 1), cerr)
         if (cerr == 0 .and. conditioned) call space%constrain(0_int32, HELD_LABEL, HELD_VALUE, 1_int32, cerr)
         if (cerr == 0) call space%build_section(cerr)
-        if (cerr == 0) call space%get_constrained(0_int32, held, numbers, weights, cerr)
+        if (cerr == 0) call space%get_constrained(held, numbers, weights, cerr)
         call require(cerr, "build "//name)
         call self%check_true((size(held) > 0) .eqv. conditioned, "a condition holds unknowns", name)
 
         ! Unknowns of no pattern, those of a condition of value one excepted.
-        unknowns = [(sin(real(7*k*k + 3*k, real64)), k=1, count_unknowns(dm))]
+        allocate (unknowns, source=[(sin(real(7*k*k + 3*k, real64)), k=1, count_unknowns(dm))])
         unknowns(held) = weights
         jump = 0.0_real64
         gap = 0.0_real64
@@ -543,7 +543,7 @@ contains
         call require(ierr, "count the faces")
         do face = f_start, f_end - 1
             call DMPlexGetSupport(dm, face, cells, ierr)
-            call require(ierr, "read the cells of a face")
+            if (ierr /= 0) error stop "PETSc could not read the cells of a face"
             if (size(cells) == 2 .and. shared /= TRACE_NONE) then
                 jump = max(jump, trace_jump(dm, int(face, c_int), int(cells, c_int), shared, unknowns))
             else if (size(cells) == 1 .and. conditioned) then
@@ -602,15 +602,25 @@ contains
         real(real64), allocatable :: samples(:, :), weights(:), targets(:)
         real(real64), allocatable :: mass(:, :), load(:), basis(:), solution(:)
         real(real64) :: value
-        integer(int32) :: n, c, k, q
+        integer(int32) :: n, c, k, q, m
 
         handle = transfer(dm%v, c_null_ptr)
         n = count_unknowns(dm)
         allocate (mass(n, n), load(n), source=0.0_real64)
-        allocate (basis(n), samples(n, 0), weights(0), targets(0))
         cerr = 0
         call PETSCFE_ASSEMBLY%get_cells(handle, c_start, c_end, cerr)
         call require(cerr, "count the cells")
+        ! The points and components of every cell, counted first so the samples are sized once.
+        m = 0
+        do cell = c_start, c_end - 1
+            call PETSCFE_ASSEMBLY%get_cell_shapes(handle, [cell], shapes, cerr)
+            if (cerr == 0) call PETSCFE_ASSEMBLY%get_sizes(handle, shapes(1), dim, num_points, num_dofs, num_components, &
+                                                           max_components, cerr)
+            call require(cerr, "size a cell")
+            m = m + num_points*num_components
+        end do
+        allocate (basis(n), samples(n, m), weights(m), targets(m))
+        m = 0
         do cell = c_start, c_end - 1
             call PETSCFE_ASSEMBLY%get_cell_shapes(handle, [cell], shapes, cerr)
             if (cerr == 0) call PETSCFE_ASSEMBLY%get_sizes(handle, shapes(1), dim, num_points, num_dofs, num_components, &
@@ -631,16 +641,17 @@ contains
                     do k = 1, num_dofs
                         mass(:, dofs(k, 1)) = mass(:, dofs(k, 1)) + measure(q)*basis(dofs(k, 1))*basis
                     end do
-                    load = load + measure(q)*value*basis
-                    samples = reshape([samples, basis], [n, size(weights, kind=int32) + 1_int32])
-                    weights = [weights, measure(q)]
-                    targets = [targets, value]
+                    load(:) = load + measure(q)*value*basis
+                    m = m + 1
+                    samples(:, m) = basis
+                    weights(m) = measure(q)
+                    targets(m) = value
                 end do
             end do
             deallocate (dofs, signs, x, measure, values, gradients)
         end do
         ! Measured point by point: the difference of the squares would lose half the digits.
-        solution = solve_mass(mass, load)
+        allocate (solution, source=solve_mass(mass, load))
         error = sqrt(sum(weights*(matmul(solution, samples) - targets)**2)/sum(weights*targets**2))
     end function projection_error
 
@@ -685,11 +696,11 @@ contains
         real(real64), intent(in) :: distortion
         DM, intent(inout) :: dm
 
-        integer(c_int), allocatable :: corners(:), cells(:)
+        integer(c_int) :: corners(2*squares**2), cells(6*squares**2)
         real(c_double) :: coordinates(NDIM*(squares + 1)**2)
         type(c_ptr) :: handle
         integer(c_int) :: v(4), cerr
-        integer(int32) :: i, j, k
+        integer(int32) :: i, j, k, num_cells, num_vertices
         real(real64) :: x, z, bulge
 
         do j = 0, squares
@@ -702,23 +713,29 @@ contains
                 coordinates(2*k + 2) = z + bulge*cos(real(2*i + 7*j, real64))
             end do
         end do
-        allocate (corners(0), cells(0))
+        num_cells = 0
+        num_vertices = 0
         do j = 0, squares - 1
             do i = 0, squares - 1
                 v = int([0, 1, squares + 2, squares + 1] + j*(squares + 1) + i, c_int)
                 ! Every corner comes first somewhere, so faces meet in both orientations.
                 v = cshift(v, modulo(i + 2*j, 4))
                 if (shape == QUADRILATERALS .or. (shape == BOTH_SHAPES .and. modulo(i + 3*j, 2) == 0)) then
-                    corners = [corners, 4_c_int]
-                    cells = [cells, v]
+                    corners(num_cells + 1) = 4_c_int
+                    cells(num_vertices + 1:num_vertices + 4) = v
+                    num_cells = num_cells + 1
+                    num_vertices = num_vertices + 4
                 else
-                    corners = [corners, 3_c_int, 3_c_int]
-                    cells = [cells, v(1:3), v(3:4), v(1)]
+                    corners(num_cells + 1:num_cells + 2) = 3_c_int
+                    cells(num_vertices + 1:num_vertices + 6) = [v(1:3), v(3:4), v(1)]
+                    num_cells = num_cells + 2
+                    num_vertices = num_vertices + 6
                 end if
             end do
         end do
         cerr = 0
-        call create_plex_from_cells(int(NDIM, c_int), corners, cells, int(NDIM, c_int), int((squares + 1)**2, c_int), &
+        call create_plex_from_cells(int(NDIM, c_int), corners(:num_cells), cells(:num_vertices), int(NDIM, c_int), &
+                                    int((squares + 1)**2, c_int), &
                                     coordinates, handle, cerr)
         call require(cerr, "build the element mesh")
         dm%v = transfer(handle, dm%v)
@@ -738,7 +755,7 @@ contains
         call require(ierr, "count the faces")
         do face = f_start, f_end - 1, 2
             call DMPlexGetSupport(dm, face, cells, ierr)
-            call require(ierr, "read the cells of a face")
+            if (ierr /= 0) error stop "PETSc could not read the cells of a face"
             sides = size(cells, kind=int32)
             call DMPlexRestoreSupport(dm, face, cells, ierr)
             call require(ierr, "release the cells of a face")
@@ -759,11 +776,13 @@ contains
         PetscErrorCode :: ierr
 
         call DMCreateLocalVector(dm, local, ierr)
-        if (ierr == 0) call VecGetArray(local, raw, ierr)
-        call require(ierr, "read the size of a local vector")
+        call require(ierr, "create a local vector")
+        call VecGetArray(local, raw, ierr)
+        if (ierr /= 0) error stop "PETSc could not read the size of a local vector"
         count = size(raw, kind=int32)
         call VecRestoreArray(local, raw, ierr)
-        if (ierr == 0) call VecDestroy(local, ierr)
+        call require(ierr, "release a local vector")
+        call VecDestroy(local, ierr)
         call require(ierr, "destroy a local vector")
     end function count_unknowns
 
@@ -850,10 +869,8 @@ contains
                 trace(q) = field(1)
             end if
         end do
-        if (shared == TRACE_MEAN) then
-            trace = [dot_product(measure, trace)/sum(measure)]
-            x = x(:, 1:1)
-        end if
+        ! A mean is the trace at every point.
+        if (shared == TRACE_MEAN) trace(:) = dot_product(measure, trace)/sum(measure)
     end subroutine face_trace
 
     !> A refused point reports failure and poisons its cell's rows, and only those.
@@ -982,22 +999,26 @@ contains
     end subroutine compute_test_jacobian
 
     !> The boundary residual integrand of the test form.
-    subroutine compute_test_face_residual(self, boundary, x, normal, u, u_x, a, f0, ok)
+    subroutine compute_test_face_residual(self, boundary, x, normal, center, extent, u, u_x, a, f0, f1, ok)
         implicit none (type, external)
         class(type_test_physics), intent(inout) :: self
         integer(int32), intent(in) :: boundary
         real(real64), intent(in) :: x(:)
         real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
         real(real64), intent(in) :: u(:)
         real(real64), intent(in) :: u_x(:, :)
         real(real64), intent(in) :: a(:)
         real(real64), intent(inout) :: f0(:)
+        real(real64), intent(inout) :: f1(:, :)
         logical, intent(inout) :: ok
 
         real(real64) :: slope(NDIM, NDIM)
         integer(int32) :: first, scalar
 
-        ok = boundary == BOUNDARY_KEY .and. size(a) == 0 .and. size(u_x, 2) == NUM_COMPONENTS
+        ok = boundary == BOUNDARY_KEY .and. size(a) == 0 .and. size(u_x, 2) == NUM_COMPONENTS &
+             .and. size(f1, 2) == NUM_COMPONENTS .and. size(center) == NDIM .and. extent > 0.0_real64
         first = merge(0, 2, self%form == FLUX_FORM)
         scalar = merge(TEMPERATURE, 1, self%form == FLUX_FORM)
         call evaluate_side(u(first + 1:first + NDIM), u(scalar), normal, x, self%form == FLUX_FORM, &
@@ -1006,22 +1027,29 @@ contains
 
     !> The boundary Jacobian integrand of the test form: its same-field block,
     !> the only one PETSc's natural boundary is given here.
-    subroutine compute_test_face_jacobian(self, boundary, x, normal, u, u_x, a, g0, ok)
+    subroutine compute_test_face_jacobian(self, boundary, x, normal, center, extent, u, u_x, a, g0, g1, g2, g3, ok)
         implicit none (type, external)
         class(type_test_physics), intent(inout) :: self
         integer(int32), intent(in) :: boundary
         real(real64), intent(in) :: x(:)
         real(real64), intent(in) :: normal(:)
+        real(real64), intent(in) :: center(:)
+        real(real64), intent(in) :: extent
         real(real64), intent(in) :: u(:)
         real(real64), intent(in) :: u_x(:, :)
         real(real64), intent(in) :: a(:)
         real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+        real(real64), intent(inout) :: g2(:, :, :)
+        real(real64), intent(inout) :: g3(:, :, :, :)
         logical, intent(inout) :: ok
 
         real(real64) :: value(NDIM)
         integer(int32) :: first, scalar
 
-        ok = boundary == BOUNDARY_KEY .and. size(a) == 0 .and. size(u_x, 2) == NUM_COMPONENTS
+        ok = boundary == BOUNDARY_KEY .and. size(a) == 0 .and. size(u_x, 2) == NUM_COMPONENTS &
+             .and. size(g1, 3) == NUM_COMPONENTS .and. size(g2, 3) == NUM_COMPONENTS .and. size(g3, 4) == NUM_COMPONENTS &
+             .and. size(center) == NDIM .and. extent > 0.0_real64
         first = merge(0, 2, self%form == FLUX_FORM)
         scalar = merge(TEMPERATURE, 1, self%form == FLUX_FORM)
         call evaluate_side(u(first + 1:first + NDIM), u(scalar), normal, x, self%form == FLUX_FORM, value, &

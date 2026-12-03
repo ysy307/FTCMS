@@ -175,6 +175,78 @@ set(FTCMS_VERIFICATION_CASES
     field_file_points
     field_file_cells
     field_file_heat
+    order_heat_discontinuous
+    order_heat_discontinuous_2
+    order_heat_enriched
+    order_heat_enriched_2
+    order_heat_local
+    order_heat_local_2
+    order_heat_volume
+    order_heat_crouzeix_raviart
+    order_water_discontinuous
+    order_water_discontinuous_2
+    order_water_enriched
+    order_water_enriched_2
+    order_water_local
+    order_water_local_2
+    order_water_volume
+    order_water_crouzeix_raviart
+    cells_discontinuous
+    cells_discontinuous_2
+    cells_enriched
+    cells_enriched_2
+    cells_local
+    cells_local_2
+    cells_volume
+    cells_crouzeix_raviart
+    jacobian_discontinuous_discontinuous
+    jacobian_discontinuous_2_discontinuous_2
+    jacobian_enriched_enriched
+    jacobian_local_local
+    jacobian_volume_volume
+    jacobian_crouzeix_raviart_crouzeix_raviart
+    jacobian_mixed_discontinuous
+    jacobian_discontinuous_mixed
+    jacobian_lagrange_enriched
+    jacobian_volume_local
+    jacobian_onset_discontinuous
+    jacobian_drained_discontinuous
+    penalty_differs
+    reduced_basis_differs
+    jacobian_carried_discontinuous_discontinuous
+    jacobian_carried_enriched_lagrange
+    jacobian_carried_volume_volume
+    jacobian_carried_local_discontinuous
+    jacobian_carried_discontinuous_mixed
+    carried_faces
+    carried_volumes
+    inflow_faces
+    inflow_enriched
+    inflow_enriched_2
+    layers_volume
+    hung_faces
+    discontinuous_differs
+    jacobian_layers_discontinuous
+    jacobian_layers_volume
+    unlisted_carried
+    warming_faces
+    frozen_face_faces
+    frozen_face_volumes
+    heated_faces
+    radiating_faces
+    unlisted_faces
+    reduced_basis
+    volume_no_advection
+    freezing_volume
+    field_file_discontinuous
+    refuse_volume_lagrange
+    refuse_lagrange_volume
+    refuse_volume_degree
+    refuse_crouzeix_raviart_quadrilaterals
+    refuse_symmetry_lagrange
+    refuse_penalty_volume
+    refuse_basis_mixed
+    refuse_discontinuous_seepage
     refuse_bdm_quadrilaterals
     refuse_flux_space_lagrange
     refuse_nodal_mixed_heat
@@ -207,7 +279,10 @@ if(ENABLE_MPI)
     # Three ranks, so that one holds cells of one shape alone and one no face of a condition.
     foreach(case IN ITEMS cells_heat_1 cells_lagrange_1 cells_lagrange_2 cells_mixed_1 cells_mixed_2 cells_freezing_mixed
                           cells_freezing_nodal refined_mixed_1 field_file_points field_file_cells field_file_heat
-                          order_heat_mixed_1 order_water_expanded cells_expanded_1 carried_forms frozen_lowest frozen_face)
+                          order_heat_mixed_1 order_water_expanded cells_expanded_1 carried_forms frozen_lowest frozen_face
+                          cells_discontinuous_2 cells_enriched_2 cells_local_2 cells_volume cells_crouzeix_raviart
+                          order_heat_discontinuous_2 order_water_enriched carried_faces carried_volumes unlisted_faces
+                          field_file_discontinuous unlisted_carried)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

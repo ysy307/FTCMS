@@ -112,7 +112,7 @@ contains
 
     end subroutine calc_density
 
-    subroutine get_density_solid(self, density_solid)
+    pure subroutine get_density_solid(self, density_solid)
         implicit none (type, external)
         class(type_material_manager), intent(in) :: self
         real(real64), intent(inout) :: density_solid
@@ -121,7 +121,7 @@ contains
 
     end subroutine get_density_solid
 
-    subroutine get_specific_heat_solid(self, cp)
+    pure subroutine get_specific_heat_solid(self, cp)
         implicit none (type, external)
         class(type_material_manager), intent(in) :: self
         real(real64), intent(inout) :: cp
@@ -188,7 +188,7 @@ contains
 
     end subroutine calc_specific_heat
 
-    subroutine calc_thermal_conductivity_nondispersivity(self, state, lambda, tangent)
+    pure subroutine calc_thermal_conductivity_nondispersivity(self, state, lambda, tangent)
         implicit none (type, external)
         class(type_material_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -200,7 +200,7 @@ contains
 
     end subroutine calc_thermal_conductivity_nondispersivity
 
-    subroutine calc_thermal_conductivity_dispersivity(self, state, lambda)
+    pure subroutine calc_thermal_conductivity_dispersivity(self, state, lambda)
         implicit none (type, external)
         class(type_material_manager), intent(in) :: self
         type(type_state), intent(in) :: state

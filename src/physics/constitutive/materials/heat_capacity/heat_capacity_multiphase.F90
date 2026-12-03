@@ -1,7 +1,7 @@
 submodule(materials_heat_capacity) heat_capacity_multiphase
     implicit none (type, external)
 contains
-    module subroutine calc_vhc_gp_1phase(self, state, vhc)
+    pure module subroutine calc_vhc_gp_1phase(self, state, vhc)
         implicit none (type, external)
         class(type_vhc_1phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -10,7 +10,7 @@ contains
         vhc = self%get_constant(1)
     end subroutine calc_vhc_gp_1phase
 
-    module subroutine calc_vhc_gp_2phase(self, state, vhc)
+    pure module subroutine calc_vhc_gp_2phase(self, state, vhc)
         implicit none (type, external)
         class(type_vhc_2phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -30,7 +30,7 @@ contains
         call calc_vhc_2(self%get_constant(1), phi1, vhc_water, phi2, vhc)
     end subroutine calc_vhc_gp_2phase
 
-    module subroutine calc_vhc_gp_3phase(self, state, vhc)
+    pure module subroutine calc_vhc_gp_3phase(self, state, vhc)
         implicit none (type, external)
         class(type_vhc_3phase), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -60,7 +60,7 @@ contains
                          density_ice, latent_heat_fusion, dQi_dT, vhc)
     end subroutine calc_vhc_gp_3phase
 
-    module subroutine calc_vhc_gp_4phase(self, state, vhc)
+    pure module subroutine calc_vhc_gp_4phase(self, state, vhc)
         implicit none (type, external)
         class(type_vhc_4phase), intent(in) :: self
         type(type_state), intent(in) :: state

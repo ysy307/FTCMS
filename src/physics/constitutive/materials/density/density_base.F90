@@ -30,7 +30,7 @@ contains
 
     end subroutine initialize_holder_dens
 
-    module subroutine calc_den_2(density_soil, phi_soil, &
+    pure module subroutine calc_den_2(density_soil, phi_soil, &
                                  density_water, phi_water, density)
         implicit none (type, external)
         real(real64), intent(in) :: density_soil
@@ -43,7 +43,7 @@ contains
                   + density_water * phi_water
     end subroutine calc_den_2
 
-    module subroutine calc_den_3(density_soil, phi_soil, &
+    pure module subroutine calc_den_3(density_soil, phi_soil, &
                                  density_water, phi_water, &
                                  density_ice, phi_ice, density)
         implicit none (type, external)
@@ -61,7 +61,7 @@ contains
 
     end subroutine calc_den_3
 
-    module subroutine calc_den_4(density_soil, phi_soil, &
+    pure module subroutine calc_den_4(density_soil, phi_soil, &
                                  density_water, phi_water, &
                                  density_ice, phi_ice, &
                                  density_vapor, phi_vapor, density)

@@ -159,6 +159,7 @@ module core_types_physics_state
         procedure, public, pass(self) :: has_continuation_lambda => has_continuation_lambda_state
         procedure, public, pass(self) :: has_temperature_history => has_temperature_history_state
         procedure, public, pass(self) :: has_pressure_history => has_pressure_history_state
+        procedure, public, pass(self) :: has_water_flux => has_water_flux_state
     end type type_state
 
 contains
@@ -167,33 +168,29 @@ contains
     ! Implementation: Real64 Field
     ! ==================================================================
 
-    subroutine set_field_dp(self, value)
+    !> Set the value, when one is given.
+    pure subroutine set_field_dp(self, value)
         implicit none (type, external)
         class(type_field_dp), intent(inout) :: self
-        real(real64), intent(in) :: value
+        real(real64), intent(in), optional :: value
 
+        if (.not. present(value)) return
         self%value = value
         self%is_set = .true.
     end subroutine set_field_dp
 
-    subroutine get_field_dp(self, value, is_set)
+    !> The value, when asked for, `huge` when it is not set, and whether it is set.
+    pure subroutine get_field_dp(self, value, is_set)
         implicit none (type, external)
         class(type_field_dp), intent(in) :: self
-        real(real64), intent(inout) :: value
+        real(real64), intent(inout), optional :: value
         logical, intent(inout), optional :: is_set
 
-        if (.not. self%is_set) then
-            value = huge(0.0_real64)
-            if (present(is_set)) is_set = .false.
-            return
-        end if
-
-        value = self%value
         if (present(is_set)) is_set = self%is_set
-
+        if (present(value)) value = merge(self%value, huge(0.0_real64), self%is_set)
     end subroutine get_field_dp
 
-    subroutine reset_field_dp(self)
+    pure subroutine reset_field_dp(self)
         implicit none (type, external)
         class(type_field_dp), intent(inout) :: self
 
@@ -205,10 +202,13 @@ contains
     ! Implementation: Real64 Array Field
     ! ==================================================================
 
-    subroutine set_field_array_dp(self, value)
+    !> Set the values, when they are given.
+    pure subroutine set_field_array_dp(self, value)
         implicit none (type, external)
         class(type_field_array_dp), intent(inout) :: self
-        real(real64), intent(in) :: value(:)
+        real(real64), intent(in), optional :: value(:)
+
+        if (.not. present(value)) return
 
         if (allocated(self%value)) then
             ! Reallocate only if sizes differ
@@ -219,7 +219,7 @@ contains
         else
             allocate (self%value(size(value)))
         end if
-        self%value = value
+        self%value(:) = value
         self%is_set = .true.
     end subroutine set_field_array_dp
 
@@ -233,24 +233,20 @@ contains
         self%value(index) = value
     end subroutine set_index_field_array_dp
 
-    subroutine get_field_array_dp(self, value, is_set)
+    !> A copy of the values, unallocated when they are not set, and whether they are set.
+    pure subroutine get_field_array_dp(self, value, is_set)
         implicit none (type, external)
-        class(type_field_array_dp), intent(in), target :: self
-        real(real64), intent(inout), pointer, contiguous, dimension(:) :: value
+        class(type_field_array_dp), intent(in) :: self
+        real(real64), allocatable, intent(inout), optional :: value(:)
         logical, intent(inout), optional :: is_set
 
-        if (.not. self%is_set) then
-            nullify (value)
-            if (present(is_set)) is_set = .false.
-            return
-        end if
-
-        value => self%value
         if (present(is_set)) is_set = self%is_set
-
+        if (.not. present(value)) return
+        if (allocated(value)) deallocate (value)
+        if (self%is_set) allocate (value, source=self%value)
     end subroutine get_field_array_dp
 
-    subroutine reset_field_array_dp(self)
+    pure subroutine reset_field_array_dp(self)
         implicit none (type, external)
         class(type_field_array_dp), intent(inout) :: self
 
@@ -260,31 +256,29 @@ contains
         self%is_set = .false.
     end subroutine reset_field_array_dp
 
-    subroutine field_coord_set(self, value)
+    !> Set the value, when one is given.
+    pure subroutine field_coord_set(self, value)
         implicit none (type, external)
         class(type_field_coord), intent(inout) :: self
-        type(type_coordinate_dp), intent(in) :: value
+        type(type_coordinate_dp), intent(in), optional :: value
 
+        if (.not. present(value)) return
         self%value = value
         self%is_set = .true.
     end subroutine field_coord_set
 
-    subroutine get_field_coord(self, value, is_set)
+    !> A copy of the value, left as it is when it is not set, and whether it is set.
+    pure subroutine get_field_coord(self, value, is_set)
         implicit none (type, external)
-        class(type_field_coord), intent(in), target :: self
-        type(type_coordinate_dp), intent(inout), pointer :: value
+        class(type_field_coord), intent(in) :: self
+        type(type_coordinate_dp), intent(inout), optional :: value
         logical, intent(inout), optional :: is_set
 
-        if (self%is_set) then
-            value => self%value
-            if (present(is_set)) is_set = self%is_set
-        else
-            nullify (value)
-            if (present(is_set)) is_set = .false.
-        end if
+        if (present(is_set)) is_set = self%is_set
+        if (present(value) .and. self%is_set) value = self%value
     end subroutine get_field_coord
 
-    subroutine reset_field_coord(self)
+    pure subroutine reset_field_coord(self)
         implicit none (type, external)
         class(type_field_coord), intent(inout) :: self
 
@@ -298,7 +292,7 @@ contains
 
     ! Regular subroutine to avoid argument count limitations
     ! and compiler-dependent behavior.
-    subroutine set_all_state(self, temperature, pressure, water_content, ice_content, &
+    pure subroutine set_all_state(self, temperature, pressure, water_content, ice_content, &
                              vapor_content, air_content, porosity, &
                              temperature_history, pressure_history, porosity_history, &
                              latent_heat_fusion, latent_heat_vaporization, &
@@ -333,106 +327,43 @@ contains
             call self%phase_properties%release()
             call self%saturation_properties%release()
         end if
-        if (present(temperature)) then
-            call self%temperature%set(temperature)
-        end if
-        if (present(pressure)) then
-            call self%pressure%set(pressure)
-        end if
-        if (present(water_content)) then
-            call self%water_content%set(water_content)
-        end if
-        if (present(ice_content)) then
-            call self%ice_content%set(ice_content)
-        end if
-        if (present(vapor_content)) then
-            call self%vapor_content%set(vapor_content)
-        end if
-        if (present(air_content)) then
-            call self%air_content%set(air_content)
-        end if
-        if (present(porosity)) then
-            call self%porosity%set(porosity)
-        end if
-
-        if (present(temperature_history)) then
-            call self%temperature_history%set(temperature_history)
-        end if
-
-        if (present(pressure_history)) then
-            call self%pressure_history%set(pressure_history)
-        end if
-
-        if (present(porosity_history)) then
-            call self%porosity_history%set(porosity_history)
-        end if
-
-        if (present(latent_heat_fusion)) then
-            call self%latent_heat_fusion%set(latent_heat_fusion)
-        end if
-        if (present(latent_heat_vaporization)) then
-            call self%latent_heat_vaporization%set(latent_heat_vaporization)
-        end if
-
-        if (present(dQw_dT)) then
-            call self%dQw_dT%set(dQw_dT)
-        end if
-        if (present(dQv_dT)) then
-            call self%dQv_dT%set(dQv_dT)
-        end if
-        if (present(dQa_dT)) then
-            call self%dQa_dT%set(dQa_dT)
-        end if
-        if (present(dQi_dT)) then
-            call self%dQi_dT%set(dQi_dT)
-        end if
-        if (present(dQw_dP)) then
-            call self%dQw_dP%set(dQw_dP)
-        end if
-        if (present(dQv_dP)) then
-            call self%dQv_dP%set(dQv_dP)
-        end if
-        if (present(dQa_dP)) then
-            call self%dQa_dP%set(dQa_dP)
-        end if
-        if (present(dQi_dP)) then
-            call self%dQi_dP%set(dQi_dP)
-        end if
-        if (present(dTheta_dP)) then
-            call self%dTheta_dP%set(dTheta_dP)
-        end if
-        if (present(dTheta_dT)) then
-            call self%dTheta_dT%set(dTheta_dT)
-        end if
-
-        if (present(grad_T)) then
-            call self%grad_T%set(grad_T)
-        end if
-        if (present(grad_P)) then
-            call self%grad_P%set(grad_P)
-        end if
-
-        if (present(relative_humidity)) then
-            call self%relative_humidity%set(relative_humidity)
-        end if
-        if (present(mass_fraction_clay)) then
-            call self%mass_fraction_clay%set(mass_fraction_clay)
-        end if
-        if (present(water_flux)) then
-            call self%water_flux%set(water_flux)
-        end if
-        if (present(vapor_flux)) then
-            call self%vapor_flux%set(vapor_flux)
-        end if
-
-        if (present(effective_suction)) call self%effective_suction%set(effective_suction)
-        if (present(dSeff_dP)) call self%dSeff_dP%set(dSeff_dP)
-        if (present(dSeff_dT)) call self%dSeff_dT%set(dSeff_dT)
-        if (present(continuation_lambda)) call self%continuation_lambda%set(continuation_lambda)
+        call self%temperature%set(temperature)
+        call self%pressure%set(pressure)
+        call self%water_content%set(water_content)
+        call self%ice_content%set(ice_content)
+        call self%vapor_content%set(vapor_content)
+        call self%air_content%set(air_content)
+        call self%porosity%set(porosity)
+        ! An array field is not inlined: it is called only when asked for.
+        if (present(temperature_history)) call self%temperature_history%set(temperature_history)
+        if (present(pressure_history)) call self%pressure_history%set(pressure_history)
+        if (present(porosity_history)) call self%porosity_history%set(porosity_history)
+        call self%latent_heat_fusion%set(latent_heat_fusion)
+        call self%latent_heat_vaporization%set(latent_heat_vaporization)
+        call self%dQw_dT%set(dQw_dT)
+        call self%dQv_dT%set(dQv_dT)
+        call self%dQa_dT%set(dQa_dT)
+        call self%dQi_dT%set(dQi_dT)
+        call self%dQw_dP%set(dQw_dP)
+        call self%dQv_dP%set(dQv_dP)
+        call self%dQa_dP%set(dQa_dP)
+        call self%dQi_dP%set(dQi_dP)
+        call self%dTheta_dP%set(dTheta_dP)
+        call self%dTheta_dT%set(dTheta_dT)
+        call self%grad_T%set(grad_T)
+        call self%grad_P%set(grad_P)
+        call self%relative_humidity%set(relative_humidity)
+        call self%mass_fraction_clay%set(mass_fraction_clay)
+        call self%water_flux%set(water_flux)
+        call self%vapor_flux%set(vapor_flux)
+        call self%effective_suction%set(effective_suction)
+        call self%dSeff_dP%set(dSeff_dP)
+        call self%dSeff_dT%set(dSeff_dT)
+        call self%continuation_lambda%set(continuation_lambda)
         if (present(ice_content_history)) call self%ice_content_history%set(ice_content_history)
     end subroutine set_all_state
 
-    subroutine get_all_state(self, temperature, pressure, water_content, ice_content, &
+    pure subroutine get_all_state(self, temperature, pressure, water_content, ice_content, &
                              vapor_content, air_content, porosity, &
                              temperature_history, pressure_history, porosity_history, &
                              latent_heat_fusion, latent_heat_vaporization, &
@@ -449,112 +380,55 @@ contains
         real(real64), intent(inout), optional :: water_content, ice_content
         real(real64), intent(inout), optional :: vapor_content, air_content
         real(real64), intent(inout), optional :: porosity
-        real(real64), pointer, contiguous, dimension(:), intent(inout), optional :: temperature_history
-        real(real64), pointer, contiguous, dimension(:), intent(inout), optional :: pressure_history
-        real(real64), pointer, contiguous, dimension(:), intent(inout), optional :: porosity_history
+        real(real64), allocatable, intent(inout), optional :: temperature_history(:)
+        real(real64), allocatable, intent(inout), optional :: pressure_history(:)
+        real(real64), allocatable, intent(inout), optional :: porosity_history(:)
         real(real64), intent(inout), optional :: latent_heat_fusion, latent_heat_vaporization
         real(real64), intent(inout), optional :: dQw_dT, dQv_dT, dQa_dT, dQi_dT
         real(real64), intent(inout), optional :: dQw_dP, dQv_dP, dQa_dP, dQi_dP
         real(real64), intent(inout), optional :: dTheta_dP, dTheta_dT
-        type(type_coordinate_dp), intent(inout), pointer, optional :: grad_T, grad_P
+        type(type_coordinate_dp), intent(inout), optional :: grad_T, grad_P
         real(real64), intent(inout), optional :: relative_humidity, mass_fraction_clay
-        type(type_coordinate_dp), intent(inout), pointer, optional :: water_flux, vapor_flux
+        type(type_coordinate_dp), intent(inout), optional :: water_flux, vapor_flux
         real(real64), intent(inout), optional :: effective_suction, dSeff_dP, dSeff_dT, continuation_lambda
-        real(real64), pointer, contiguous, dimension(:), intent(inout), optional :: ice_content_history
-
-        if (present(temperature)) then
-            call self%temperature%get(temperature)
-        end if
-        if (present(pressure)) then
-            call self%pressure%get(pressure)
-        end if
-        if (present(water_content)) then
-            call self%water_content%get(water_content)
-        end if
-        if (present(ice_content)) then
-            call self%ice_content%get(ice_content)
-        end if
-        if (present(vapor_content)) then
-            call self%vapor_content%get(vapor_content)
-        end if
-
-        if (present(air_content)) then
-            call self%air_content%get(air_content)
-        end if
-        if (present(porosity)) then
-            call self%porosity%get(porosity)
-        end if
-        if (present(temperature_history)) then
-            call self%temperature_history%get(temperature_history)
-        end if
-        if (present(pressure_history)) then
-            call self%pressure_history%get(pressure_history)
-        end if
-        if (present(porosity_history)) then
-            call self%porosity_history%get(porosity_history)
-        end if
-        if (present(latent_heat_fusion)) then
-            call self%latent_heat_fusion%get(latent_heat_fusion)
-        end if
-        if (present(latent_heat_vaporization)) then
-            call self%latent_heat_vaporization%get(latent_heat_vaporization)
-        end if
-        if (present(dQw_dT)) then
-            call self%dQw_dT%get(dQw_dT)
-        end if
-        if (present(dQv_dT)) then
-            call self%dQv_dT%get(dQv_dT)
-        end if
-        if (present(dQa_dT)) then
-            call self%dQa_dT%get(dQa_dT)
-        end if
-        if (present(dQi_dT)) then
-            call self%dQi_dT%get(dQi_dT)
-        end if
-        if (present(dQw_dP)) then
-            call self%dQw_dP%get(dQw_dP)
-        end if
-        if (present(dQv_dP)) then
-            call self%dQv_dP%get(dQv_dP)
-        end if
-        if (present(dQa_dP)) then
-            call self%dQa_dP%get(dQa_dP)
-        end if
-        if (present(dQi_dP)) then
-            call self%dQi_dP%get(dQi_dP)
-        end if
-        if (present(dTheta_dP)) then
-            call self%dTheta_dP%get(dTheta_dP)
-        end if
-        if (present(dTheta_dT)) then
-            call self%dTheta_dT%get(dTheta_dT)
-        end if
-        if (present(grad_T)) then
-            call self%grad_T%get(grad_T)
-        end if
-        if (present(grad_P)) then
-            call self%grad_P%get(grad_P)
-        end if
-        if (present(relative_humidity)) then
-            call self%relative_humidity%get(relative_humidity)
-        end if
-        if (present(mass_fraction_clay)) then
-            call self%mass_fraction_clay%get(mass_fraction_clay)
-        end if
-        if (present(water_flux)) then
-            call self%water_flux%get(water_flux)
-        end if
-        if (present(vapor_flux)) then
-            call self%vapor_flux%get(vapor_flux)
-        end if
-        if (present(effective_suction)) call self%effective_suction%get(effective_suction)
-        if (present(dSeff_dP)) call self%dSeff_dP%get(dSeff_dP)
-        if (present(dSeff_dT)) call self%dSeff_dT%get(dSeff_dT)
-        if (present(continuation_lambda)) call self%continuation_lambda%get(continuation_lambda)
+        real(real64), allocatable, intent(inout), optional :: ice_content_history(:)
+        call self%temperature%get(temperature)
+        call self%pressure%get(pressure)
+        call self%water_content%get(water_content)
+        call self%ice_content%get(ice_content)
+        call self%vapor_content%get(vapor_content)
+        call self%air_content%get(air_content)
+        call self%porosity%get(porosity)
+        ! An array field is not inlined: it is called only when asked for.
+        if (present(temperature_history)) call self%temperature_history%get(temperature_history)
+        if (present(pressure_history)) call self%pressure_history%get(pressure_history)
+        if (present(porosity_history)) call self%porosity_history%get(porosity_history)
+        call self%latent_heat_fusion%get(latent_heat_fusion)
+        call self%latent_heat_vaporization%get(latent_heat_vaporization)
+        call self%dQw_dT%get(dQw_dT)
+        call self%dQv_dT%get(dQv_dT)
+        call self%dQa_dT%get(dQa_dT)
+        call self%dQi_dT%get(dQi_dT)
+        call self%dQw_dP%get(dQw_dP)
+        call self%dQv_dP%get(dQv_dP)
+        call self%dQa_dP%get(dQa_dP)
+        call self%dQi_dP%get(dQi_dP)
+        call self%dTheta_dP%get(dTheta_dP)
+        call self%dTheta_dT%get(dTheta_dT)
+        call self%grad_T%get(grad_T)
+        call self%grad_P%get(grad_P)
+        call self%relative_humidity%get(relative_humidity)
+        call self%mass_fraction_clay%get(mass_fraction_clay)
+        call self%water_flux%get(water_flux)
+        call self%vapor_flux%get(vapor_flux)
+        call self%effective_suction%get(effective_suction)
+        call self%dSeff_dP%get(dSeff_dP)
+        call self%dSeff_dT%get(dSeff_dT)
+        call self%continuation_lambda%get(continuation_lambda)
         if (present(ice_content_history)) call self%ice_content_history%get(ice_content_history)
     end subroutine get_all_state
 
-    subroutine reset_all_state(self)
+    pure subroutine reset_all_state(self)
         implicit none (type, external)
         class(type_state), intent(inout) :: self
 
@@ -596,7 +470,7 @@ contains
         call self%saturation_properties%release()
     end subroutine reset_all_state
 
-    subroutine copy_state(self, source)
+    pure subroutine copy_state(self, source)
         implicit none (type, external)
         class(type_state), intent(inout) :: self
         class(type_state), intent(in) :: source
@@ -640,7 +514,7 @@ contains
         call copy_coord_field(self%vapor_flux, source%vapor_flux)
 
     contains
-        subroutine copy_field(dst, src)
+        pure subroutine copy_field(dst, src)
             implicit none (type, external)
             type(type_field_dp), intent(inout) :: dst
             type(type_field_dp), intent(in) :: src
@@ -652,7 +526,7 @@ contains
             end if
         end subroutine copy_field
 
-        subroutine copy_array_field(dst, src)
+        pure subroutine copy_array_field(dst, src)
             implicit none (type, external)
             type(type_field_array_dp), intent(inout) :: dst
             type(type_field_array_dp), intent(in) :: src
@@ -664,7 +538,7 @@ contains
             end if
         end subroutine copy_array_field
 
-        subroutine copy_coord_field(dst, src)
+        pure subroutine copy_coord_field(dst, src)
             implicit none (type, external)
             type(type_field_coord), intent(inout) :: dst
             type(type_field_coord), intent(in) :: src
@@ -678,74 +552,68 @@ contains
     end subroutine copy_state
 
     !> Whether a temperature has been set.
-    logical function has_temperature_state(self)
+    pure logical function has_temperature_state(self)
         implicit none (type, external)
         class(type_state), intent(in) :: self
 
-        real(real64) :: value
-
-        call self%temperature%get(value, is_set=has_temperature_state)
+        call self%temperature%get(is_set=has_temperature_state)
     end function has_temperature_state
 
     !> Whether a pressure has been set.
-    logical function has_pressure_state(self)
+    pure logical function has_pressure_state(self)
         implicit none (type, external)
         class(type_state), intent(in) :: self
 
-        real(real64) :: value
-
-        call self%pressure%get(value, is_set=has_pressure_state)
+        call self%pressure%get(is_set=has_pressure_state)
     end function has_pressure_state
 
     !> Whether an ice content has been set.
-    logical function has_ice_content_state(self)
+    pure logical function has_ice_content_state(self)
         implicit none (type, external)
-        class(type_state), intent(in), target :: self
+        class(type_state), intent(in) :: self
 
-        real(real64) :: value
-
-        call self%ice_content%get(value, is_set=has_ice_content_state)
+        call self%ice_content%get(is_set=has_ice_content_state)
     end function has_ice_content_state
 
     !> Whether an effective suction has been set.
-    logical function has_effective_suction_state(self)
+    pure logical function has_effective_suction_state(self)
         implicit none (type, external)
-        class(type_state), intent(in), target :: self
+        class(type_state), intent(in) :: self
 
-        real(real64) :: value
-
-        call self%effective_suction%get(value, is_set=has_effective_suction_state)
+        call self%effective_suction%get(is_set=has_effective_suction_state)
     end function has_effective_suction_state
 
     !> Whether a continuation parameter has been set.
-    logical function has_continuation_lambda_state(self)
+    pure logical function has_continuation_lambda_state(self)
         implicit none (type, external)
-        class(type_state), intent(in), target :: self
+        class(type_state), intent(in) :: self
 
-        real(real64) :: value
-
-        call self%continuation_lambda%get(value, is_set=has_continuation_lambda_state)
+        call self%continuation_lambda%get(is_set=has_continuation_lambda_state)
     end function has_continuation_lambda_state
 
     !> Whether a temperature history has been set.
-    logical function has_temperature_history_state(self)
+    pure logical function has_temperature_history_state(self)
         implicit none (type, external)
-        class(type_state), intent(in), target :: self
+        class(type_state), intent(in) :: self
 
-        real(real64), pointer, contiguous :: value(:)
-
-        call self%temperature_history%get(value, is_set=has_temperature_history_state)
+        call self%temperature_history%get(is_set=has_temperature_history_state)
     end function has_temperature_history_state
 
     !> Whether a pressure history has been set.
-    logical function has_pressure_history_state(self)
+    pure logical function has_pressure_history_state(self)
         implicit none (type, external)
-        class(type_state), intent(in), target :: self
+        class(type_state), intent(in) :: self
 
-        real(real64), pointer, contiguous :: value(:)
-
-        call self%pressure_history%get(value, is_set=has_pressure_history_state)
+        call self%pressure_history%get(is_set=has_pressure_history_state)
     end function has_pressure_history_state
+
+    !> Whether a water flux has been set.
+    pure logical function has_water_flux_state(self)
+        implicit none (type, external)
+        class(type_state), intent(in) :: self
+
+        call self%water_flux%get(is_set=has_water_flux_state)
+    end function has_water_flux_state
 
     !> Record `values`, evaluated at `point`, as the state's own.
     pure subroutine set_property_record(self, values, point)

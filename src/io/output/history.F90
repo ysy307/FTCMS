@@ -2,10 +2,10 @@
 module io_output_history
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: module_core, only: type_coordinate_dp
-    use :: core_constants_ids, only: OUTPUT_TYPES_HISTORY
+    use :: core_constants_ids, only: OUTPUT_TYPES_HISTORY, SAMPLE_COUNT
     use :: module_input, only: type_input
     use :: io_output_directory, only: type_output_directory
-    use :: io_output_quantity, only: NUM_SAMPLES, type_output_quantity
+    use :: io_output_quantity, only: type_output_quantity
     use :: io_output_schedule, only: type_output_schedule
     implicit none (type, external)
     private
@@ -48,7 +48,7 @@ contains
         type(type_input), intent(in) :: input
         type(type_output_directory), intent(in) :: directory
         !> Which entries of a sample the run supplies.
-        logical, intent(in) :: available(NUM_SAMPLES)
+        logical, intent(in) :: available(SAMPLE_COUNT)
         !> Which of x, y and z the two coordinates of the analysis plane are.
         integer(int32), intent(in) :: axes(2)
         !> The first output time, s.
@@ -57,7 +57,8 @@ contains
         character(len=:), allocatable :: observation_type, time_unit
         character(len=:), allocatable :: names(:)
         type(type_coordinate_dp), allocatable :: coordinates(:)
-        type(type_output_quantity) :: quantity
+        type(type_output_quantity), allocatable :: named(:)
+        logical, allocatable :: kept(:)
         integer(int32) :: file_format, k
 
         call self%schedule%initialize(input, OUTPUT_TYPES_HISTORY, time, file_format)
@@ -74,11 +75,14 @@ contains
         do k = 1, size(coordinates, kind=int32)
             call coordinates(k)%to_array(self%coordinates(:, k))
         end do
+        allocate (named(size(names)), kept(size(names)))
         do k = 1, size(names, kind=int32)
-            call quantity%initialize(names(k))
-            if (.not. quantity%is_known()) cycle
-            if (available(quantity%get_first())) self%quantities = [self%quantities, quantity]
+            call named(k)%initialize(names(k))
+            kept(k) = named(k)%is_known()
+            if (kept(k)) kept(k) = available(named(k)%get_first())
         end do
+        deallocate (self%quantities)
+        allocate (self%quantities, source=pack(named, kept))
         if (directory%is_root()) call self%open_series(directory%get_path(), time_unit)
     end subroutine initialize_history_writer
 
@@ -107,16 +111,16 @@ contains
 
         character(len=4096) :: line
         character(len=16) :: label
-        character(len=:), allocatable :: name
         integer(int32) :: s, k, unit, status
 
+        deallocate (self%units)
+        allocate (self%units(size(self%quantities)))
         do s = 1, size(self%quantities, kind=int32)
-            associate (quantity => self%quantities(s))
+            associate (quantity => self%quantities(s), name => self%quantities(s)%get_name())
                 open (newunit=unit, file=path//"obsf_"//quantity%get_code()//".dat", status="replace", action="write", &
                       iostat=status)
                 if (status /= 0) error stop "An observation file could not be opened"
-                self%units = [self%units, unit]
-                name = quantity%get_name()
+                self%units(s) = unit
                 write (unit, '(a)') "# "//name//" time variation"
                 write (unit, '(a)') "#"
                 write (unit, '(a)') "# Observation Coordinate (x,y,z)"
@@ -185,7 +189,7 @@ contains
         class(type_history_writer), intent(in) :: self
         real(real64), allocatable :: points(:, :)
 
-        points = self%coordinates(self%axes, :)
+        allocate (points, source=self%coordinates(self%axes, :))
     end function get_history_points
 
     !> The next output time, s; past every time when nothing is observed.

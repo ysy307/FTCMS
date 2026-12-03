@@ -1,7 +1,6 @@
 module constitutive_models_manager
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: iapws, only:type_iapws97, type_iapws06
-    use :: constitutive_constants, only: SUCTION_BLEND_EPS => suction_blend_epsilon
     use :: module_core, only: type_config_gcc, type_config_hcf, type_config_wrf, type_state
     use :: models_wrf, only: holder_wrfs
     use :: models_hcf, only: holder_hcfs
@@ -12,6 +11,14 @@ module constitutive_models_manager
     private
 
     public :: type_models_manager
+
+    !> Differentiability guard [Pa] for the generalized suction
+    !> \(p_c^* = \max(\psi_{cap}, \psi_{cryo})\) and its subgradient weights.
+    !> Single source of truth for every smooth-max evaluation of the freezing
+    !> switch.  It is NOT a physical smoothing scale: elements cut by the
+    !> so quadrature points never straddle the switch; this epsilon only keeps
+    !> the derivative weights defined exactly at \(\psi_{cap} = \psi_{cryo}\).
+    real(real64), parameter :: SUCTION_BLEND_EPS = 1.0e2_real64
 
     type :: type_models_manager
         private
@@ -81,7 +88,7 @@ contains
         end if
     end subroutine initialize
 
-    subroutine update_water_phases(self, state)
+    pure subroutine update_water_phases(self, state)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(inout) :: state
@@ -127,7 +134,7 @@ contains
         call self%phase_manager%solve_local_conserved_equilibrium(state, target_total_water, new_pressure, new_ice, converged)
     end subroutine solve_local_conserved_equilibrium
 
-    subroutine calc_Kflh(self, state, Kflh, log_tangent)
+    pure subroutine calc_Kflh(self, state, Kflh, log_tangent)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -191,7 +198,7 @@ contains
         call self%hcf%calc_KvT(state, KvT)
     end subroutine calc_KvT
 
-    subroutine calc_latent_heat_fusion(self, state, L_fusion)
+    pure subroutine calc_latent_heat_fusion(self, state, L_fusion)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -200,7 +207,7 @@ contains
         call self%phase_manager%calc_latent_heat_fusion(state, L_fusion)
     end subroutine calc_latent_heat_fusion
 
-    subroutine calc_latent_heat_vaporization(self, state, L_vaporization, tangent)
+    pure subroutine calc_latent_heat_vaporization(self, state, L_vaporization, tangent)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -211,7 +218,7 @@ contains
         call self%phase_manager%calc_latent_heat_vaporization(state, L_vaporization, tangent)
     end subroutine calc_latent_heat_vaporization
 
-    subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
+    pure subroutine calc_saturation_pressure(self, state, saturation_pressure, is_saturated, tangent)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state

@@ -1,5 +1,6 @@
 module types_config_control_time
     use, intrinsic :: iso_fortran_env, only: int32, real64
+    use :: stdlib_optval, only: optval
     use :: core_types_config_base, only:abst_config
     implicit none (type, external)
     private
@@ -16,7 +17,6 @@ module types_config_control_time
         integer(int32) :: time_stepping_unit = -1
         integer(int32) :: simulation_period_unit = -1
     contains
-        procedure, public, pass(self) :: copy => copy_config_time
         procedure, public, pass(self) :: reset => reset_config_time
         procedure, public, pass(self) :: set_values => set_values_config_time
         procedure, public, pass(self) :: get_values => get_values_config_time
@@ -58,39 +58,15 @@ module types_config_control_time
         !> Absolute scales for the component-wise weighted RMS LTE norm.
         real(real64) :: error_atol_temperature = 1.0e-3_real64
         real(real64) :: error_atol_pressure = 1.0e1_real64
-        !> Maximum absolute temperature change per step used by ATS limiter [K or C].
-        real(real64) :: max_dT_per_step = 5.0_real64
-        !> Maximum relative state change per step used by ATS limiter [-].
-        real(real64) :: max_relative_change_per_step = 0.3_real64
     contains
-        procedure, public, pass(self) :: copy => copy_config_time_ats
         procedure, public, pass(self) :: reset => reset_config_time_ats
         procedure, public, pass(self) :: set_values => set_values_config_time_ats
         procedure, public, pass(self) :: get_values => get_values_config_time_ats
+        procedure, public, pass(self) :: get_step_control => get_step_control_config_time_ats
+        procedure, public, pass(self) :: get_error_control => get_error_control_config_time_ats
     end type type_config_time_ats
 
 contains
-
-    subroutine copy_config_time(self, source)
-        implicit none (type, external)
-        class(type_config_time), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        call self%reset()
-
-        select type (source)
-        type is (type_config_time)
-
-            call self%set(self%target_bdf_order, source%target_bdf_order)
-            call self%set(self%initial_step, source%initial_step)
-            call self%set(self%start_time, source%start_time)
-            call self%set(self%end_time, source%end_time)
-            call self%set(self%time_stepping_unit, source%time_stepping_unit)
-            call self%set(self%simulation_period_unit, source%simulation_period_unit)
-        class default
-            call self%reset()
-        end select
-    end subroutine copy_config_time
 
     subroutine reset_config_time(self)
         implicit none (type, external)
@@ -103,38 +79,6 @@ contains
         self%time_stepping_unit = -1
         self%simulation_period_unit = -1
     end subroutine reset_config_time
-
-    subroutine copy_config_time_ats(self, source)
-        implicit none (type, external)
-        class(type_config_time_ats), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        call self%reset()
-
-        select type (source)
-        type is (type_config_time_ats)
-            call self%set(self%active, source%active)
-            call self%set(self%iter_min, source%iter_min)
-            call self%set(self%iter_max, source%iter_max)
-            call self%set(self%scale_up, source%scale_up)
-            call self%set(self%scale_down, source%scale_down)
-            call self%set(self%scale_retry, source%scale_retry)
-            call self%set(self%safety_factor, source%safety_factor)
-            call self%set(self%max_growth_rate, source%max_growth_rate)
-            call self%set(self%dt_min, source%dt_min)
-            call self%set(self%dt_max, source%dt_max)
-            call self%set(self%use_error_control, source%use_error_control)
-            call self%set(self%pi_k_i, source%pi_k_i)
-            call self%set(self%pi_k_p, source%pi_k_p)
-            call self%set(self%error_rtol, source%error_rtol)
-            call self%set(self%error_atol_temperature, source%error_atol_temperature)
-            call self%set(self%error_atol_pressure, source%error_atol_pressure)
-            call self%set(self%max_dT_per_step, source%max_dT_per_step)
-            call self%set(self%max_relative_change_per_step, source%max_relative_change_per_step)
-        class default
-            call self%reset()
-        end select
-    end subroutine copy_config_time_ats
 
     subroutine reset_config_time_ats(self)
         implicit none (type, external)
@@ -156,8 +100,6 @@ contains
         self%error_rtol = 1.0e-2_real64
         self%error_atol_temperature = 1.0e-3_real64
         self%error_atol_pressure = 1.0e1_real64
-        self%max_dT_per_step = 5.0_real64
-        self%max_relative_change_per_step = 0.3_real64
     end subroutine reset_config_time_ats
 
     !> Set any of the components given.
@@ -203,8 +145,7 @@ contains
     !> Set any of the components given.
     subroutine set_values_config_time_ats(self, active, iter_min, iter_max, scale_up, scale_down, scale_retry, &
             safety_factor, max_growth_rate, dt_min, dt_max, use_error_control, &
-            pi_k_i, pi_k_p, error_rtol, error_atol_temperature, &
-            error_atol_pressure, max_dT_per_step, max_relative_change_per_step)
+            pi_k_i, pi_k_p, error_rtol, error_atol_temperature, error_atol_pressure)
         implicit none (type, external)
         class(type_config_time_ats), intent(inout) :: self
         logical, intent(in), optional :: active
@@ -223,73 +164,69 @@ contains
         real(real64), intent(in), optional :: error_rtol
         real(real64), intent(in), optional :: error_atol_temperature
         real(real64), intent(in), optional :: error_atol_pressure
-        real(real64), intent(in), optional :: max_dT_per_step
-        real(real64), intent(in), optional :: max_relative_change_per_step
 
-        if (present(active)) self%active = active
-        if (present(iter_min)) self%iter_min = iter_min
-        if (present(iter_max)) self%iter_max = iter_max
-        if (present(scale_up)) self%scale_up = scale_up
-        if (present(scale_down)) self%scale_down = scale_down
-        if (present(scale_retry)) self%scale_retry = scale_retry
-        if (present(safety_factor)) self%safety_factor = safety_factor
-        if (present(max_growth_rate)) self%max_growth_rate = max_growth_rate
-        if (present(dt_min)) self%dt_min = dt_min
-        if (present(dt_max)) self%dt_max = dt_max
-        if (present(use_error_control)) self%use_error_control = use_error_control
-        if (present(pi_k_i)) self%pi_k_i = pi_k_i
-        if (present(pi_k_p)) self%pi_k_p = pi_k_p
-        if (present(error_rtol)) self%error_rtol = error_rtol
-        if (present(error_atol_temperature)) self%error_atol_temperature = error_atol_temperature
-        if (present(error_atol_pressure)) self%error_atol_pressure = error_atol_pressure
-        if (present(max_dT_per_step)) self%max_dT_per_step = max_dT_per_step
-        if (present(max_relative_change_per_step)) self%max_relative_change_per_step = max_relative_change_per_step
+        self%active = optval(active, self%active)
+        self%iter_min = optval(iter_min, self%iter_min)
+        self%iter_max = optval(iter_max, self%iter_max)
+        self%scale_up = optval(scale_up, self%scale_up)
+        self%scale_down = optval(scale_down, self%scale_down)
+        self%scale_retry = optval(scale_retry, self%scale_retry)
+        self%safety_factor = optval(safety_factor, self%safety_factor)
+        self%max_growth_rate = optval(max_growth_rate, self%max_growth_rate)
+        self%dt_min = optval(dt_min, self%dt_min)
+        self%dt_max = optval(dt_max, self%dt_max)
+        self%use_error_control = optval(use_error_control, self%use_error_control)
+        self%pi_k_i = optval(pi_k_i, self%pi_k_i)
+        self%pi_k_p = optval(pi_k_p, self%pi_k_p)
+        self%error_rtol = optval(error_rtol, self%error_rtol)
+        self%error_atol_temperature = optval(error_atol_temperature, self%error_atol_temperature)
+        self%error_atol_pressure = optval(error_atol_pressure, self%error_atol_pressure)
     end subroutine set_values_config_time_ats
 
-    !> Copy out any of the components asked for.
-    subroutine get_values_config_time_ats(self, active, iter_min, iter_max, scale_up, scale_down, scale_retry, &
-            safety_factor, max_growth_rate, dt_min, dt_max, use_error_control, &
-            pi_k_i, pi_k_p, error_rtol, error_atol_temperature, &
-            error_atol_pressure, max_dT_per_step, max_relative_change_per_step)
+    !> Whether the step adapts, and whether by the local error.
+    subroutine get_values_config_time_ats(self, active, use_error_control)
         implicit none (type, external)
         class(type_config_time_ats), intent(in) :: self
-        logical, intent(inout), optional :: active
-        integer(int32), intent(inout), optional :: iter_min
-        integer(int32), intent(inout), optional :: iter_max
-        real(real64), intent(inout), optional :: scale_up
-        real(real64), intent(inout), optional :: scale_down
-        real(real64), intent(inout), optional :: scale_retry
-        real(real64), intent(inout), optional :: safety_factor
-        real(real64), intent(inout), optional :: max_growth_rate
-        real(real64), intent(inout), optional :: dt_min
-        real(real64), intent(inout), optional :: dt_max
-        logical, intent(inout), optional :: use_error_control
-        real(real64), intent(inout), optional :: pi_k_i
-        real(real64), intent(inout), optional :: pi_k_p
-        real(real64), intent(inout), optional :: error_rtol
-        real(real64), intent(inout), optional :: error_atol_temperature
-        real(real64), intent(inout), optional :: error_atol_pressure
-        real(real64), intent(inout), optional :: max_dT_per_step
-        real(real64), intent(inout), optional :: max_relative_change_per_step
+        logical, intent(inout) :: active
+        logical, intent(inout) :: use_error_control
 
-        if (present(active)) active = self%active
-        if (present(iter_min)) iter_min = self%iter_min
-        if (present(iter_max)) iter_max = self%iter_max
-        if (present(scale_up)) scale_up = self%scale_up
-        if (present(scale_down)) scale_down = self%scale_down
-        if (present(scale_retry)) scale_retry = self%scale_retry
-        if (present(safety_factor)) safety_factor = self%safety_factor
-        if (present(max_growth_rate)) max_growth_rate = self%max_growth_rate
-        if (present(dt_min)) dt_min = self%dt_min
-        if (present(dt_max)) dt_max = self%dt_max
-        if (present(use_error_control)) use_error_control = self%use_error_control
-        if (present(pi_k_i)) pi_k_i = self%pi_k_i
-        if (present(pi_k_p)) pi_k_p = self%pi_k_p
-        if (present(error_rtol)) error_rtol = self%error_rtol
-        if (present(error_atol_temperature)) error_atol_temperature = self%error_atol_temperature
-        if (present(error_atol_pressure)) error_atol_pressure = self%error_atol_pressure
-        if (present(max_dT_per_step)) max_dT_per_step = self%max_dT_per_step
-        if (present(max_relative_change_per_step)) max_relative_change_per_step = self%max_relative_change_per_step
+        active = self%active
+        use_error_control = self%use_error_control
     end subroutine get_values_config_time_ats
+
+    !> The bounds of the step, s, the iteration window and the factors on the step.
+    subroutine get_step_control_config_time_ats(self, dt_min, dt_max, iter_min, iter_max, scale_up, scale_down, &
+                                                scale_retry)
+        implicit none (type, external)
+        class(type_config_time_ats), intent(in) :: self
+        real(real64), intent(inout) :: dt_min, dt_max
+        integer(int32), intent(inout) :: iter_min, iter_max
+        real(real64), intent(inout) :: scale_up, scale_down, scale_retry
+
+        dt_min = self%dt_min
+        dt_max = self%dt_max
+        iter_min = self%iter_min
+        iter_max = self%iter_max
+        scale_up = self%scale_up
+        scale_down = self%scale_down
+        scale_retry = self%scale_retry
+    end subroutine get_step_control_config_time_ats
+
+    !> The tolerances of the local error and the gains of its PI controller.
+    subroutine get_error_control_config_time_ats(self, error_rtol, error_atol_temperature, error_atol_pressure, pi_k_p, &
+                                                 pi_k_i, safety_factor, max_growth_rate)
+        implicit none (type, external)
+        class(type_config_time_ats), intent(in) :: self
+        real(real64), intent(inout) :: error_rtol, error_atol_temperature, error_atol_pressure
+        real(real64), intent(inout) :: pi_k_p, pi_k_i, safety_factor, max_growth_rate
+
+        error_rtol = self%error_rtol
+        error_atol_temperature = self%error_atol_temperature
+        error_atol_pressure = self%error_atol_pressure
+        pi_k_p = self%pi_k_p
+        pi_k_i = self%pi_k_i
+        safety_factor = self%safety_factor
+        max_growth_rate = self%max_growth_rate
+    end subroutine get_error_control_config_time_ats
 
 end module types_config_control_time

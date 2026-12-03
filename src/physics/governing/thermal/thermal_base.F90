@@ -58,18 +58,18 @@ contains
             call heat_capacity_info(j)%reset()
             call thermal_conductivity_info(j)%reset()
 
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_DENSITY, &
+            call PROPERTY_TRANSLATOR%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_DENSITY, &
                                           density_info(j))
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_SPECIFIC_HEAT, &
+            call PROPERTY_TRANSLATOR%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_SPECIFIC_HEAT, &
                                           specific_heat_info(j))
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_VOLUMETRIC_HEAT_CAPACITY, &
+            call PROPERTY_TRANSLATOR%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_VOLUMETRIC_HEAT_CAPACITY, &
                                           heat_capacity_info(j))
-            call input_translator%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_THERMAL_CONDUCTIVITY, &
+            call PROPERTY_TRANSLATOR%execute(input, material_idx, CONSTITUTIVE_PROPERTIES_THERMAL_CONDUCTIVITY, &
                                           thermal_conductivity_info(j))
 
-            call input_translator%execute(input, material_idx, wrf_model_info(j))
-            call input_translator%execute(input, material_idx, hcf_model_info(j))
-            call input_translator%execute(input, material_idx, gcc_model_info(j))
+            call MODEL_TRANSLATOR%execute(input, material_idx, wrf_model_info(j))
+            call MODEL_TRANSLATOR%execute(input, material_idx, hcf_model_info(j))
+            call MODEL_TRANSLATOR%execute(input, material_idx, gcc_model_info(j))
         end do
 
         call self%initialize_from_configs(active_region_ids, density_info, &

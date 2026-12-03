@@ -3,7 +3,7 @@ submodule(models_hcf) hcf_dvgch
     implicit none (type, external)
 contains
     !> The Durner law with one inverse air-entry head shared by both pore systems.
-    module subroutine calc_kr_base_dvgch(self, h, kr, dkr_dh)
+    pure module subroutine calc_kr_base_dvgch(self, h, kr, dkr_dh)
         implicit none (type, external)
         class(type_hcf_base_dvgch), intent(in) :: self
         real(real64), intent(in) :: h

@@ -92,6 +92,7 @@ module core_interop_petscfe_space
         procedure, public, pass(self) :: build_section
         ! ---- Inquiry ----
         procedure, public, pass(self) :: has_tensor_cells
+        procedure, public, pass(self) :: is_affine
         ! ---- Getter ----
         procedure, public, pass(self) :: get_constrained
     end type type_petscfe_space
@@ -112,6 +113,14 @@ module core_interop_petscfe_space
             integer(c_int), value :: shape
             integer(c_int) :: is_tensor
         end function ftcms_space_is_tensor
+
+        function ftcms_space_is_affine(dm, affine) bind(c, name="ftcms_space_is_affine") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), intent(inout) :: affine
+            integer(c_int) :: ierr
+        end function ftcms_space_is_affine
 
         function ftcms_space_create_element(dm, shape, kind, degree, components, trimmed, continuous, tensor, order, name, &
                                             element) bind(c, name="ftcms_space_create_element") result(ierr)
@@ -261,8 +270,11 @@ contains
         character(len=*), intent(in) :: name
         type(type_element_description), intent(in) :: element
 
+        type(type_space_field), allocatable :: grown(:)
+
         if (.not. allocated(self%fields)) error stop "A field is added to a space before it is initialised"
-        self%fields = [self%fields, type_space_field(name, element)]
+        allocate (grown, source=[self%fields, type_space_field(name, element)])
+        call move_alloc(grown, self%fields)
     end subroutine add_field
 
     !> Build the element of every field on every shape and give them to the DM. Collective.
@@ -358,36 +370,57 @@ contains
         end do
     end function has_tensor_cells
 
-    !> The constrained unknowns of a field on this rank, after `build_section`. Costs \(O(N)\) in the points.
+    !> Whether every cell is a triangle or a parallelogram, on every rank. Collective.
+    function is_affine(self) result(affine)
+        implicit none (type, external)
+        class(type_petscfe_space), intent(in) :: self
+        logical :: affine
+
+        integer(c_int) :: mark, ierr
+
+        mark = 0
+        ierr = ftcms_space_is_affine(self%dm, mark)
+        if (ierr /= 0) error stop "PETSc could not tell whether the cells of the mesh are affine"
+        affine = mark == 1
+    end function is_affine
+
+    !> The constrained unknowns of every field on this rank, field after field, after
+    !> `build_section`. Costs \(O(N)\) in the points.
     !>
     !> An unknown of condition `numbers(k)` takes `weights(k)` times the condition's
     !> value: a point value, or the outward normal component of a flux.
-    subroutine get_constrained(self, field, dofs, numbers, weights, ierr)
+    subroutine get_constrained(self, dofs, numbers, weights, ierr)
         implicit none (type, external)
         class(type_petscfe_space), intent(in) :: self
-        !> Zero-based field number.
-        integer(int32), intent(in) :: field
-        !> Positions in a local vector, from one; reallocated.
+        !> Positions in a local vector, from one; must be unallocated.
         integer(int32), allocatable, intent(inout) :: dofs(:)
-        !> The condition of each unknown; reallocated.
+        !> The condition of each unknown; must be unallocated.
         integer(int32), allocatable, intent(inout) :: numbers(:)
-        !> What each unknown is for a unit value of its condition; reallocated.
+        !> What each unknown is for a unit value of its condition; must be unallocated.
         real(real64), allocatable, intent(inout) :: weights(:)
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
         integer(c_int), allocatable :: positions(:), conditions(:)
-        integer(c_int) :: count, none(1)
+        integer(c_int) :: counts(size(self%fields)), none(1), field, first
         real(c_double) :: nothing(1)
 
-        count = 0
-        ierr = ftcms_space_constrained(self%dm, int(field, c_int), count, none, none, nothing)
-        if (ierr /= 0) return
-        if (allocated(weights)) deallocate (weights)
-        allocate (positions(count), conditions(count), weights(count))
-        if (count > 0) ierr = ftcms_space_constrained(self%dm, int(field, c_int), count, positions, conditions, weights)
-        dofs = int(positions, int32)
-        numbers = int(conditions, int32)
+        counts = 0
+        do field = 1, size(self%fields, kind=c_int)
+            ierr = ftcms_space_constrained(self%dm, field - 1_c_int, counts(field), none, none, nothing)
+            if (ierr /= 0) return
+        end do
+        allocate (positions(sum(counts)), conditions(sum(counts)), weights(sum(counts)))
+        first = 1
+        do field = 1, size(self%fields, kind=c_int)
+            if (counts(field) == 0) cycle
+            ierr = ftcms_space_constrained(self%dm, field - 1_c_int, counts(field), positions(first:), conditions(first:), &
+                                           weights(first:))
+            if (ierr /= 0) return
+            first = first + counts(field)
+        end do
+        allocate (dofs, source=int(positions, int32))
+        allocate (numbers, source=int(conditions, int32))
     end subroutine get_constrained
 
 end module core_interop_petscfe_space

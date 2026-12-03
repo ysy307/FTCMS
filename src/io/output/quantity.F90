@@ -1,22 +1,12 @@
 !> What a run can write, and where each quantity lies in a sample of the state.
 module io_output_quantity
     use, intrinsic :: iso_fortran_env, only: int32
+    use :: core_constants_ids, only: SAMPLE_FLUX, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_ICE, &
+            SAMPLE_PRESSURE, SAMPLE_TEMPERATURE, SAMPLE_THERMAL_CONDUCTIVITY, SAMPLE_VAPOR, SAMPLE_WATER
     implicit none (type, external)
     private
 
     public :: type_output_quantity
-
-    ! One sample of the state at a point carries these entries, in SI units and degrees C.
-    integer(int32), parameter, public :: SAMPLE_TEMPERATURE = 1
-    integer(int32), parameter, public :: SAMPLE_PRESSURE = 2
-    integer(int32), parameter, public :: SAMPLE_WATER = 3
-    integer(int32), parameter, public :: SAMPLE_ICE = 4
-    integer(int32), parameter, public :: SAMPLE_VAPOR = 5
-    integer(int32), parameter, public :: SAMPLE_THERMAL_CONDUCTIVITY = 6
-    integer(int32), parameter, public :: SAMPLE_HEAT_CAPACITY = 7
-    integer(int32), parameter, public :: SAMPLE_HYDRAULIC_CONDUCTIVITY = 8
-    integer(int32), parameter, public :: SAMPLE_FLUX = 9 !< The first of the two components in the plane.
-    integer(int32), parameter, public :: NUM_SAMPLES = 10
 
     !> How many quantities there are, in the order of the tables below.
     integer(int32), parameter :: NUM_QUANTITIES = 9
@@ -79,7 +69,7 @@ contains
         class(type_output_quantity), intent(in) :: self
         character(len=:), allocatable :: name
 
-        name = trim(NAMES(self%position))
+        allocate (name, source=trim(NAMES(self%position)))
     end function get_quantity_name
 
     !> The entry of a sample the quantity starts at.
@@ -106,7 +96,7 @@ contains
         class(type_output_quantity), intent(in) :: self
         character(len=:), allocatable :: code
 
-        code = trim(CODES(self%position))
+        allocate (code, source=trim(CODES(self%position)))
     end function get_quantity_code
 
     !> The unit of the quantity, as the history file states it.
@@ -115,7 +105,7 @@ contains
         class(type_output_quantity), intent(in) :: self
         character(len=:), allocatable :: unit
 
-        unit = trim(UNITS(self%position))
+        allocate (unit, source=trim(UNITS(self%position)))
     end function get_quantity_unit
 
 end module io_output_quantity

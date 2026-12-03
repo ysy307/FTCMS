@@ -1,11 +1,9 @@
 submodule(models_hcf) hcf_base
-    use, intrinsic :: iso_fortran_env, only: real64
-    use :: constitutive_constants, only:tangent_pressure, tangent_temperature
-    use :: constitutive_laws, only:ICE_IMPEDANCE_RATIO
+    use, intrinsic :: iso_fortran_env, only: int32, real64
     use :: core_constants_ids, only: HCF_MODES_BASE, HCF_MODES_BASE_IMPEDANCE, HCF_MODES_BASE_IMPEDANCE_VISCOSITY, &
             HCF_MODES_BASE_VISCOSITY, HCF_MODES_IMPEDANCE, HCF_MODES_IMPEDANCE_VISCOSITY, HCF_MODES_VISCOSITY, &
             HCF_VISCOSITY_TYPES_EXPONENTIAL, HCF_VISCOSITY_TYPES_SUPERCOOLED, SWCC_MODELS_BC, SWCC_MODELS_DURNER, &
-            SWCC_MODELS_DVGCH, SWCC_MODELS_KO, SWCC_MODELS_MVG, SWCC_MODELS_VG
+            SWCC_MODELS_DVGCH, SWCC_MODELS_KO, SWCC_MODELS_MVG, SWCC_MODELS_VG, tangent_pressure, tangent_temperature
     implicit none (type, external)
     real(real64), parameter :: gamma_0 = 71.88875_real64 ! g/s^2
 contains
@@ -18,7 +16,7 @@ contains
     !> as a multiplicative factor by the configured HCF model. Falls back to the
     !> pore-water head when psi_eff is not set on the state (isothermal callers
     !> that never populate effective_suction).
-    module subroutine calc_head_hcf(self, state, head, tangent)
+    pure module subroutine calc_head_hcf(self, state, head, tangent)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -49,45 +47,7 @@ contains
         end if
     end subroutine calc_head_hcf
 
-    !> Impedance factor of Hansson et al. (2004):
-    !> \( Q = \theta_\mathrm{ice} / (\theta_\mathrm{T} - \theta_\mathrm{r}) \), the ice fraction of the
-    !> total (minus residual) water content.  The impedance \(10^{-\Omega Q}\)
-    !> with \(\Omega = 7\) was calibrated against the Mizoguchi columns using
-    !> THIS definition; passing the raw volumetric ice content instead changes
-    !> the meaning (and effective strength) of the calibrated factor.
-    module subroutine calc_impedance_ratio_hcf(self, state, ratio, tangent)
-        implicit none (type, external)
-        class(abst_hcf), intent(in) :: self
-        type(type_state), intent(in) :: state
-        real(real64), intent(inout) :: ratio
-        real(real64), intent(inout), optional :: tangent(2)
-
-        real(real64) :: Qw, Qi, denom
-        real(real64) :: dQw(2), dQi(2)
-
-        call state%get(water_content=Qw, ice_content=Qi)
-        if (present(tangent)) tangent(:) = 0.0_real64
-        denom = Qw + Qi - self%parameters%theta_r
-        if (.not. (denom > tiny(1.0_real64) .and. Qi > 0.0_real64)) then
-            ratio = 0.0_real64
-            return
-        end if
-
-        if (present(tangent)) then
-            call state%get(dQw_dP=dQw(tangent_pressure), dQw_dT=dQw(tangent_temperature), &
-                           dQi_dP=dQi(tangent_pressure), dQi_dT=dQi(tangent_temperature))
-            call ICE_IMPEDANCE_RATIO%evaluate_tangent(self%parameters%theta_r, Qw, dQw, Qi, dQi, ratio, tangent)
-        else
-            call ICE_IMPEDANCE_RATIO%evaluate(self%parameters%theta_r, Qw, Qi, ratio)
-        end if
-        ! The cap is a branch of its own, constant in both unknowns.
-        if (ratio > 1.0_real64) then
-            ratio = 1.0_real64
-            if (present(tangent)) tangent(:) = 0.0_real64
-        end if
-    end subroutine calc_impedance_ratio_hcf
-
-    module subroutine apply_base_factor_hcf(self, state, kflh, log_tangent)
+    pure module subroutine apply_base_factor_hcf(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -108,7 +68,7 @@ contains
         kflh = kflh * kr_base
     end subroutine apply_base_factor_hcf
 
-    module subroutine apply_impedance_factor_hcf(self, state, kflh, log_tangent)
+    pure module subroutine apply_impedance_factor_hcf(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -118,17 +78,17 @@ contains
         real(real64) :: Q_ratio, dQ_ratio(2), kr_impedance, dkr_dQ
 
         if (present(log_tangent)) then
-            call self%calc_impedance_ratio(state, Q_ratio, dQ_ratio)
+            call self%impedance%calc_ratio(state, Q_ratio, dQ_ratio)
             call self%impedance%calc_impedance(Q_ratio, kr_impedance, dkr_dQ)
             log_tangent(:) = log_tangent(:) + (dkr_dQ / kr_impedance) * dQ_ratio(:)
         else
-            call self%calc_impedance_ratio(state, Q_ratio)
+            call self%impedance%calc_ratio(state, Q_ratio)
             call self%impedance%calc_impedance(Q_ratio, kr_impedance)
         end if
         kflh = kflh * kr_impedance
     end subroutine apply_impedance_factor_hcf
 
-    module subroutine apply_viscosity_factor_hcf(self, state, kflh, log_tangent)
+    pure module subroutine apply_viscosity_factor_hcf(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -184,6 +144,54 @@ contains
 
     end subroutine initialize_holder_hcfs
 
+    module subroutine create_hcf_parts(self, model, swcc_model, viscosity_model, base, impedance, viscosity)
+        implicit none (type, external)
+        class(type_hcf_parts), intent(in) :: self
+        integer(int32), intent(in) :: model, swcc_model, viscosity_model
+        class(abst_hcf_base), allocatable, intent(inout) :: base
+        class(abst_hcf_impedance), allocatable, intent(inout) :: impedance
+        class(abst_hcf_viscosity), allocatable, intent(inout) :: viscosity
+
+        if (any(model == [HCF_MODES_BASE, HCF_MODES_BASE_IMPEDANCE, HCF_MODES_BASE_VISCOSITY, &
+                          HCF_MODES_BASE_IMPEDANCE_VISCOSITY])) then
+            select case (swcc_model)
+            case (SWCC_MODELS_BC)
+                allocate (type_hcf_base_bc :: base)
+            case (SWCC_MODELS_VG)
+                allocate (type_hcf_base_vg :: base)
+            case (SWCC_MODELS_KO)
+                allocate (type_hcf_base_ko :: base)
+            case (SWCC_MODELS_MVG)
+                allocate (type_hcf_base_mvg :: base)
+            case (SWCC_MODELS_DURNER)
+                allocate (type_hcf_base_durner :: base)
+            case (SWCC_MODELS_DVGCH)
+                allocate (type_hcf_base_dvgch :: base)
+            case default
+                write (*, *) 'Error: Unknown WRF model ', swcc_model
+                stop
+            end select
+        end if
+
+        if (any(model == [HCF_MODES_IMPEDANCE, HCF_MODES_BASE_IMPEDANCE, HCF_MODES_IMPEDANCE_VISCOSITY, &
+                          HCF_MODES_BASE_IMPEDANCE_VISCOSITY])) then
+            allocate (type_hcf_impedance_exp :: impedance)
+        end if
+
+        if (any(model == [HCF_MODES_VISCOSITY, HCF_MODES_BASE_VISCOSITY, HCF_MODES_IMPEDANCE_VISCOSITY, &
+                          HCF_MODES_BASE_IMPEDANCE_VISCOSITY])) then
+            select case (viscosity_model)
+            case (HCF_VISCOSITY_TYPES_EXPONENTIAL)
+                allocate (type_hcf_viscosity_exp :: viscosity)
+            case (HCF_VISCOSITY_TYPES_SUPERCOOLED)
+                allocate (type_hcf_viscosity_supercool :: viscosity)
+            case default
+                write (*, *) 'Error: Unknown water viscosity model ', viscosity_model
+                stop
+            end select
+        end if
+    end subroutine create_hcf_parts
+
     module subroutine initialize_abst_hcf(self, config, water, ice)
         implicit none (type, external)
         class(abst_hcf), intent(inout), target :: self
@@ -193,59 +201,21 @@ contains
 
         call config%get_values(swcc_model=self%parameters%swcc_model, theta_r=self%parameters%theta_r, &
                                theta_s=self%parameters%theta_s, alpha1=self%parameters%alpha1, n1=self%parameters%n1, &
-                               m1=self%parameters%m1, h_crit=self%parameters%h_crit, alpha2=self%parameters%alpha2, &
-                               n2=self%parameters%n2, m2=self%parameters%m2, w1=self%parameters%w1, w2=self%parameters%w2)
+                               m1=self%parameters%m1)
+        call config%get_modified_values(h_crit=self%parameters%h_crit, alpha2=self%parameters%alpha2, n2=self%parameters%n2, &
+                                        m2=self%parameters%m2, w1=self%parameters%w1, w2=self%parameters%w2)
         call config%get_hcf_values(model=self%parameters%model, water_viscosity_model=self%parameters%water_viscosity_model, &
                                    k_sat=self%parameters%k_sat, l=self%parameters%l, omega=self%parameters%omega, &
                                    gain_factor=self%parameters%gain_factor)
 
-        if (self%parameters%model == HCF_MODES_BASE .or. &
-            self%parameters%model == HCF_MODES_BASE_IMPEDANCE .or. &
-            self%parameters%model == HCF_MODES_BASE_VISCOSITY .or. &
-            self%parameters%model == HCF_MODES_BASE_IMPEDANCE_VISCOSITY) then
-
-            if (self%parameters%swcc_model == SWCC_MODELS_BC) then
-                allocate (type_hcf_base_bc :: self%base)
-            else if (self%parameters%swcc_model == SWCC_MODELS_VG) then
-                allocate (type_hcf_base_vg :: self%base)
-            else if (self%parameters%swcc_model == SWCC_MODELS_KO) then
-                allocate (type_hcf_base_ko :: self%base)
-            else if (self%parameters%swcc_model == SWCC_MODELS_MVG) then
-                allocate (type_hcf_base_mvg :: self%base)
-            else if (self%parameters%swcc_model == SWCC_MODELS_DURNER) then
-                allocate (type_hcf_base_durner :: self%base)
-            else if (self%parameters%swcc_model == SWCC_MODELS_DVGCH) then
-                allocate (type_hcf_base_dvgch :: self%base)
-            else
-                write (*, *) 'Error: Unknown WRF model ', self%parameters%swcc_model
-                stop
-            end if
-
+        call HCF_PARTS%create(self%parameters%model, self%parameters%swcc_model, self%parameters%water_viscosity_model, &
+                              self%base, self%impedance, self%viscosity)
+        if (allocated(self%base)) then
             self%base%parameters = self%parameters
             call self%base%initialize()
         end if
-
-        if (self%parameters%model == HCF_MODES_IMPEDANCE .or. &
-            self%parameters%model == HCF_MODES_BASE_IMPEDANCE .or. &
-            self%parameters%model == HCF_MODES_IMPEDANCE_VISCOSITY .or. &
-            self%parameters%model == HCF_MODES_BASE_IMPEDANCE_VISCOSITY) then
-            allocate (type_hcf_impedance_exp :: self%impedance)
-            self%impedance%parameters = self%parameters
-        end if
-
-        if (self%parameters%model == HCF_MODES_VISCOSITY .or. &
-            self%parameters%model == HCF_MODES_BASE_VISCOSITY .or. &
-            self%parameters%model == HCF_MODES_IMPEDANCE_VISCOSITY .or. &
-            self%parameters%model == HCF_MODES_BASE_IMPEDANCE_VISCOSITY) then
-
-            if (self%parameters%water_viscosity_model == HCF_VISCOSITY_TYPES_EXPONENTIAL) then
-                allocate (type_hcf_viscosity_exp :: self%viscosity)
-            else if (self%parameters%water_viscosity_model == HCF_VISCOSITY_TYPES_SUPERCOOLED) then
-                allocate (type_hcf_viscosity_supercool :: self%viscosity)
-            else
-                write (*, *) 'Error: Unknown water viscosity model ', self%parameters%water_viscosity_model
-                stop
-            end if
+        if (allocated(self%impedance)) self%impedance%parameters = self%parameters
+        if (allocated(self%viscosity)) then
             call self%viscosity%initialize()
             self%viscosity%parameters = self%parameters
         end if
@@ -264,7 +234,7 @@ contains
         class(abst_hcf_base), intent(inout) :: self
     end subroutine initialize_hcf_base
 
-    module subroutine calc_kflh_base(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_base(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_base), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -277,7 +247,7 @@ contains
 
     end subroutine calc_kflh_base
 
-    module subroutine calc_kflh_impedance(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_impedance(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_impedance), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -290,7 +260,7 @@ contains
 
     end subroutine calc_kflh_impedance
 
-    module subroutine calc_kflh_viscosity(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_viscosity(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_viscosity), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -303,7 +273,7 @@ contains
 
     end subroutine calc_kflh_viscosity
 
-    module subroutine calc_kflh_base_impedance(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_base_impedance(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_base_impedance), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -317,7 +287,7 @@ contains
 
     end subroutine calc_kflh_base_impedance
 
-    module subroutine calc_kflh_base_viscosity(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_base_viscosity(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_base_viscosity), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -331,7 +301,7 @@ contains
 
     end subroutine calc_kflh_base_viscosity
 
-    module subroutine calc_kflh_impedance_viscosity(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_impedance_viscosity(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_impedance_viscosity), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -345,7 +315,7 @@ contains
 
     end subroutine calc_kflh_impedance_viscosity
 
-    module subroutine calc_kflh_base_impedance_viscosity(self, state, kflh, log_tangent)
+    pure module subroutine calc_kflh_base_impedance_viscosity(self, state, kflh, log_tangent)
         implicit none (type, external)
         class(type_hcf_base_impedance_viscosity), intent(in) :: self
         type(type_state), intent(in) :: state

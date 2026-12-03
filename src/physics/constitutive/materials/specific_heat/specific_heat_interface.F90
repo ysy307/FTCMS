@@ -42,7 +42,7 @@ module materials_specific_heat
     end type abst_sph
 
     abstract interface
-        subroutine abst_calc_sph_gp(self, state, specific_heat)
+        pure subroutine abst_calc_sph_gp(self, state, specific_heat)
             import :: abst_sph, type_state, real64
             implicit none (type, external)
             class(abst_sph), intent(in) :: self
@@ -57,7 +57,7 @@ module materials_specific_heat
     end type type_sph_1phase
 
     interface
-        module subroutine calc_sph_gp_1phase(self, state, specific_heat)
+        pure module subroutine calc_sph_gp_1phase(self, state, specific_heat)
             implicit none (type, external)
             class(type_sph_1phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -71,7 +71,7 @@ module materials_specific_heat
     end type type_sph_2phase
 
     interface
-        module subroutine calc_sph_gp_2phase(self, state, specific_heat)
+        pure module subroutine calc_sph_gp_2phase(self, state, specific_heat)
             implicit none (type, external)
             class(type_sph_2phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -85,7 +85,7 @@ module materials_specific_heat
     end type type_sph_3phase
 
     interface
-        module subroutine calc_sph_gp_3phase(self, state, specific_heat)
+        pure module subroutine calc_sph_gp_3phase(self, state, specific_heat)
             implicit none (type, external)
             class(type_sph_3phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -99,7 +99,7 @@ module materials_specific_heat
     end type type_sph_4phase
 
     interface
-        module subroutine calc_sph_gp_4phase(self, state, specific_heat)
+        pure module subroutine calc_sph_gp_4phase(self, state, specific_heat)
             implicit none (type, external)
             class(type_sph_4phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -109,7 +109,7 @@ module materials_specific_heat
 
     interface
 
-        module subroutine calc_sph_2(specific_heat_soil, phi_soil, &
+        pure module subroutine calc_sph_2(specific_heat_soil, phi_soil, &
                                      specific_heat_water, phi_water, specific_heat)
             implicit none (type, external)
             real(real64), intent(in) :: specific_heat_soil
@@ -119,7 +119,7 @@ module materials_specific_heat
             real(real64), intent(inout) :: specific_heat
         end subroutine calc_sph_2
 
-        module subroutine calc_sph_3(specific_heat_soil, phi_soil, &
+        pure module subroutine calc_sph_3(specific_heat_soil, phi_soil, &
                                      specific_heat_water, phi_water, &
                                      specific_heat_ice, phi_ice, specific_heat)
             implicit none (type, external)
@@ -132,7 +132,7 @@ module materials_specific_heat
             real(real64), intent(inout) :: specific_heat
         end subroutine calc_sph_3
 
-        module subroutine calc_sph_4(specific_heat_soil, phi_soil, &
+        pure module subroutine calc_sph_4(specific_heat_soil, phi_soil, &
                                      specific_heat_water, phi_water, &
                                      specific_heat_ice, phi_ice, &
                                      specific_heat_vapor, phi_vapor, specific_heat)
@@ -152,7 +152,7 @@ module materials_specific_heat
 contains
 
     !> `calc` of the model this holder holds.
-    subroutine calc_holder_sphs(self, state, specific_heat)
+    pure subroutine calc_holder_sphs(self, state, specific_heat)
         implicit none (type, external)
         class(holder_sphs), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -162,7 +162,7 @@ contains
     end subroutine calc_holder_sphs
 
     !> `get_solid` of the model this holder holds.
-    subroutine get_solid_holder_sphs(self, solid)
+    pure subroutine get_solid_holder_sphs(self, solid)
         implicit none (type, external)
         class(holder_sphs), intent(in) :: self
         real(real64), intent(inout) :: solid

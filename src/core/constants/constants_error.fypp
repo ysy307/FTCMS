@@ -30,6 +30,22 @@ module core_constants_error
     !> The error code group.
     type(${ERROR_CODES['type_name']}$), parameter, public :: ${ERROR_CODES['obj_name']}$ = ${ERROR_CODES['type_name']}$()
 
+    #:set count = len(ERROR_CODES['items'])
+    !> The names of the codes, with "UNKNOWN" first.
+    #:set names = ', '.join('"{}"'.format(item[0]) for item in ERROR_CODES['items'])
+    #:set width = max([7] + [len(item[0]) for item in ERROR_CODES['items']])
+    character(len=*), parameter :: NAMES(0:${count}$) = [character(len=${width}$) :: "UNKNOWN", ${names}$]
+    !> The names in lower case, as `to_id` compares them.
+    #:set keys = ', '.join('"{}"'.format(item[0].lower()) for item in ERROR_CODES['items'])
+    character(len=*), parameter :: KEYS(1:${count}$) = [character(len=${width}$) :: ${keys}$]
+    !> The message templates, with that of an unknown code first.
+    #:set messages = ', '.join('"{}"'.format(item[2]) for item in ERROR_CODES['items'])
+    #:set width = max([16] + [len(item[2]) for item in ERROR_CODES['items']])
+    character(len=*), parameter :: MESSAGES(0:${count}$) = [character(len=${width}$) :: "Unknown error {}", ${messages}$]
+    !> The codes, with -1 first for an unknown name.
+    #:set codes = ', '.join('{}_{}'.format(ERROR_CODES['obj_name'], item[0]) for item in ERROR_CODES['items'])
+    integer(int32), parameter :: CODES(0:${count}$) = [-1_int32, ${codes}$]
+
 contains
 
     !> The code a name stands for, or -1.
@@ -42,14 +58,7 @@ contains
         !> Code
         integer(int32) :: id
 
-        select case (strip(to_lower(name)))
-        #:for item in ERROR_CODES['items']
-        case ("${item[0].lower()}$")
-            id = ${ERROR_CODES['obj_name']}$_${item[0]}$
-        #:endfor
-        case default
-            id = -1
-        end select
+        id = CODES(findloc(KEYS, strip(to_lower(name)), dim=1))
     end function to_id_${ERROR_CODES['suffix']}$
 
     !> The name of a code, or "UNKNOWN".
@@ -61,15 +70,11 @@ contains
         integer(int32), intent(in) :: id
         !> Name of the code
         character(len=:), allocatable :: name
+        integer(int32) :: k
 
-        select case (id)
-        #:for item in ERROR_CODES['items']
-        case (${ERROR_CODES['obj_name']}$_${item[0]}$)
-            name = "${item[0]}$"
-        #:endfor
-        case default
-            name = "UNKNOWN"
-        end select
+        k = findloc(CODES(1:), id, dim=1, kind=int32)
+        allocate (character(len=len_trim(NAMES(k))) :: name)
+        name(:) = NAMES(k)
     end function to_name_${ERROR_CODES['suffix']}$
 
     !> The message template of a code.
@@ -81,15 +86,11 @@ contains
         integer(int32), intent(in) :: id
         !> Message template
         character(len=:), allocatable :: message
+        integer(int32) :: k
 
-        select case (id)
-        #:for item in ERROR_CODES['items']
-        case (${ERROR_CODES['obj_name']}$_${item[0]}$)
-            message = "${item[2]}$"
-        #:endfor
-        case default
-            message = "Unknown error {}"
-        end select
+        k = findloc(CODES(1:), id, dim=1, kind=int32)
+        allocate (character(len=len_trim(MESSAGES(k))) :: message)
+        message(:) = MESSAGES(k)
     end function message_${ERROR_CODES['suffix']}$
 
     !> Whether a code belongs to the group.
@@ -102,14 +103,7 @@ contains
         !> True if the code is one of the group's
         logical :: is_valid
 
-        select case (id)
-        #:for item in ERROR_CODES['items']
-        case (${ERROR_CODES['obj_name']}$_${item[0]}$)
-            is_valid = .true.
-        #:endfor
-        case default
-            is_valid = .false.
-        end select
+        is_valid = any(CODES(1:) == id)
     end function is_valid_${ERROR_CODES['suffix']}$
 
 end module core_constants_error

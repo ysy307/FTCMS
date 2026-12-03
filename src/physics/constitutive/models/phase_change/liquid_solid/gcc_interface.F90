@@ -95,7 +95,7 @@ module models_phase_change_gcc
     !---------------------------------------------------------------------------
     abstract interface
         !> @brief Calculate suction [Pa].
-        subroutine abst_calc_gcc(self, state, suction)
+        pure subroutine abst_calc_gcc(self, state, suction)
             import :: abst_gcc, type_state, real64
             implicit none (type, external)
             class(abst_gcc), intent(in) :: self
@@ -104,7 +104,7 @@ module models_phase_change_gcc
         end subroutine abst_calc_gcc
 
         !> @brief Calculate first derivative of suction w.r.t Temperature [Pa/K].
-        subroutine abst_deriv_temp_gcc(self, state, suction_derivative)
+        pure subroutine abst_deriv_temp_gcc(self, state, suction_derivative)
             import :: abst_gcc, type_state, real64
             implicit none (type, external)
             class(abst_gcc), intent(in) :: self
@@ -114,7 +114,7 @@ module models_phase_change_gcc
 
         !> @brief Calculate first derivative of suction w.r.t Pressure [-].
         !> Note: d(Pa)/d(Pa) is dimensionless.
-        subroutine abst_deriv_pres_gcc(self, state, suction_derivative)
+        pure subroutine abst_deriv_pres_gcc(self, state, suction_derivative)
             import :: abst_gcc, type_state, real64
             implicit none (type, external)
             class(abst_gcc), intent(in) :: self
@@ -179,28 +179,28 @@ module models_phase_change_gcc
     !---------------------------------------------------------------------------
     interface
         ! --- Holder methods ---
-        module subroutine calc_holder(self, state, suction)
+        pure module subroutine calc_holder(self, state, suction)
             implicit none (type, external)
             class(holder_gccs), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: suction
         end subroutine calc_holder
 
-        module subroutine deriv_temperature_holder(self, state, deriv)
+        pure module subroutine deriv_temperature_holder(self, state, deriv)
             implicit none (type, external)
             class(holder_gccs), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: deriv
         end subroutine deriv_temperature_holder
 
-        module subroutine deriv_pressure_holder(self, state, deriv)
+        pure module subroutine deriv_pressure_holder(self, state, deriv)
             implicit none (type, external)
             class(holder_gccs), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: deriv
         end subroutine deriv_pressure_holder
 
-        module subroutine calc_with_slopes_holder(self, state, suction, dsuction_dP, dsuction_dT)
+        pure module subroutine calc_with_slopes_holder(self, state, suction, dsuction_dP, dsuction_dT)
             implicit none (type, external)
             class(holder_gccs), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -208,7 +208,7 @@ module models_phase_change_gcc
         end subroutine calc_with_slopes_holder
 
         !> The three values of a model one by one, for a model that shares nothing between them.
-        module subroutine calc_with_slopes_abst_gcc(self, state, suction, dsuction_dP, dsuction_dT)
+        pure module subroutine calc_with_slopes_abst_gcc(self, state, suction, dsuction_dP, dsuction_dT)
             implicit none (type, external)
             class(abst_gcc), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -216,28 +216,28 @@ module models_phase_change_gcc
         end subroutine calc_with_slopes_abst_gcc
 
         ! --- Non-segregation methods ---
-        module subroutine calc_with_slopes_gcc_nonseg(self, state, suction, dsuction_dP, dsuction_dT)
+        pure module subroutine calc_with_slopes_gcc_nonseg(self, state, suction, dsuction_dP, dsuction_dT)
             implicit none (type, external)
             class(type_gcc_non_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
         end subroutine calc_with_slopes_gcc_nonseg
 
-        module subroutine calc_gcc_nonseg(self, state, suction)
+        pure module subroutine calc_gcc_nonseg(self, state, suction)
             implicit none (type, external)
             class(type_gcc_non_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: suction
         end subroutine calc_gcc_nonseg
 
-        module subroutine deriv_temp_gcc_nonseg(self, state, suction_derivative)
+        pure module subroutine deriv_temp_gcc_nonseg(self, state, suction_derivative)
             implicit none (type, external)
             class(type_gcc_non_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: suction_derivative
         end subroutine deriv_temp_gcc_nonseg
 
-        module subroutine deriv_pres_gcc_nonseg(self, state, suction_derivative)
+        pure module subroutine deriv_pres_gcc_nonseg(self, state, suction_derivative)
             implicit none (type, external)
             class(type_gcc_non_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -252,20 +252,22 @@ module models_phase_change_gcc
         end subroutine deriv2_temp_gcc_nonseg
 
         !> The absolute temperature and liquid density of a state, and whether both are usable.
-        module logical function nonseg_state(self, state, temperature_K, rho_water)
+        pure module subroutine nonseg_state(self, state, temperature_K, rho_water, usable)
             implicit none (type, external)
             class(type_gcc_non_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: temperature_K, rho_water
-        end function nonseg_state
+            logical, intent(inout) :: usable
+        end subroutine nonseg_state
 
         !> The temperatures, pressure and phase densities of a state, and whether all are usable.
-        module logical function seg_state(self, state, temperature, pressure, temperature_K, rho_water, rho_ice)
+        pure module subroutine seg_state(self, state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
             implicit none (type, external)
             class(type_gcc_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: temperature, pressure, temperature_K, rho_water, rho_ice
-        end function seg_state
+            logical, intent(inout) :: usable
+        end subroutine seg_state
 
         module subroutine deriv_pressure_ice_water_abst_gcc(self, state, deriv)
             implicit none (type, external)
@@ -276,21 +278,21 @@ module models_phase_change_gcc
         end subroutine deriv_pressure_ice_water_abst_gcc
 
         ! --- Segregation methods ---
-        module subroutine calc_gcc_seg(self, state, suction)
+        pure module subroutine calc_gcc_seg(self, state, suction)
             implicit none (type, external)
             class(type_gcc_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: suction
         end subroutine calc_gcc_seg
 
-        module subroutine deriv_temp_gcc_seg(self, state, suction_derivative)
+        pure module subroutine deriv_temp_gcc_seg(self, state, suction_derivative)
             implicit none (type, external)
             class(type_gcc_segregation), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: suction_derivative
         end subroutine deriv_temp_gcc_seg
 
-        module subroutine deriv_pres_gcc_seg(self, state, suction_derivative)
+        pure module subroutine deriv_pres_gcc_seg(self, state, suction_derivative)
             implicit none (type, external)
             class(type_gcc_segregation), intent(in) :: self
             type(type_state), intent(in) :: state

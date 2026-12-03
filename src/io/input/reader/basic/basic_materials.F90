@@ -195,7 +195,7 @@ contains
             buffer(2) = phase_change
             buffer(3) = equilibrium_model
             buffer(4) = segregation
-            call json%get_value(json%join(buffer), self%materials(i_material)%phase_change%equilibrium_model%segregation, &
+            call json%get_value(json%join(buffer), self%materials(i_material)%phase_change%segregation, &
                                 is_required=.true., default_value=.false.)
 
             buffer(3) = segregation_potential_key
@@ -267,7 +267,7 @@ contains
         buffer(1) = materials//"("//to_string(i_material)//")"
         buffer(2) = hydraulic_storage
         buffer(3) = specific_storage
-        call json%get_value(json%join(buffer), self%materials(i_material)%hydraulic_storage%specific_storage, &
+        call json%get_value(json%join(buffer), self%materials(i_material)%specific_storage, &
                             is_required=.false., default_value=0.0_real64, valid_range=[0.0_real64, huge(0.0_real64)])
     end subroutine read_materials_hydraulic_storage
 
@@ -292,20 +292,12 @@ contains
             buffer(3) = model
             call json%get_value(json%join(buffer(1:3)), tmp_strings, is_required=.true.)
 
-            ! Normalize parser output to avoid hidden characters (e.g., NUL) causing model lookup failures.
-            tmp_strings = strip(tmp_strings)
+            ! Cut the parser output at a hidden NUL, which would defeat the model lookup.
             nul_pos = index(tmp_strings, achar(0))
-            if (nul_pos > 0) then
-                if (nul_pos == 1) then
-                    tmp_strings = ""
-                else
-                    tmp_strings = tmp_strings(:nul_pos - 1)
-                end if
-            end if
-
-            swcc%model_number = SWCC_MODELS%to_id(tmp_strings)
+            if (nul_pos == 0) nul_pos = len(tmp_strings) + 1
+            swcc%model_number = SWCC_MODELS%to_id(tmp_strings(:nul_pos - 1))
             if (swcc%model_number < 0) then
-                write (*, *) 'Error: Invalid SWCC model in input ', trim(tmp_strings)
+                write (*, *) 'Error: Invalid SWCC model in input ', trim(strip(tmp_strings(:nul_pos - 1)))
                 stop 1
             end if
 
@@ -505,7 +497,7 @@ contains
     !     integer(int32), intent(inout) :: gcc_info
 
     !     if (self%phase > 2) then
-    !         if (self%phase_change%equilibrium_model%segregation) then
+    !         if (self%phase_change%segregation) then
     !             gcc_info = GCC_TYPES_SEGREGATION
     !         else
     !             gcc_info = GCC_TYPES_NON_SEGREGATION
@@ -594,42 +586,37 @@ contains
     subroutine display_material_thermal(material)
         implicit none (type, external)
         class(type_material_settings), intent(in) :: material
-        character(:), allocatable :: fmt
+
+        character(len=*), parameter :: REAL_ROW = '(a, *(es12.4e2, 2x))'
 
         write (*, '(a)') "  --- Thermal Properties ---"
 
         ! Density
         if (allocated(material%density%value)) then
-            fmt = '(a, '//to_string(size(material%density%value))//'(es12.4e2, 2x))'
-            write (*, fmt) "    Density             : ", material%density%value
+            write (*, REAL_ROW) "    Density             : ", material%density%value
         end if
 
         ! Specific Heat
         if (allocated(material%specific_heat%value)) then
-            fmt = '(a, '//to_string(size(material%specific_heat%value))//'(es12.4e2, 2x))'
-            write (*, fmt) "    Specific Heat       : ", material%specific_heat%value
+            write (*, REAL_ROW) "    Specific Heat       : ", material%specific_heat%value
         end if
 
         ! Volumetric Heat Capacity
         if (allocated(material%volumetric_heat_capacity%value)) then
-            fmt = '(a, '//to_string(size(material%volumetric_heat_capacity%value))//'(es12.4e2, 2x))'
-            write (*, fmt) "    Vol. Heat Cap.      : ", material%volumetric_heat_capacity%value
+            write (*, REAL_ROW) "    Vol. Heat Cap.      : ", material%volumetric_heat_capacity%value
 
             if (allocated(material%volumetric_heat_capacity%params)) then
-                fmt = '(a, '//to_string(size(material%volumetric_heat_capacity%params))//'(es12.4e2, 2x))'
-                write (*, fmt) "    (Params)            : ", material%volumetric_heat_capacity%params
+                write (*, REAL_ROW) "    (Params)            : ", material%volumetric_heat_capacity%params
             end if
         end if
 
         ! Thermal Conductivity
         if (allocated(material%thermal_conductivity%value)) then
-            fmt = '(a, '//to_string(size(material%thermal_conductivity%value))//'(es12.4e2, 2x))'
-            write (*, fmt) "    Thermal Conductivity: ", material%thermal_conductivity%value
+            write (*, REAL_ROW) "    Thermal Conductivity: ", material%thermal_conductivity%value
         end if
 
         if (allocated(material%thermal_conductivity%params)) then
-            fmt = '(a, '//to_string(size(material%thermal_conductivity%params))//'(es12.4e2, 2x))'
-            write (*, fmt) "    (Params)            : ", material%thermal_conductivity%params
+            write (*, REAL_ROW) "    (Params)            : ", material%thermal_conductivity%params
         end if
 
         write (*, '(a, L1)') "    Is Dispersed        : ", material%thermal_conductivity%is_dispersed
@@ -641,8 +628,7 @@ contains
 
         ! Phase Change
         write (*, '(a)') "    --- Phase Change ---"
-        ! Adjust access path to equilibrium_model to match loading code
-        write (*, '(a, L1)') "    Segregation         : ", material%phase_change%equilibrium_model%segregation
+        write (*, '(a, L1)') "    Segregation         : ", material%phase_change%segregation
 
     end subroutine display_material_thermal
 
@@ -658,7 +644,7 @@ contains
         write (*, '(a, es12.4e2)') "    Impedance Factor    : ", material%hydraulic_conductivity_model%impedance_factor
         write (*, '(a, i0)') "    Viscosity Model #   : ", material%hydraulic_conductivity_model%water_viscosity_model
         write (*, '(a, es12.4e2)') "    Gain Factor         : ", material%hydraulic_conductivity_model%gain_factor
-        write (*, '(a, es12.4e2)') "    Specific Storage    : ", material%hydraulic_storage%specific_storage
+        write (*, '(a, es12.4e2)') "    Specific Storage    : ", material%specific_storage
 
         ! Water Retention Model (WCC)
         call display_wcc(material%water_characteristic_curve)

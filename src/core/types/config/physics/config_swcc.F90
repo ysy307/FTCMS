@@ -1,5 +1,6 @@
 module types_config_physics_swcc
     use, intrinsic :: iso_fortran_env, only: real64, int32
+    use :: stdlib_optval, only: optval
     use :: core_types_config_base, only:abst_config
     use :: types_config_physics_base, only:abst_config_physics_model
     implicit none (type, external)
@@ -36,10 +37,10 @@ module types_config_physics_swcc
         !> Weighting factor for secondary porosity, $w_2$ [-]
         real(real64) :: w2 = 0.0_real64
     contains
-        procedure, pass(self), public :: copy => copy_config_wrf
         procedure, pass(self), public :: reset => reset_config_wrf
         procedure, public, pass(self) :: set_values => set_values_config_wrf
         procedure, public, pass(self) :: get_values => get_values_config_wrf
+        procedure, public, pass(self) :: get_modified_values => get_modified_values_config_wrf
     end type type_config_wrf
 
     type, extends(type_config_wrf) :: type_config_hcf
@@ -57,40 +58,12 @@ module types_config_physics_swcc
         !> Gain factor for numerical adjustment [-]
         real(real64) :: gain_factor
     contains
-        procedure, pass(self), public :: copy => copy_config_hcf
         procedure, pass(self), public :: reset => reset_config_hcf
         procedure, public, pass(self) :: set_hcf_values => set_hcf_values_config_hcf
         procedure, public, pass(self) :: get_hcf_values => get_hcf_values_config_hcf
     end type
 
 contains
-
-    !> Copy values from another type_config_wrf
-    subroutine copy_config_wrf(self, source)
-        implicit none (type, external)
-        class(type_config_wrf), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        call self%copy_base(source)
-
-        select type (source)
-        class is (type_config_wrf)
-            call self%set(self%swcc_model, source%swcc_model)
-            call self%set(self%theta_s, source%theta_s)
-            call self%set(self%theta_r, source%theta_r)
-            call self%set(self%alpha1, source%alpha1)
-            call self%set(self%n1, source%n1)
-            call self%set(self%m1, source%m1)
-            call self%set(self%h_crit, source%h_crit)
-            call self%set(self%alpha2, source%alpha2)
-            call self%set(self%n2, source%n2)
-            call self%set(self%m2, source%m2)
-            call self%set(self%w1, source%w1)
-            call self%set(self%w2, source%w2)
-        class default
-            call self%reset()
-        end select
-    end subroutine copy_config_wrf
 
     !> Reset all values in type_config_wrf to defaults
     subroutine reset_config_wrf(self)
@@ -112,26 +85,6 @@ contains
         self%w1 = 0.0_real64
         self%w2 = 0.0_real64
     end subroutine reset_config_wrf
-
-    !> Copy values from another type_config_hcf, calling parent copy
-    subroutine copy_config_hcf(self, source)
-        implicit none (type, external)
-        class(type_config_hcf), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        select type (source)
-        type is (type_config_hcf)
-            call copy_config_wrf(self, source)
-            call self%set(self%model, source%model)
-            call self%set(self%water_viscosity_model, source%water_viscosity_model)
-            call self%set(self%k_sat, source%k_sat)
-            call self%set(self%l, source%l)
-            call self%set(self%omega, source%omega)
-            call self%set(self%gain_factor, source%gain_factor)
-        class default
-            call self%reset()
-        end select
-    end subroutine copy_config_hcf
 
     !> Reset all values in type_config_hcf, calling parent reset
     subroutine reset_config_hcf(self)
@@ -166,23 +119,22 @@ contains
         real(real64), intent(in), optional :: w1
         real(real64), intent(in), optional :: w2
 
-        if (present(swcc_model)) self%swcc_model = swcc_model
-        if (present(theta_r)) self%theta_r = theta_r
-        if (present(theta_s)) self%theta_s = theta_s
-        if (present(alpha1)) self%alpha1 = alpha1
-        if (present(n1)) self%n1 = n1
-        if (present(m1)) self%m1 = m1
-        if (present(h_crit)) self%h_crit = h_crit
-        if (present(alpha2)) self%alpha2 = alpha2
-        if (present(n2)) self%n2 = n2
-        if (present(m2)) self%m2 = m2
-        if (present(w1)) self%w1 = w1
-        if (present(w2)) self%w2 = w2
+        self%swcc_model = optval(swcc_model, self%swcc_model)
+        self%theta_r = optval(theta_r, self%theta_r)
+        self%theta_s = optval(theta_s, self%theta_s)
+        self%alpha1 = optval(alpha1, self%alpha1)
+        self%n1 = optval(n1, self%n1)
+        self%m1 = optval(m1, self%m1)
+        self%h_crit = optval(h_crit, self%h_crit)
+        self%alpha2 = optval(alpha2, self%alpha2)
+        self%n2 = optval(n2, self%n2)
+        self%m2 = optval(m2, self%m2)
+        self%w1 = optval(w1, self%w1)
+        self%w2 = optval(w2, self%w2)
     end subroutine set_values_config_wrf
 
-    !> Copy out any of the components asked for.
-    subroutine get_values_config_wrf(self, swcc_model, theta_r, theta_s, alpha1, n1, m1, h_crit, alpha2, n2, m2, &
-            w1, w2)
+    !> Copy out any of the model, the water contents and the first pore system asked for.
+    subroutine get_values_config_wrf(self, swcc_model, theta_r, theta_s, alpha1, n1, m1)
         implicit none (type, external)
         class(type_config_wrf), intent(in) :: self
         integer(int32), intent(inout), optional :: swcc_model
@@ -191,12 +143,6 @@ contains
         real(real64), intent(inout), optional :: alpha1
         real(real64), intent(inout), optional :: n1
         real(real64), intent(inout), optional :: m1
-        real(real64), intent(inout), optional :: h_crit
-        real(real64), intent(inout), optional :: alpha2
-        real(real64), intent(inout), optional :: n2
-        real(real64), intent(inout), optional :: m2
-        real(real64), intent(inout), optional :: w1
-        real(real64), intent(inout), optional :: w2
 
         if (present(swcc_model)) swcc_model = self%swcc_model
         if (present(theta_r)) theta_r = self%theta_r
@@ -204,13 +150,27 @@ contains
         if (present(alpha1)) alpha1 = self%alpha1
         if (present(n1)) n1 = self%n1
         if (present(m1)) m1 = self%m1
+    end subroutine get_values_config_wrf
+
+    !> Copy out any of the critical head of the modified models and the second pore system of the
+    !> bimodal ones asked for.
+    subroutine get_modified_values_config_wrf(self, h_crit, alpha2, n2, m2, w1, w2)
+        implicit none (type, external)
+        class(type_config_wrf), intent(in) :: self
+        real(real64), intent(inout), optional :: h_crit
+        real(real64), intent(inout), optional :: alpha2
+        real(real64), intent(inout), optional :: n2
+        real(real64), intent(inout), optional :: m2
+        real(real64), intent(inout), optional :: w1
+        real(real64), intent(inout), optional :: w2
+
         if (present(h_crit)) h_crit = self%h_crit
         if (present(alpha2)) alpha2 = self%alpha2
         if (present(n2)) n2 = self%n2
         if (present(m2)) m2 = self%m2
         if (present(w1)) w1 = self%w1
         if (present(w2)) w2 = self%w2
-    end subroutine get_values_config_wrf
+    end subroutine get_modified_values_config_wrf
 
     !> Set any of the components given.
     subroutine set_hcf_values_config_hcf(self, model, water_viscosity_model, k_sat, l, omega, gain_factor)

@@ -11,7 +11,7 @@ contains
     !> \[ h(u)=h_b+(h-h_b)\,S\bigl((u-u_s)/w+\tfrac12\bigr),\qquad S(s)=s^2(3-2s)\ \text{on}\ [0,1], \]
     !>
     !> as a contact whose resistance changes when the surface freezes.
-    module subroutine evaluate_robin_bc(self, current_time, u_curr, result)
+    pure module subroutine evaluate_robin_bc(self, current_time, u_curr, result)
         implicit none (type, external)
         class(type_bc_robin), intent(inout) :: self
         real(real64), intent(in) :: current_time

@@ -57,7 +57,6 @@ module physics_governing_atmosphere_controller
         real(real64)       :: utc_offset_hours    = 0.0_real64    ! local time = UTC + offset
     contains
         procedure, public, pass(self) :: set_values => set_values_da_config
-        procedure, public, pass(self) :: get_values => get_values_da_config
     end type type_da_config
 
     !> Orchestrates ETKF cycles and surface BC parameter updates.
@@ -722,108 +721,56 @@ contains
         rho_vs = e_sat / (Rv_atm * T_K)
     end function sat_vapor_density_atm
 
-    !> Set any of the components given.
+    !> Set every parameter; a file or a date not given keeps its default.
     subroutine set_values_da_config(self, ensemble_size, max_height, num_nodes, csv_file, upper_bc_file, &
             interval_seconds, sigma_T, sigma_q, sigma_U, z0, albedo, emissivity, &
             Pmin, Pmax, lambda_soil, stomatal_resistance, reference_datetime, &
             latitude, longitude, tau_atm, utc_offset_hours)
         implicit none (type, external)
         class(type_da_config), intent(inout) :: self
-        integer(int32), intent(in), optional :: ensemble_size
-        real(real64), intent(in), optional :: max_height
-        integer(int32), intent(in), optional :: num_nodes
+        integer(int32), intent(in) :: ensemble_size
+        real(real64), intent(in) :: max_height
+        integer(int32), intent(in) :: num_nodes
         character(len=*), intent(in), optional :: csv_file
         character(len=*), intent(in), optional :: upper_bc_file
-        real(real64), intent(in), optional :: interval_seconds
-        real(real64), intent(in), optional :: sigma_T
-        real(real64), intent(in), optional :: sigma_q
-        real(real64), intent(in), optional :: sigma_U
-        real(real64), intent(in), optional :: z0
-        real(real64), intent(in), optional :: albedo
-        real(real64), intent(in), optional :: emissivity
-        real(real64), intent(in), optional :: Pmin
-        real(real64), intent(in), optional :: Pmax
-        real(real64), intent(in), optional :: lambda_soil
-        real(real64), intent(in), optional :: stomatal_resistance
+        real(real64), intent(in) :: interval_seconds
+        real(real64), intent(in) :: sigma_T
+        real(real64), intent(in) :: sigma_q
+        real(real64), intent(in) :: sigma_U
+        real(real64), intent(in) :: z0
+        real(real64), intent(in) :: albedo
+        real(real64), intent(in) :: emissivity
+        real(real64), intent(in) :: Pmin
+        real(real64), intent(in) :: Pmax
+        real(real64), intent(in) :: lambda_soil
+        real(real64), intent(in) :: stomatal_resistance
         character(len=*), intent(in), optional :: reference_datetime
-        real(real64), intent(in), optional :: latitude
-        real(real64), intent(in), optional :: longitude
-        real(real64), intent(in), optional :: tau_atm
-        real(real64), intent(in), optional :: utc_offset_hours
+        real(real64), intent(in) :: latitude
+        real(real64), intent(in) :: longitude
+        real(real64), intent(in) :: tau_atm
+        real(real64), intent(in) :: utc_offset_hours
 
-        if (present(ensemble_size)) self%ensemble_size = ensemble_size
-        if (present(max_height)) self%max_height = max_height
-        if (present(num_nodes)) self%num_nodes = num_nodes
+        self%ensemble_size = ensemble_size
+        self%max_height = max_height
+        self%num_nodes = num_nodes
         if (present(csv_file)) self%csv_file = csv_file
         if (present(upper_bc_file)) self%upper_bc_file = upper_bc_file
-        if (present(interval_seconds)) self%interval_seconds = interval_seconds
-        if (present(sigma_T)) self%sigma_T = sigma_T
-        if (present(sigma_q)) self%sigma_q = sigma_q
-        if (present(sigma_U)) self%sigma_U = sigma_U
-        if (present(z0)) self%z0 = z0
-        if (present(albedo)) self%albedo = albedo
-        if (present(emissivity)) self%emissivity = emissivity
-        if (present(Pmin)) self%Pmin = Pmin
-        if (present(Pmax)) self%Pmax = Pmax
-        if (present(lambda_soil)) self%lambda_soil = lambda_soil
-        if (present(stomatal_resistance)) self%stomatal_resistance = stomatal_resistance
+        self%interval_seconds = interval_seconds
+        self%sigma_T = sigma_T
+        self%sigma_q = sigma_q
+        self%sigma_U = sigma_U
+        self%z0 = z0
+        self%albedo = albedo
+        self%emissivity = emissivity
+        self%Pmin = Pmin
+        self%Pmax = Pmax
+        self%lambda_soil = lambda_soil
+        self%stomatal_resistance = stomatal_resistance
         if (present(reference_datetime)) self%reference_datetime = reference_datetime
-        if (present(latitude)) self%latitude = latitude
-        if (present(longitude)) self%longitude = longitude
-        if (present(tau_atm)) self%tau_atm = tau_atm
-        if (present(utc_offset_hours)) self%utc_offset_hours = utc_offset_hours
+        self%latitude = latitude
+        self%longitude = longitude
+        self%tau_atm = tau_atm
+        self%utc_offset_hours = utc_offset_hours
     end subroutine set_values_da_config
-
-    !> Copy out any of the components asked for.
-    subroutine get_values_da_config(self, ensemble_size, max_height, num_nodes, csv_file, upper_bc_file, &
-            interval_seconds, sigma_T, sigma_q, sigma_U, z0, albedo, emissivity, &
-            Pmin, Pmax, lambda_soil, stomatal_resistance, reference_datetime, &
-            latitude, longitude, tau_atm, utc_offset_hours)
-        implicit none (type, external)
-        class(type_da_config), intent(in) :: self
-        integer(int32), intent(inout), optional :: ensemble_size
-        real(real64), intent(inout), optional :: max_height
-        integer(int32), intent(inout), optional :: num_nodes
-        character(len=*), intent(inout), optional :: csv_file
-        character(len=*), intent(inout), optional :: upper_bc_file
-        real(real64), intent(inout), optional :: interval_seconds
-        real(real64), intent(inout), optional :: sigma_T
-        real(real64), intent(inout), optional :: sigma_q
-        real(real64), intent(inout), optional :: sigma_U
-        real(real64), intent(inout), optional :: z0
-        real(real64), intent(inout), optional :: albedo
-        real(real64), intent(inout), optional :: emissivity
-        real(real64), intent(inout), optional :: Pmin
-        real(real64), intent(inout), optional :: Pmax
-        real(real64), intent(inout), optional :: lambda_soil
-        real(real64), intent(inout), optional :: stomatal_resistance
-        character(len=*), intent(inout), optional :: reference_datetime
-        real(real64), intent(inout), optional :: latitude
-        real(real64), intent(inout), optional :: longitude
-        real(real64), intent(inout), optional :: tau_atm
-        real(real64), intent(inout), optional :: utc_offset_hours
-
-        if (present(ensemble_size)) ensemble_size = self%ensemble_size
-        if (present(max_height)) max_height = self%max_height
-        if (present(num_nodes)) num_nodes = self%num_nodes
-        if (present(csv_file)) csv_file = self%csv_file
-        if (present(upper_bc_file)) upper_bc_file = self%upper_bc_file
-        if (present(interval_seconds)) interval_seconds = self%interval_seconds
-        if (present(sigma_T)) sigma_T = self%sigma_T
-        if (present(sigma_q)) sigma_q = self%sigma_q
-        if (present(sigma_U)) sigma_U = self%sigma_U
-        if (present(z0)) z0 = self%z0
-        if (present(albedo)) albedo = self%albedo
-        if (present(emissivity)) emissivity = self%emissivity
-        if (present(Pmin)) Pmin = self%Pmin
-        if (present(Pmax)) Pmax = self%Pmax
-        if (present(lambda_soil)) lambda_soil = self%lambda_soil
-        if (present(stomatal_resistance)) stomatal_resistance = self%stomatal_resistance
-        if (present(reference_datetime)) reference_datetime = self%reference_datetime
-        if (present(latitude)) latitude = self%latitude
-        if (present(longitude)) longitude = self%longitude
-        if (present(tau_atm)) tau_atm = self%tau_atm
-        if (present(utc_offset_hours)) utc_offset_hours = self%utc_offset_hours
-    end subroutine get_values_da_config
 
 end module physics_governing_atmosphere_controller

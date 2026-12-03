@@ -5,7 +5,7 @@ contains
 
     module subroutine execute_output_manager(self, input, output_type, config)
         implicit none (type, external)
-        class(type_input_translator), intent(in) :: self
+        class(type_output_translator), intent(in) :: self
         class(type_input), intent(in) :: input
         integer(int32), intent(in) :: output_type
         type(type_config_output_manager), intent(inout) :: config

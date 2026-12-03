@@ -10,9 +10,10 @@ contains
 
         real(real64), allocatable :: values(:, :)
 
-        call config%get_values(num_variables=self%data_size, values=values)
+        call config%get_values(num_variables=self%data_size)
+        call config%get_series(values=values)
         ! A constant condition carries its values at its first time.
-        self%constant_values = values(1:self%data_size, 1)
+        call allocate_array(self%constant_values, values(1:self%data_size, 1))
 
         self%data_kind = BC_DATA_PROVIDERS_CONSTANT
     end subroutine initialize_type_bc_data_constant

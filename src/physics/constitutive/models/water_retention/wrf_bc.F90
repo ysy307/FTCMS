@@ -2,7 +2,7 @@ submodule(models_wrf) wrf_bc
     implicit none (type, external)
 contains
 
-    module subroutine calculate_wrf_bc(self, h, Qw)
+    pure module subroutine calculate_wrf_bc(self, h, Qw)
         implicit none (type, external)
         class(type_wrf_bc), intent(in) :: self
         real(real64), intent(in) :: h
@@ -16,7 +16,7 @@ contains
 
     end subroutine calculate_wrf_bc
 
-    module subroutine calculate_wrf_bc_derivative(self, h, dQw_dh)
+    pure module subroutine calculate_wrf_bc_derivative(self, h, dQw_dh)
         implicit none (type, external)
         class(type_wrf_bc), intent(in) :: self
         real(real64), intent(in) :: h

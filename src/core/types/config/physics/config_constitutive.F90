@@ -1,6 +1,7 @@
 module types_config_physics_constitutive
     use, intrinsic :: iso_fortran_env, only: real64
     use :: core_types_config_base, only:abst_config
+    use :: core_allocate, only: allocate_array
     use :: core_deallocate, only: deallocate_array
     use :: types_config_physics_base, only:abst_config_physics_material
     implicit none (type, external)
@@ -17,29 +18,12 @@ module types_config_physics_constitutive
         real(real64), allocatable :: dispersivity(:)
         real(real64), allocatable :: params(:)
     contains
-        procedure, pass(self), public :: copy => copy_config_constitutive
         procedure, pass(self), public :: reset => reset_config_constitutive
         procedure, public, pass(self) :: set_values => set_values_config_constitutive
         procedure, public, pass(self) :: get_values => get_values_config_constitutive
     end type type_config_constitutive
 
 contains
-    subroutine copy_config_constitutive(self, source)
-        implicit none (type, external)
-        class(type_config_constitutive), intent(inout) :: self
-        class(abst_config), intent(in) :: source
-
-        call self%copy_base(source)
-        select type (source)
-        type is (type_config_constitutive)
-            call self%set(self%solid, source%solid)
-            call self%set(self%water, source%water)
-            call self%set(self%ice, source%ice)
-            call self%set(self%vapor, source%vapor)
-            call self%set(self%dispersivity, source%dispersivity)
-            call self%set(self%params, source%params)
-        end select
-    end subroutine copy_config_constitutive
 
     subroutine reset_config_constitutive(self)
         implicit none (type, external)
@@ -72,8 +56,8 @@ contains
         if (present(water)) self%water = water
         if (present(ice)) self%ice = ice
         if (present(vapor)) self%vapor = vapor
-        if (present(dispersivity)) self%dispersivity = dispersivity
-        if (present(params)) self%params = params
+        if (present(dispersivity)) call allocate_array(self%dispersivity, dispersivity)
+        if (present(params)) call allocate_array(self%params, params)
     end subroutine set_values_config_constitutive
 
     !> Copy out any of the components asked for.
@@ -92,10 +76,10 @@ contains
         if (present(ice)) ice = self%ice
         if (present(vapor)) vapor = self%vapor
         if (present(dispersivity)) then
-            if (allocated(self%dispersivity)) dispersivity = self%dispersivity
+            if (allocated(self%dispersivity)) call allocate_array(dispersivity, self%dispersivity)
         end if
         if (present(params)) then
-            if (allocated(self%params)) params = self%params
+            if (allocated(self%params)) call allocate_array(params, self%params)
         end if
     end subroutine get_values_config_constitutive
 

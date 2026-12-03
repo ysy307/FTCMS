@@ -2,11 +2,11 @@
 module io_output_fields
     use, intrinsic :: iso_c_binding, only: c_int, c_ptr
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: core_constants_ids, only: FILE_FORMATS_HDF5, OUTPUT_TYPES_FIELD
+    use :: core_constants_ids, only: FILE_FORMATS_HDF5, OUTPUT_TYPES_FIELD, SAMPLE_COUNT
     use :: core_interop_petscviewer, only: type_petsc_field_file
     use :: module_input, only: type_input
     use :: io_output_directory, only: type_output_directory
-    use :: io_output_quantity, only: NUM_SAMPLES, type_output_quantity
+    use :: io_output_quantity, only: type_output_quantity
     use :: io_output_schedule, only: type_output_schedule
     use :: io_output_xdmf, only: type_xdmf_file
     implicit none (type, external)
@@ -57,12 +57,13 @@ contains
         type(type_input), intent(in) :: input
         type(type_output_directory), intent(in) :: directory
         !> Which entries of a sample the run supplies.
-        logical, intent(in) :: available(NUM_SAMPLES)
+        logical, intent(in) :: available(SAMPLE_COUNT)
         !> The first output time, s.
         real(real64), intent(in) :: time
 
         character(len=32), allocatable :: names(:)
-        type(type_output_quantity) :: quantity
+        type(type_output_quantity), allocatable :: named(:)
+        logical, allocatable :: kept(:)
         integer(int32) :: file_format, k
 
         call self%schedule%initialize(input, OUTPUT_TYPES_FIELD, time, file_format)
@@ -73,11 +74,14 @@ contains
         allocate (self%times(0), self%quantities(0))
         if (.not. self%schedule%is_active()) return
         call input%get_field_variables(names)
+        allocate (named(size(names)), kept(size(names)))
         do k = 1, size(names, kind=int32)
-            call quantity%initialize(names(k))
-            if (.not. quantity%is_known()) cycle
-            if (available(quantity%get_first())) self%quantities = [self%quantities, quantity]
+            call named(k)%initialize(names(k))
+            kept(k) = named(k)%is_known()
+            if (kept(k)) kept(k) = available(named(k)%get_first())
         end do
+        deallocate (self%quantities)
+        allocate (self%quantities, source=pack(named, kept))
     end subroutine initialize_field_writer
 
     !> Ask whether the fields are due at `time`, and move the schedule past it.
@@ -106,11 +110,13 @@ contains
 
         type(type_petsc_field_file) :: file
         character(len=:), allocatable :: files
+        real(real64), allocatable :: times(:)
         logical :: on_points(size(self%quantities))
         integer(c_int) :: ierr
 
-        files = self%directory%get_path()//"Files/"
-        self%times = [self%times, self%schedule%get_output_time(time)]
+        allocate (files, source=self%directory%get_path()//"Files/")
+        allocate (times, source=[self%times, self%schedule%get_output_time(time)])
+        call move_alloc(times, self%times)
         self%count = self%count + 1
         call file%initialize(dm)
         if (self%hdf5) then
@@ -164,7 +170,7 @@ contains
         class(type_field_writer), intent(in) :: self
         type(type_output_quantity), allocatable :: quantities(:)
 
-        quantities = self%quantities
+        allocate (quantities, source=self%quantities)
     end function get_field_quantities
 
     !> The next output time, s; past every time when no file is written.
@@ -185,7 +191,7 @@ contains
         character(len=16) :: buffer
 
         write (buffer, '(i0.3)') number
-        file_name = STEM//"_"//trim(buffer)
+        allocate (file_name, source=STEM//"_"//trim(buffer))
     end function file_stem
 
 end module io_output_fields

@@ -1,7 +1,7 @@
 submodule(models_wrf) wrf_vg
     implicit none (type, external)
 contains
-    module subroutine calculate_wrf_vg(self, h, Qw)
+    pure module subroutine calculate_wrf_vg(self, h, Qw)
         implicit none (type, external)
         class(type_wrf_vg), intent(in) :: self
         real(real64), intent(in) :: h
@@ -16,7 +16,7 @@ contains
 
     end subroutine calculate_wrf_vg
 
-    module subroutine calculate_wrf_vg_derivative(self, h, dQw_dh)
+    pure module subroutine calculate_wrf_vg_derivative(self, h, dQw_dh)
         implicit none (type, external)
         class(type_wrf_vg), intent(in) :: self
         real(real64), intent(in) :: h

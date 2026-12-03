@@ -1,17 +1,11 @@
 module constitutive_constants
-    use, intrinsic :: iso_fortran_env, only: int32, real64
+    use, intrinsic :: iso_fortran_env, only: real64
     use :: core_physical_constants, only: reference_water_density, gravity_acceleration
     implicit none (type, external)
     private
 
     public :: reference_water_density
     public :: gravity_acceleration
-
-    !> Position of the pore pressure \(p_w\) in a tangent of the state unknowns
-    !> \((p_w,T)\), the order every `tangent(2)` argument of the models uses.
-    integer(int32), parameter, public :: tangent_pressure = 1
-    !> Position of the temperature \(T\) in the same tangent.
-    integer(int32), parameter, public :: tangent_temperature = 2
 
     !> Mathematical constant pi
     real(real64), parameter, public :: circle_ratio = 3.141592653589793_real64
@@ -43,15 +37,6 @@ module constitutive_constants
     !> Water critical point density [kg/m^3]
     real(real64), parameter, public :: water_critical_point_density = 322.0_real64
 
-    !> Lowest temperature [K] at which the bundled IAPWS-97 implementation
-    !> still resolves a liquid (Region 1) state instead of reporting the
-    !> region as invalid; see get_region_iapws97 in
-    !> third_party/IAPWS/src/iapws97/iapws97_base.F90. This is the actual
-    !> validity floor of the library's Region 1 branch, well below the
-    !> triple point, and covers the supercooled liquid water that persists
-    !> in unfrozen pore films below 0 degC.
-    real(real64), parameter, public :: iapws97_liquid_min_temperature = 243.15_real64
-
     !> Latent heat of fusion for water at 0 degC [J/kg]
     real(real64), parameter, public :: latent_heat_fusion_water_0C = 334560.0_real64
     !> Water freezing point at standard atmospheric pressure [degC]
@@ -65,15 +50,5 @@ module constitutive_constants
 
     !> Stefan-Boltzman constant [W/m^2/K^4]
     real(real64), parameter, public :: stefan_boltzmann_constant = 5.670374419e-8_real64
-
-    real(real64), parameter, public :: min_vapor_density = 1.0e-8_real64
-
-    !> Differentiability guard [Pa] for the generalized suction
-    !> \(p_c^* = \max(\psi_{cap}, \psi_{cryo})\) and its subgradient weights.
-    !> Single source of truth for every smooth-max evaluation of the freezing
-    !> switch.  It is NOT a physical smoothing scale: elements cut by the
-    !> so quadrature points never straddle the switch; this epsilon only keeps
-    !> the derivative weights defined exactly at \(\psi_{cap} = \psi_{cryo}\).
-    real(real64), parameter, public :: suction_blend_epsilon = 1.0e2_real64
 
 end module constitutive_constants

@@ -41,7 +41,7 @@ contains
     !> returns the closed-form value if the beta continued fraction fails to
     !> converge (does not abort). The head derivative is that of the branch the
     !> value came from.
-    module subroutine calc_kr_base_vg(self, h, kr, dkr_dh)
+    pure module subroutine calc_kr_base_vg(self, h, kr, dkr_dh)
         implicit none (type, external)
         class(type_hcf_base_vg), intent(in) :: self
         real(real64), intent(in) :: h

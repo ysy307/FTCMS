@@ -136,7 +136,7 @@ contains
 
     end subroutine initialize_meteorology_data
 
-    subroutine reset_meteorology_data(self)
+    pure subroutine reset_meteorology_data(self)
         implicit none (type, external)
         class(type_meteorology_data), intent(inout) :: self
 

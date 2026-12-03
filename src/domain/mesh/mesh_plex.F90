@@ -10,7 +10,7 @@ module domain_mesh_plex
     use petscdmplex, only: DMCreateLabel, DMDestroy, DMGetCoordinateDim, DMGetCoordinateSection, DMGetCoordinatesLocal, &
             DMGetDimension, DMGetLabelValue, DMHasLabel, DMPlexCreateFromFile, DMPlexDistribute, &
             DMPlexGetCone, DMPlexGetConeSize, DMPlexGetDepthStratum, DMPlexGetHeightStratum, DMPlexGetJoin, &
-            DMPlexGetPartitioner, DMPlexRestoreCone, DMPlexRestoreJoin, DMSetLabelValue, &
+            DMPlexGetPartitioner, DMPlexRestoreCone, DMPlexRestoreJoin, DMSetLabelValue, PetscHasExternalPackage, &
             PETSC_COMM_WORLD, PETSC_FALSE, PETSC_NULL_CHARACTER, PETSC_NULL_DM, PETSC_NULL_OPTIONS, &
             PETSC_NULL_SF, PETSC_TRUE, PetscInitialize, PetscInitialized, PetscOptionsClearValue, PetscOptionsGetInt, &
             PetscOptionsHasName, PetscOptionsSetValue, PETSCPARTITIONERPARMETIS, PetscPartitionerSetFromOptions, &
@@ -20,6 +20,7 @@ module domain_mesh_plex
     use :: core_interop_petscplex, only: create_plex_from_cells, refine_plex
     use :: module_core, only:COMP_TYPES
     use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XZ_2D
+    use :: core_validation_check_status, only: check_status
     implicit none (type, external)
     private
 
@@ -36,7 +37,7 @@ module domain_mesh_plex
     contains
         procedure, public :: load => load_mesh_plex
         procedure, public :: destroy => destroy_mesh_plex
-        procedure, public :: get_dm => get_dm_mesh_plex
+        procedure, public, pass(self) :: get_handle => get_handle_mesh_plex
         procedure, public, pass(self) :: get_size => get_size_mesh_plex
     end type type_mesh_plex
 
@@ -53,16 +54,15 @@ contains
         integer(int32), intent(in) :: computation_type
 
         PetscErrorCode :: ierr
-        DM :: distributed
-        type(c_ptr) :: handle
-        integer(c_int) :: cerr
-        type(type_communicator) :: world
-        PetscBool :: ready, refine_found, spacedim_given
-        PetscInt :: raw_dimension, refine_levels, level, p_start, p_end
+        PetscBool :: ready, spacedim_given
+        PetscInt :: raw_dimension, p_start, p_end
 
-        ierr = 0
         call PetscInitialized(ready, ierr)
-        if (ready .eqv. PETSC_FALSE) call PetscInitialize(ierr)
+        call check_status(ierr, "PETSc could not report whether it has started")
+        if (ready .eqv. PETSC_FALSE) then
+            call PetscInitialize(ierr)
+            call check_status(ierr, "PETSc could not start")
+        end if
 
         ! Read every coordinate the file carries, not just the first ones.
         !
@@ -75,17 +75,19 @@ contains
         ! x-y mesh and an x-z mesh both mean what they say.
         call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, "-dm_plex_gmsh_spacedim", &
                                  spacedim_given, ierr)
+        call check_status(ierr, "PETSc rejected the mesh reader options")
         if (.not. (spacedim_given .eqv. PETSC_TRUE)) then
             call PetscOptionsSetValue(PETSC_NULL_OPTIONS, "-dm_plex_gmsh_spacedim", "3", ierr)
+            call check_status(ierr, "PETSc rejected the mesh reader options")
         end if
-        if (ierr /= 0) error stop "PETSc rejected the mesh reader options"
 
         ! interpolate = TRUE builds the faces the boundary labels hang off.
         call DMPlexCreateFromFile(PETSC_COMM_WORLD, trim(file_name), "mesh", PETSC_TRUE, self%dm, ierr)
-        if (ierr /= 0) error stop "DMPlex could not read the mesh"
+        call check_status(ierr, "DMPlex could not read the mesh")
         ! The Gmsh reader reads its options unprefixed; leave none behind.
         if (.not. (spacedim_given .eqv. PETSC_TRUE)) then
             call PetscOptionsClearValue(PETSC_NULL_OPTIONS, "-dm_plex_gmsh_spacedim", ierr)
+            call check_status(ierr, "PETSc could not clear the mesh reader options")
         end if
 
         ! A mesh whose coordinates PETSc can only hold one set per cell has no
@@ -93,45 +95,70 @@ contains
         call reject_unsupported_coordinates(self, file_name)
 
         call convert_to_plane(self, computation_type)
-
-        ! Uniform refinement of the mesh as read, for mesh-dependence studies
-        ! that must not touch the mesh file: -ftcms_refine <levels> halves every
-        ! cell's length scale that many times. PETSc carries "Cell Sets" and
-        ! "Face Sets" onto the children, and the embedding dimension with them,
-        ! so materials, boundaries and an x-z plane survive. It runs before the
-        ! distribution and before any index is built from the mesh.
-        refine_levels = 0
-        call PetscOptionsGetInt(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, "-ftcms_refine", &
-                                refine_levels, refine_found, ierr)
-        if (ierr /= 0) error stop "PETSc could not read -ftcms_refine"
-        if (refine_levels > 0) then
-            handle = transfer(self%dm%v, c_null_ptr)
-            do level = 1, refine_levels
-                call refine_plex(handle, cerr)
-                if (cerr /= 0) error stop "DMPlex could not refine the mesh"
-            end do
-            self%dm%v = transfer(handle, self%dm%v)
-        end if
-
-        call world%initialize(PETSC_COMM_WORLD)
-        if (world%get_size() > 1) then
-            call choose_partitioner(self%dm)
-            call DMPlexDistribute(self%dm, 0, PETSC_NULL_SF, distributed, ierr)
-            if (ierr == 0 .and. distributed%v /= PETSC_NULL_DM%v) then
-                call DMDestroy(self%dm, ierr)
-                self%dm = distributed
-            end if
-        end if
+        call refine_mesh(self)
+        call distribute_mesh(self)
 
         call DMGetDimension(self%dm, raw_dimension, ierr)
+        call check_status(ierr, "PETSc could not report the mesh dimension")
         self%dimension = raw_dimension
         call DMPlexGetDepthStratum(self%dm, 0, p_start, p_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh vertices")
         self%num_nodes = p_end - p_start
         call DMPlexGetHeightStratum(self%dm, 0, p_start, p_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh cells")
         self%num_cells = p_end - p_start
 
         self%loaded = .true.
     end subroutine load_mesh_plex
+
+    !> Uniform refinement of the mesh as read, for mesh-dependence studies
+    !> that must not touch the mesh file: -ftcms_refine <levels> halves every
+    !> cell's length scale that many times. PETSc carries "Cell Sets" and
+    !> "Face Sets" onto the children, and the embedding dimension with them,
+    !> so materials, boundaries and an x-z plane survive. It runs before the
+    !> distribution and before any index is built from the mesh.
+    subroutine refine_mesh(self)
+        implicit none (type, external)
+        class(type_mesh_plex), intent(inout) :: self
+
+        PetscErrorCode :: ierr
+        PetscBool :: refine_found
+        PetscInt :: refine_levels, level
+        type(c_ptr) :: handle
+        integer(c_int) :: cerr
+
+        refine_levels = 0
+        call PetscOptionsGetInt(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, "-ftcms_refine", &
+                                refine_levels, refine_found, ierr)
+        call check_status(ierr, "PETSc could not read -ftcms_refine")
+        if (refine_levels <= 0) return
+        handle = transfer(self%dm%v, c_null_ptr)
+        do level = 1, refine_levels
+            call refine_plex(handle, cerr)
+            call check_status(cerr, "DMPlex could not refine the mesh")
+        end do
+        self%dm%v = transfer(handle, self%dm%v)
+    end subroutine refine_mesh
+
+    !> Share the mesh out over the ranks of a parallel run.
+    subroutine distribute_mesh(self)
+        implicit none (type, external)
+        class(type_mesh_plex), intent(inout) :: self
+
+        DM :: distributed
+        PetscErrorCode :: ierr
+        type(type_communicator) :: world
+
+        call world%initialize(PETSC_COMM_WORLD)
+        if (world%get_size() <= 1) return
+        call choose_partitioner(self%dm)
+        call DMPlexDistribute(self%dm, 0, PETSC_NULL_SF, distributed, ierr)
+        call check_status(ierr, "DMPlex could not distribute the mesh")
+        if (distributed%v == PETSC_NULL_DM%v) return
+        call DMDestroy(self%dm, ierr)
+        call check_status(ierr, "PETSc could not release the undistributed mesh")
+        self%dm = distributed
+    end subroutine distribute_mesh
 
     !> ParMETIS unless the run names another partitioner.
     !>
@@ -142,12 +169,19 @@ contains
         DM, intent(inout) :: dm
 
         PetscPartitioner :: partitioner
+        PetscBool :: has_parmetis
         PetscErrorCode :: ierr
 
         call DMPlexGetPartitioner(dm, partitioner, ierr)
-        if (ierr /= 0) return
-        call PetscPartitionerSetType(partitioner, PETSCPARTITIONERPARMETIS, ierr)
+        call check_status(ierr, "PETSc could not report the mesh partitioner")
+        call PetscHasExternalPackage("parmetis", has_parmetis, ierr)
+        call check_status(ierr, "PETSc could not report its packages")
+        if (has_parmetis .eqv. PETSC_TRUE) then
+            call PetscPartitionerSetType(partitioner, PETSCPARTITIONERPARMETIS, ierr)
+            call check_status(ierr, "PETSc could not choose ParMETIS")
+        end if
         call PetscPartitionerSetFromOptions(partitioner, ierr)
+        call check_status(ierr, "PETSc rejected the partitioner options")
     end subroutine choose_partitioner
 
     !> Rebuild a surface mesh read in three coordinates as an intrinsic 2D mesh.
@@ -168,29 +202,19 @@ contains
         class(type_mesh_plex), intent(inout) :: self
         integer(int32), intent(in) :: computation_type
 
-        character(len=*), parameter :: LABELS(3) = [character(len=11) :: "Cell Sets", "Face Sets", "Vertex Sets"]
         DM :: plane
-        Vec :: coordinates
-        PetscSection :: coordinate_section
-        PetscScalar, pointer :: xyz(:)
-        PetscInt, pointer :: cone(:), edge(:), join(:)
         PetscInt, allocatable :: cell_vertices(:), corners(:), numbers(:)
         PetscReal, allocatable :: points(:)
-        PetscInt :: dimension, coordinate_dimension, c_start, c_end, v_start, v_end, f_start, f_end
-        PetscInt :: new_v_start, new_v_end, point, offset, cone_size, join_size, value, ends(2)
-        PetscBool :: has_label
+        PetscInt :: dimension, coordinate_dimension, v_start, v_end, new_v_start, new_v_end
         PetscErrorCode :: ierr
-        integer(int32) :: axes(2), dropped, k, found, listed(4), num_cells, num_vertices, l, labelled, filled, placed, sides
-        integer(int32) :: edge_vertices(2, 4)
-        logical :: used(4)
-        real(real64) :: area, reference, extent
+        integer(int32) :: axes(2), dropped
         type(c_ptr) :: plane_handle
         integer(c_int) :: cerr
-        type(type_communicator) :: world
 
         call DMGetDimension(self%dm, dimension, ierr)
-        if (ierr == 0) call DMGetCoordinateDim(self%dm, coordinate_dimension, ierr)
-        if (ierr /= 0) error stop "PETSc could not report the mesh dimensions"
+        call check_status(ierr, "PETSc could not report the mesh dimension")
+        call DMGetCoordinateDim(self%dm, coordinate_dimension, ierr)
+        call check_status(ierr, "PETSc could not report the coordinate dimension")
         if (dimension /= 2 .or. coordinate_dimension /= 3) return
 
         select case (computation_type)
@@ -204,23 +228,59 @@ contains
             error stop "A surface mesh needs a two-dimensional computation type"
         end select
 
-        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
-        if (ierr == 0) call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
-        if (ierr == 0) call DMPlexGetHeightStratum(self%dm, 1, f_start, f_end, ierr)
-        if (ierr == 0) call DMGetCoordinatesLocal(self%dm, coordinates, ierr)
-        if (ierr == 0) call DMGetCoordinateSection(self%dm, coordinate_section, ierr)
-        if (ierr /= 0) error stop "PETSc could not report the mesh points"
-        num_cells = c_end - c_start
-        num_vertices = v_end - v_start
+        call read_plane_points(self%dm, axes, dropped, points)
+        call list_cells(self%dm, points, corners, cell_vertices, numbers)
+        call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh vertices")
+        call create_plex_from_cells(2_c_int, corners, cell_vertices(:sum(corners)), 2_c_int, int(v_end - v_start, c_int), &
+                                    points, plane_handle, cerr)
+        call check_status(cerr, "PETSc could not rebuild the mesh in its plane")
+        plane%v = transfer(plane_handle, plane%v)
+        call DMPlexGetDepthStratum(plane, 0, new_v_start, new_v_end, ierr)
+        call check_status(ierr, "PETSc could not report the vertices of the rebuilt mesh")
+        if (new_v_end - new_v_start /= v_end - v_start) error stop "The rebuilt mesh does not have the file's vertices"
 
-        allocate (points(max(1, 2*num_vertices)))
+        call carry_labels(self%dm, plane, numbers, new_v_start - v_start)
+        call DMDestroy(self%dm, ierr)
+        call check_status(ierr, "PETSc could not release the mesh as read")
+        self%dm = plane
+    end subroutine convert_to_plane
+
+    !> The plane's two coordinates of every vertex, once the dropped coordinate
+    !> is found to be the same on all of them.
+    subroutine read_plane_points(dm, axes, dropped, points)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        !> The plane's coordinates among the three read
+        integer(int32), intent(in) :: axes(2)
+        !> The coordinate that must not vary
+        integer(int32), intent(in) :: dropped
+        !> The two coordinates of vertex k, counted from 0, at 2k+1 and 2k+2
+        PetscReal, allocatable, intent(inout) :: points(:)
+
+        Vec :: coordinates
+        PetscSection :: coordinate_section
+        PetscScalar, pointer :: xyz(:)
+        PetscInt :: v_start, v_end, point, offset
+        PetscErrorCode :: ierr
+        integer(int32) :: k
+        real(real64) :: reference, extent
+
+        call DMPlexGetDepthStratum(dm, 0, v_start, v_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh vertices")
+        call DMGetCoordinatesLocal(dm, coordinates, ierr)
+        call check_status(ierr, "PETSc could not report the mesh coordinates")
+        call DMGetCoordinateSection(dm, coordinate_section, ierr)
+        call check_status(ierr, "PETSc could not report where the mesh keeps its coordinates")
+
+        allocate (points(max(1, 2*(v_end - v_start))))
         reference = 0.0_real64
         extent = 0.0_real64
         call VecGetArrayRead(coordinates, xyz, ierr)
         if (ierr /= 0) error stop "PETSc could not read the mesh coordinates"
         do point = v_start, v_end - 1
             call PetscSectionGetOffset(coordinate_section, point, offset, ierr)
-            if (ierr /= 0) error stop "PETSc could not locate a vertex coordinate"
+            call check_status(ierr, "PETSc could not locate a vertex coordinate")
             k = point - v_start
             points(2*k + 1) = xyz(offset + axes(1))
             points(2*k + 2) = xyz(offset + axes(2))
@@ -229,120 +289,253 @@ contains
         end do
         do point = v_start, v_end - 1
             call PetscSectionGetOffset(coordinate_section, point, offset, ierr)
+            call check_status(ierr, "PETSc could not locate a vertex coordinate")
             if (abs(xyz(offset + dropped) - reference) > 1.0e-9_real64*max(extent, 1.0_real64)) then
                 error stop "The mesh has vertices off the plane of its computation type"
             end if
         end do
         call VecRestoreArrayRead(coordinates, xyz, ierr)
+        call check_status(ierr, "PETSc could not release the mesh coordinates")
+    end subroutine read_plane_points
 
+    !> The cells as lists of their vertices, counterclockwise in the plane:
+    !> the triangles, then the quadrilaterals, each in the file's order.
+    subroutine list_cells(dm, points, corners, cell_vertices, numbers)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        !> The plane's coordinates of the vertices, as `read_plane_points` gives them
+        PetscReal, intent(in) :: points(:)
+        !> Number of vertices of each listed cell
+        PetscInt, allocatable, intent(inout) :: corners(:)
+        !> The vertices of the listed cells, counted from 0, cell after cell
+        PetscInt, allocatable, intent(inout) :: cell_vertices(:)
+        !> Where each cell of the mesh is listed, counted from 0
+        PetscInt, allocatable, intent(inout) :: numbers(:)
+
+        PetscInt :: c_start, c_end, v_start, v_end, point, cone_size
+        PetscErrorCode :: ierr
+        integer(int32) :: listed(4), sides, filled, placed
+
+        call DMPlexGetHeightStratum(dm, 0, c_start, c_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh cells")
+        call DMPlexGetDepthStratum(dm, 0, v_start, v_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh vertices")
+        allocate (cell_vertices(max(1, 4*(c_end - c_start))), corners(c_end - c_start), numbers(c_start:c_end - 1))
         filled = 0
         placed = 0
-        allocate (cell_vertices(max(1, 4*num_cells)), corners(num_cells), numbers(c_start:c_end - 1))
         ! Cells of one shape follow each other, in the file's order.
         do sides = 3, 4
             do point = c_start, c_end - 1
-                ! Chain the cell's edges through their shared vertices, so the
-                ! vertices come out in cyclic order without relying on how the
-                ! closure or the edge orientations are ordered.
-                call DMPlexGetConeSize(self%dm, point, cone_size, ierr)
-                call DMPlexGetCone(self%dm, point, cone, ierr)
-                if (ierr /= 0) error stop "PETSc could not read a cell cone"
-                found = cone_size
-                if (found /= 3 .and. found /= 4) error stop "The mesh has cells of neither three nor four edges"
-                if (found /= sides) then
-                    call DMPlexRestoreCone(self%dm, point, cone, ierr)
-                    cycle
-                end if
-                do k = 1, found
-                    call DMPlexGetCone(self%dm, cone(k), edge, ierr)
-                    edge_vertices(:, k) = edge(1:2) - v_start
-                    call DMPlexRestoreCone(self%dm, cone(k), edge, ierr)
-                end do
-                call DMPlexRestoreCone(self%dm, point, cone, ierr)
-                used = .false.
-                used(1) = .true.
-                listed(1:2) = edge_vertices(:, 1)
-                do k = 3, found
-                    do l = 2, found
-                        if (used(l)) cycle
-                        if (edge_vertices(1, l) == listed(k - 1)) then
-                            listed(k) = edge_vertices(2, l)
-                        else if (edge_vertices(2, l) == listed(k - 1)) then
-                            listed(k) = edge_vertices(1, l)
-                        else
-                            cycle
-                        end if
-                        used(l) = .true.
-                        exit
-                    end do
-                end do
-                area = 0.0_real64
-                do k = 1, found
-                    l = mod(k, found) + 1
-                    area = area + points(2*listed(k) + 1)*points(2*listed(l) + 2) &
-                           - points(2*listed(l) + 1)*points(2*listed(k) + 2)
-                end do
-                if (area == 0.0_real64) error stop "The mesh has a cell of no area in its plane"
-                if (area < 0.0_real64) listed(2:found) = listed(found:2:-1)
+                call DMPlexGetConeSize(dm, point, cone_size, ierr)
+                call check_status(ierr, "PETSc could not read a cell cone")
+                if (cone_size /= 3 .and. cone_size /= 4) error stop "The mesh has cells of neither three nor four edges"
+                if (cone_size /= sides) cycle
+                call order_cell_vertices(dm, point, v_start, points, listed(1:cone_size))
                 numbers(point) = placed
                 placed = placed + 1
-                corners(placed) = found
-                cell_vertices(filled + 1:filled + found) = listed(1:found)
-                filled = filled + found
+                corners(placed) = cone_size
+                cell_vertices(filled + 1:filled + cone_size) = listed(1:cone_size)
+                filled = filled + cone_size
             end do
         end do
+    end subroutine list_cells
 
-        call create_plex_from_cells(2_c_int, corners, cell_vertices(:filled), 2_c_int, int(num_vertices, c_int), points, &
-                                    plane_handle, cerr)
-        if (cerr /= 0) error stop "PETSc could not rebuild the mesh in its plane"
-        plane%v = transfer(plane_handle, plane%v)
-        call DMPlexGetDepthStratum(plane, 0, new_v_start, new_v_end, ierr)
-        if (ierr /= 0 .or. new_v_end - new_v_start /= v_end - v_start) then
-            error stop "The rebuilt mesh does not have the file's vertices"
-        end if
+    !> The vertices of one cell, counted from the first vertex of the mesh, in
+    !> cyclic order and counterclockwise in the plane.
+    !>
+    !> Chains the cell's edges through their shared vertices, so the vertices
+    !> come out in cyclic order without relying on how the closure or the edge
+    !> orientations are ordered.
+    subroutine order_cell_vertices(dm, cell, v_start, points, listed)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        PetscInt, intent(in) :: cell
+        !> The first vertex of the mesh
+        PetscInt, intent(in) :: v_start
+        !> The plane's coordinates of the vertices, as `read_plane_points` gives them
+        PetscReal, intent(in) :: points(:)
+        !> One entry for each edge of the cell
+        integer(int32), intent(inout) :: listed(:)
 
-        ! Only the rank that read the file has labels; the others must still agree on which exist.
+        PetscInt, pointer :: cone(:), edge(:)
+        PetscErrorCode :: ierr
+        integer(int32) :: edge_vertices(2, 4), k, l, found
+        real(real64) :: area
+
+        found = size(listed)
+        call DMPlexGetCone(dm, cell, cone, ierr)
+        if (ierr /= 0) error stop "PETSc could not read a cell cone"
+        do k = 1, found
+            call DMPlexGetCone(dm, cone(k), edge, ierr)
+            if (ierr /= 0) error stop "PETSc could not read an edge of a cell"
+            edge_vertices(:, k) = edge(1:2) - v_start
+            call DMPlexRestoreCone(dm, cone(k), edge, ierr)
+            call check_status(ierr, "PETSc could not release an edge of a cell")
+        end do
+        call DMPlexRestoreCone(dm, cell, cone, ierr)
+        call check_status(ierr, "PETSc could not release a cell cone")
+
+        call chain_edges(edge_vertices(:, 1:found), listed)
+        area = 0.0_real64
+        do k = 1, found
+            l = mod(k, found) + 1
+            area = area + points(2*listed(k) + 1)*points(2*listed(l) + 2) &
+                   - points(2*listed(l) + 1)*points(2*listed(k) + 2)
+        end do
+        if (area == 0.0_real64) error stop "The mesh has a cell of no area in its plane"
+        if (area < 0.0_real64) listed(2:found) = listed(found:2:-1)
+    end subroutine order_cell_vertices
+
+    !> The vertices of a closed chain of edges, in the order the chain passes them.
+    pure subroutine chain_edges(edge_vertices, listed)
+        implicit none (type, external)
+        !> The two vertices of each edge
+        integer(int32), intent(in) :: edge_vertices(:, :)
+        !> One entry for each edge
+        integer(int32), intent(inout) :: listed(:)
+
+        integer(int32) :: k, l
+        logical :: used(size(listed))
+
+        used = .false.
+        used(1) = .true.
+        listed(1:2) = edge_vertices(:, 1)
+        do k = 3, size(listed)
+            do l = 2, size(listed)
+                if (used(l)) cycle
+                if (edge_vertices(1, l) == listed(k - 1)) then
+                    listed(k) = edge_vertices(2, l)
+                else if (edge_vertices(2, l) == listed(k - 1)) then
+                    listed(k) = edge_vertices(1, l)
+                else
+                    cycle
+                end if
+                used(l) = .true.
+                exit
+            end do
+        end do
+    end subroutine chain_edges
+
+    !> Carry "Cell Sets", "Face Sets" and "Vertex Sets" over to the rebuilt mesh.
+    !>
+    !> Only the rank that read the file has labels; the others must still agree
+    !> on which exist.
+    subroutine carry_labels(dm, plane, numbers, vertex_shift)
+        implicit none (type, external)
+        !> The mesh as read
+        DM, intent(in) :: dm
+        !> The rebuilt mesh
+        DM, intent(inout) :: plane
+        !> Where each cell of the mesh as read is in the rebuilt one
+        PetscInt, allocatable, intent(in) :: numbers(:)
+        !> How far the rebuilt mesh moves the vertex numbers
+        PetscInt, intent(in) :: vertex_shift
+
+        character(len=*), parameter :: LABELS(3) = [character(len=11) :: "Cell Sets", "Face Sets", "Vertex Sets"]
+        PetscBool :: has_label
+        PetscErrorCode :: ierr
+        integer(int32) :: l, labelled
+        type(type_communicator) :: world
+
         call world%initialize(PETSC_COMM_WORLD)
         do l = 1, size(LABELS)
-            call DMHasLabel(self%dm, trim(LABELS(l)), has_label, ierr)
-            if (ierr /= 0) error stop "PETSc could not query a mesh label"
+            call DMHasLabel(dm, trim(LABELS(l)), has_label, ierr)
+            call check_status(ierr, "PETSc could not query a mesh label")
             labelled = merge(1_int32, 0_int32, has_label .eqv. PETSC_TRUE)
             call world%compute_global_max(labelled, ierr)
-            if (ierr /= 0) error stop "MPI could not agree on the mesh labels"
+            call check_status(ierr, "MPI could not agree on the mesh labels")
             if (labelled == 0) cycle
             call DMCreateLabel(plane, trim(LABELS(l)), ierr)
+            call check_status(ierr, "PETSc could not create a label on the rebuilt mesh")
             if (has_label .neqv. PETSC_TRUE) cycle
             select case (l)
             case (1)
-                do point = c_start, c_end - 1
-                    call DMGetLabelValue(self%dm, trim(LABELS(l)), point, value, ierr)
-                    if (value >= 0) call DMSetLabelValue(plane, trim(LABELS(l)), numbers(point), value, ierr)
-                end do
+                call carry_cell_label(dm, plane, trim(LABELS(l)), numbers)
             case (2)
-                do point = f_start, f_end - 1
-                    call DMGetLabelValue(self%dm, trim(LABELS(l)), point, value, ierr)
-                    if (value < 0) cycle
-                    call DMPlexGetCone(self%dm, point, cone, ierr)
-                    ends = cone(1:2) - v_start + new_v_start
-                    call DMPlexRestoreCone(self%dm, point, cone, ierr)
-                    call DMPlexGetJoin(plane, 2, ends, join_size, join, ierr)
-                    if (ierr /= 0 .or. join_size /= 1) error stop "A labelled facet has no edge in the rebuilt mesh"
-                    call DMSetLabelValue(plane, trim(LABELS(l)), join(1), value, ierr)
-                    call DMPlexRestoreJoin(plane, 2, ends, join_size, join, ierr)
-                end do
+                call carry_face_label(dm, plane, trim(LABELS(l)), vertex_shift)
             case (3)
-                do point = v_start, v_end - 1
-                    call DMGetLabelValue(self%dm, trim(LABELS(l)), point, value, ierr)
-                    if (value >= 0) call DMSetLabelValue(plane, trim(LABELS(l)), point - v_start + new_v_start, &
-                                                         value, ierr)
-                end do
+                call carry_vertex_label(dm, plane, trim(LABELS(l)), vertex_shift)
             end select
-            if (ierr /= 0) error stop "PETSc could not carry a label to the rebuilt mesh"
         end do
+    end subroutine carry_labels
 
-        call DMDestroy(self%dm, ierr)
-        self%dm = plane
-    end subroutine convert_to_plane
+    !> Carry a label of the cells over to the rebuilt mesh.
+    subroutine carry_cell_label(dm, plane, name, numbers)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        DM, intent(inout) :: plane
+        character(len=*), intent(in) :: name
+        !> Where each cell of the mesh as read is in the rebuilt one
+        PetscInt, allocatable, intent(in) :: numbers(:)
+
+        PetscInt :: point, value
+        PetscErrorCode :: ierr
+
+        do point = lbound(numbers, 1), ubound(numbers, 1)
+            call DMGetLabelValue(dm, name, point, value, ierr)
+            call check_status(ierr, "PETSc could not read a mesh label")
+            if (value < 0) cycle
+            call DMSetLabelValue(plane, name, numbers(point), value, ierr)
+            call check_status(ierr, "PETSc could not carry a label to the rebuilt mesh")
+        end do
+    end subroutine carry_cell_label
+
+    !> Carry a label of the edges over to the rebuilt mesh, by the edge's two vertices.
+    subroutine carry_face_label(dm, plane, name, vertex_shift)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        DM, intent(inout) :: plane
+        character(len=*), intent(in) :: name
+        !> How far the rebuilt mesh moves the vertex numbers
+        PetscInt, intent(in) :: vertex_shift
+
+        PetscInt, pointer :: cone(:), join(:)
+        PetscInt :: f_start, f_end, point, value, join_size, ends(2)
+        PetscErrorCode :: ierr
+
+        call DMPlexGetHeightStratum(dm, 1, f_start, f_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh edges")
+        do point = f_start, f_end - 1
+            call DMGetLabelValue(dm, name, point, value, ierr)
+            call check_status(ierr, "PETSc could not read a mesh label")
+            if (value < 0) cycle
+            call DMPlexGetCone(dm, point, cone, ierr)
+            if (ierr /= 0) error stop "PETSc could not read the vertices of an edge"
+            ends = cone(1:2) + vertex_shift
+            call DMPlexRestoreCone(dm, point, cone, ierr)
+            call check_status(ierr, "PETSc could not release the vertices of an edge")
+            call DMPlexGetJoin(plane, 2, ends, join_size, join, ierr)
+            if (ierr /= 0) error stop "PETSc could not find an edge in the rebuilt mesh"
+            if (join_size /= 1) error stop "A labelled facet has no edge in the rebuilt mesh"
+            call DMSetLabelValue(plane, name, join(1), value, ierr)
+            call check_status(ierr, "PETSc could not carry a label to the rebuilt mesh")
+            call DMPlexRestoreJoin(plane, 2, ends, join_size, join, ierr)
+            call check_status(ierr, "PETSc could not release an edge of the rebuilt mesh")
+        end do
+    end subroutine carry_face_label
+
+    !> Carry a label of the vertices over to the rebuilt mesh.
+    subroutine carry_vertex_label(dm, plane, name, vertex_shift)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        DM, intent(inout) :: plane
+        character(len=*), intent(in) :: name
+        !> How far the rebuilt mesh moves the vertex numbers
+        PetscInt, intent(in) :: vertex_shift
+
+        PetscInt :: v_start, v_end, point, value
+        PetscErrorCode :: ierr
+
+        call DMPlexGetDepthStratum(dm, 0, v_start, v_end, ierr)
+        call check_status(ierr, "PETSc could not report the mesh vertices")
+        do point = v_start, v_end - 1
+            call DMGetLabelValue(dm, name, point, value, ierr)
+            call check_status(ierr, "PETSc could not read a mesh label")
+            if (value < 0) cycle
+            call DMSetLabelValue(plane, name, point + vertex_shift, value, ierr)
+            call check_status(ierr, "PETSc could not carry a label to the rebuilt mesh")
+        end do
+    end subroutine carry_vertex_label
 
     !> Stop on a mesh whose coordinates PETSc cannot hold continuously.
     !>
@@ -372,23 +565,24 @@ contains
         ! Every query is checked: a mesh this routine cannot inspect must not be
         ! waved through, since being waved through is what lets a broken one run.
         call DMGetCoordinateSection(self%dm, section, ierr)
-        if (ierr /= 0) error stop "PETSc could not report where the mesh keeps its coordinates"
+        call check_status(ierr, "PETSc could not report where the mesh keeps its coordinates")
         call DMGetCoordinateDim(self%dm, coord_dim, ierr)
-        if (ierr /= 0 .or. coord_dim <= 0) error stop "PETSc could not report the coordinate dimension"
+        call check_status(ierr, "PETSc could not report the coordinate dimension")
+        if (coord_dim <= 0) error stop "PETSc could not report the coordinate dimension"
         call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
-        if (ierr /= 0) error stop "PETSc could not report the mesh vertices"
+        call check_status(ierr, "PETSc could not report the mesh vertices")
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
-        if (ierr /= 0) error stop "PETSc could not report the mesh cells"
+        call check_status(ierr, "PETSc could not report the mesh cells")
         if (c_end <= c_start .or. v_end <= v_start) return
 
         ! Coordinates on the vertices mean the set is continuous, which is what
         ! every supported mesh gives.
         call PetscSectionGetDof(section, v_start, dof, ierr)
-        if (ierr /= 0) error stop "PETSc could not report the coordinates held on a vertex"
+        call check_status(ierr, "PETSc could not report the coordinates held on a vertex")
         if (dof > 0) return
 
         call PetscSectionGetDof(section, c_start, dof, ierr)
-        if (ierr /= 0) error stop "PETSc could not report the coordinates held on a cell"
+        call check_status(ierr, "PETSc could not report the coordinates held on a cell")
         nodes_on_cell = dof/coord_dim
 
         write (*, '(A)') "This mesh cannot be read with a continuous set of nodes:"
@@ -409,15 +603,18 @@ contains
 
         if (.not. self%loaded) return
         call DMDestroy(self%dm, ierr)
+        call check_status(ierr, "PETSc could not release the mesh")
         self%loaded = .false.
     end subroutine destroy_mesh_plex
 
-    function get_dm_mesh_plex(self) result(dm)
+    !> The C handle of the DM, which the mesh keeps owning.
+    function get_handle_mesh_plex(self) result(handle)
         implicit none (type, external)
         class(type_mesh_plex), intent(in) :: self
-        DM :: dm
-        dm = self%dm
-    end function get_dm_mesh_plex
+        type(c_ptr) :: handle
+
+        handle = transfer(self%dm%v, c_null_ptr)
+    end function get_handle_mesh_plex
 
     !> Vertices and cells of this rank's part of the mesh.
     subroutine get_size_mesh_plex(self, num_nodes, num_cells)

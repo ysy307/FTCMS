@@ -24,7 +24,7 @@ contains
         class(type_bc_data_dynamic), intent(inout) :: self
         real(real64), intent(in) :: new_values(:)
 
-        self%current_buffer = new_values
+        call allocate_array(self%current_buffer, new_values)
     end subroutine update_data_bc_data_dynamic
 
     module pure subroutine get_data_bc_data_dynamic(self, current_time, values)

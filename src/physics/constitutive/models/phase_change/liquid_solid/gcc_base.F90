@@ -45,7 +45,7 @@ contains
     ! Holder Wrapper Methods
     ! --------------------------------------------------------------------------
 
-    module subroutine calc_holder(self, state, suction)
+    pure module subroutine calc_holder(self, state, suction)
         implicit none (type, external)
         class(holder_gccs), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -57,7 +57,7 @@ contains
         end if
     end subroutine calc_holder
 
-    module subroutine deriv_temperature_holder(self, state, deriv)
+    pure module subroutine deriv_temperature_holder(self, state, deriv)
         implicit none (type, external)
         class(holder_gccs), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -69,7 +69,7 @@ contains
         end if
     end subroutine deriv_temperature_holder
 
-    module subroutine deriv_pressure_holder(self, state, deriv)
+    pure module subroutine deriv_pressure_holder(self, state, deriv)
         implicit none (type, external)
         class(holder_gccs), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -81,7 +81,7 @@ contains
         end if
     end subroutine deriv_pressure_holder
 
-    module subroutine calc_with_slopes_holder(self, state, suction, dsuction_dP, dsuction_dT)
+    pure module subroutine calc_with_slopes_holder(self, state, suction, dsuction_dP, dsuction_dT)
         implicit none (type, external)
         class(holder_gccs), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -96,7 +96,7 @@ contains
         end if
     end subroutine calc_with_slopes_holder
 
-    module subroutine calc_with_slopes_abst_gcc(self, state, suction, dsuction_dP, dsuction_dT)
+    pure module subroutine calc_with_slopes_abst_gcc(self, state, suction, dsuction_dP, dsuction_dT)
         implicit none (type, external)
         class(abst_gcc), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -127,15 +127,17 @@ contains
     ! Non-Segregation Implementation
     ! ==========================================================================
 
-    module subroutine calc_gcc_nonseg(self, state, suction)
+    pure module subroutine calc_gcc_nonseg(self, state, suction)
         implicit none (type, external)
         class(type_gcc_non_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction
 
+        logical :: usable
         real(real64) :: temperature_K, rho_water
 
-        if (.not. self%nonseg_state(state, temperature_K, rho_water)) then
+        call self%nonseg_state(state, temperature_K, rho_water, usable)
+        if (.not. usable) then
             suction = 0.0_real64
             return
         end if
@@ -146,18 +148,20 @@ contains
     end subroutine calc_gcc_nonseg
 
     !> The suction and both its slopes from one reading of the state.
-    module subroutine calc_with_slopes_gcc_nonseg(self, state, suction, dsuction_dP, dsuction_dT)
+    pure module subroutine calc_with_slopes_gcc_nonseg(self, state, suction, dsuction_dP, dsuction_dT)
         implicit none (type, external)
         class(type_gcc_non_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction, dsuction_dP, dsuction_dT
 
+        logical :: usable
         real(real64) :: temperature_K, rho_water, drho_dP, drho_dT, slopes(2), same
 
         suction = 0.0_real64
         dsuction_dP = 0.0_real64
         dsuction_dT = 0.0_real64
-        if (.not. self%nonseg_state(state, temperature_K, rho_water)) return
+        call self%nonseg_state(state, temperature_K, rho_water, usable)
+        if (.not. usable) return
         call self%calc_drho_water_dP(state, drho_dP)
         call self%calc_drho_water_dT(state, drho_dT)
         call FREEZING_SUCTION%evaluate(lf, Tf0_K, max(temperature_K, 1.0_real64), rho_water, suction)
@@ -170,31 +174,34 @@ contains
 
     !> The absolute temperature and the liquid density the non-segregated
     !> suction is evaluated at, and whether they are usable.
-    module logical function nonseg_state(self, state, temperature_K, rho_water)
+    pure module subroutine nonseg_state(self, state, temperature_K, rho_water, usable)
         implicit none (type, external)
         class(type_gcc_non_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: temperature_K, rho_water
+        logical, intent(inout) :: usable
 
         real(real64) :: temperature
 
         call state%get(temperature=temperature)
         call self%shift_temperature_absolute(temperature, temperature_K)
         call self%calc_rho_water(state, rho_water)
-        nonseg_state = ieee_is_finite(temperature) .and. ieee_is_finite(temperature_K) .and. &
+        usable = ieee_is_finite(temperature) .and. ieee_is_finite(temperature_K) .and. &
                        ieee_is_finite(rho_water) .and. abs(rho_water) <= MAX_REASONABLE_DENSITY
-    end function nonseg_state
+    end subroutine nonseg_state
 
-    module subroutine deriv_temp_gcc_nonseg(self, state, suction_derivative)
+    pure module subroutine deriv_temp_gcc_nonseg(self, state, suction_derivative)
         implicit none (type, external)
         class(type_gcc_non_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction_derivative
 
+        logical :: usable
         real(real64) :: temperature_K, rho_water, drho_dT, suction, dsuction(1)
 
         suction_derivative = 0.0_real64
-        if (.not. self%nonseg_state(state, temperature_K, rho_water)) return
+        call self%nonseg_state(state, temperature_K, rho_water, usable)
+        if (.not. usable) return
         ! Below 1 K the suction is held at its 1 K value.
         if (temperature_K <= 1.0_real64) return
         ! The liquid density is a function of the temperature too.
@@ -204,16 +211,18 @@ contains
         suction_derivative = dsuction(1)
     end subroutine deriv_temp_gcc_nonseg
 
-    module subroutine deriv_pres_gcc_nonseg(self, state, suction_derivative)
+    pure module subroutine deriv_pres_gcc_nonseg(self, state, suction_derivative)
         implicit none (type, external)
         class(type_gcc_non_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction_derivative
 
+        logical :: usable
         real(real64) :: temperature_K, rho_water, drho_dP, suction, dsuction(1)
 
         suction_derivative = 0.0_real64
-        if (.not. self%nonseg_state(state, temperature_K, rho_water)) return
+        call self%nonseg_state(state, temperature_K, rho_water, usable)
+        if (.not. usable) return
         ! The pressure reaches the suction only through the liquid density,
         ! which is held at atmospheric pressure for a negative gauge pressure.
         call self%calc_drho_water_dP(state, drho_dP)
@@ -228,10 +237,12 @@ contains
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction_derivative
 
+        logical :: usable
         real(real64) :: temperature_K, rho_water
 
         suction_derivative = 0.0_real64
-        if (.not. self%nonseg_state(state, temperature_K, rho_water)) return
+        call self%nonseg_state(state, temperature_K, rho_water, usable)
+        if (.not. usable) return
         suction_derivative = lf * rho_water / max(temperature_K, 1.0_real64)**2
     end subroutine deriv2_temp_gcc_nonseg
 
@@ -249,49 +260,54 @@ contains
     ! Segregation Implementation
     ! ==========================================================================
 
-    module subroutine calc_gcc_seg(self, state, suction)
+    pure module subroutine calc_gcc_seg(self, state, suction)
         implicit none (type, external)
         class(type_gcc_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction
 
+        logical :: usable
         real(real64) :: temperature, pressure, temperature_K, rho_water, rho_ice
 
         suction = 0.0_real64
-        if (.not. self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice)) return
+        call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
+        if (.not. usable) return
         if (temperature > Tf0) return
         call FREEZING_SUCTION_SEGREGATION%evaluate(lf, Tf0_K, pressure, max(temperature_K, 1.0_real64), rho_water, rho_ice, &
                                                    suction)
     end subroutine calc_gcc_seg
 
     !> The state the segregated suction is evaluated at, and whether it is usable.
-    module logical function seg_state(self, state, temperature, pressure, temperature_K, rho_water, rho_ice)
+    pure module subroutine seg_state(self, state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
         implicit none (type, external)
         class(type_gcc_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: temperature, pressure, temperature_K, rho_water, rho_ice
+        logical, intent(inout) :: usable
 
         call state%get(temperature=temperature)
         call state%get(pressure=pressure)
         call self%shift_temperature_absolute(temperature, temperature_K)
         call self%calc_rho_water(state, rho_water)
         call self%calc_rho_ice(state, rho_ice)
-        seg_state = ieee_is_finite(temperature) .and. ieee_is_finite(temperature_K) .and. &
+        usable = ieee_is_finite(temperature) .and. ieee_is_finite(temperature_K) .and. &
                     ieee_is_finite(pressure) .and. ieee_is_finite(rho_water) .and. ieee_is_finite(rho_ice) .and. &
                     abs(rho_water) <= MAX_REASONABLE_DENSITY .and. abs(rho_ice) <= MAX_REASONABLE_DENSITY
-    end function seg_state
+    end subroutine seg_state
 
-    module subroutine deriv_temp_gcc_seg(self, state, suction_derivative)
+    pure module subroutine deriv_temp_gcc_seg(self, state, suction_derivative)
         implicit none (type, external)
         class(type_gcc_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction_derivative
 
+        logical :: usable
         real(real64) :: temperature, pressure, temperature_K, rho_water, rho_ice
         real(real64) :: drho_water_dT, drho_ice_dT, suction, dsuction(1)
 
         suction_derivative = 0.0_real64
-        if (.not. self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice)) return
+        call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
+        if (.not. usable) return
         if (temperature > Tf0 .or. temperature_K <= 1.0_real64) return
         call self%calc_drho_water_dT(state, drho_water_dT)
         call self%calc_drho_ice_dT(state, drho_ice_dT)
@@ -301,18 +317,20 @@ contains
         suction_derivative = dsuction(1)
     end subroutine deriv_temp_gcc_seg
 
-    module subroutine deriv_pres_gcc_seg(self, state, suction_derivative)
+    pure module subroutine deriv_pres_gcc_seg(self, state, suction_derivative)
         implicit none (type, external)
         class(type_gcc_segregation), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction_derivative
 
+        logical :: usable
         real(real64) :: temperature, pressure, temperature_K, rho_water, rho_ice
         real(real64) :: drho_water_dP, drho_ice_dP, suction, dsuction(1)
 
         ! Nonzero only in the frozen state: the suction is fixed at 0 when unfrozen.
         suction_derivative = 0.0_real64
-        if (.not. self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice)) return
+        call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
+        if (.not. usable) return
         if (temperature > Tf0) return
         call self%calc_drho_water_dP(state, drho_water_dP)
         call self%calc_drho_ice_dP(state, drho_ice_dP)
@@ -328,10 +346,12 @@ contains
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: suction_derivative
 
+        logical :: usable
         real(real64) :: temperature, pressure, temperature_K, rho_water, rho_ice
 
         suction_derivative = 0.0_real64
-        if (.not. self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice)) return
+        call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
+        if (.not. usable) return
         if (temperature <= Tf0) suction_derivative = lf * rho_ice / max(temperature_K, 1.0_real64)**2
     end subroutine deriv2_temp_gcc_seg
 
@@ -341,10 +361,12 @@ contains
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv
 
+        logical :: usable
         real(real64) :: temperature, pressure, temperature_K, rho_water, rho_ice
 
         deriv = 0.0_real64
-        if (.not. self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice)) return
+        call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
+        if (.not. usable) return
         if (temperature <= Tf0) deriv = rho_ice / rho_water
     end subroutine deriv_pressure_ice_water_seg
 

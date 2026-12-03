@@ -25,7 +25,12 @@ submodule(physics_governing_weak_form) weak_form_advection
 
 contains
 
-    module procedure add_advection_residual
+    pure module subroutine add_advection_residual(self, state, f0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        type(type_point_state), intent(in) :: state
+        real(real64), intent(inout) :: f0(:)
+
         type(type_advection_point) :: point
 
         call read_advection_point(self, state, point)
@@ -33,12 +38,18 @@ contains
             f0(heat%potential) = f0(heat%potential) &
                                  + point%capacity*dot_product(point%flux, state%gradients(:, tangent_temperature))*heat%row_scale
         end associate
-    end procedure add_advection_residual
+    end subroutine add_advection_residual
 
     !> \(\partial f_0/\partial(\nabla T)=C_l(\mathbf q_l+(\partial\mathbf q_l/\partial\nabla T)^T\nabla T)\),
     !> and \(\partial f_0/\partial\mathbf q_l=C_l\nabla T\) of a flux unknown or
     !> \(\partial f_0/\partial(\nabla p_w)=C_l(\partial\mathbf q_l/\partial\nabla p_w)^T\nabla T\).
-    module procedure add_advection_jacobian
+    pure module subroutine add_advection_jacobian(self, state, g0, g1)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: self
+        type(type_point_state), intent(in) :: state
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+
         type(type_advection_point) :: point
         real(real64) :: weight
         integer(int32) :: d, w
@@ -64,12 +75,12 @@ contains
                                                          + weight*gradient(d)*water%flux_scale
             end do
         end associate
-    end procedure add_advection_jacobian
+    end subroutine add_advection_jacobian
 
     !> Add what the heat row's \(f_0\) gets from \(\nabla v\), given its slope in it.
-    subroutine add_gradient_slope(self, w, state, slope, g0, g1)
+    pure subroutine add_gradient_slope(self, w, state, slope, g0, g1)
         implicit none (type, external)
-        class(type_weak_form), intent(in) :: self
+        class(type_law_layout), intent(in) :: self
         !> The law whose potential is \(v\).
         integer(int32), intent(in) :: w
         type(type_point_state), intent(in) :: state
@@ -96,9 +107,9 @@ contains
     end subroutine add_gradient_slope
 
     !> The flux, its slopes and \(C_l\) at one point, from the closure the point holds.
-    subroutine read_advection_point(self, state, point)
+    pure subroutine read_advection_point(self, state, point)
         implicit none (type, external)
-        class(type_weak_form), intent(in) :: self
+        class(type_law_layout), intent(in) :: self
         type(type_point_state), intent(in) :: state
         type(type_advection_point), intent(inout) :: point
 

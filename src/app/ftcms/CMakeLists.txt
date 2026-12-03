@@ -8,6 +8,7 @@ add_library(SOLVER_FTCMS STATIC)
 # ------------------------------------------------------------
 target_sources(SOLVER_FTCMS PRIVATE
     ftcms_interface.F90
+    ftcms_discretization.F90
     ftcms_setup.F90
     ftcms_step.F90
     ftcms_output.F90

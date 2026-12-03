@@ -47,7 +47,7 @@ module materials_density
     end type abst_den
 
     abstract interface
-        subroutine abst_calc_den_gp(self, state, density)
+        pure subroutine abst_calc_den_gp(self, state, density)
             import :: abst_den, type_state, type_iapws97, type_iapws06, real64
             implicit none (type, external)
             class(abst_den), intent(in) :: self
@@ -62,7 +62,7 @@ module materials_density
     end type type_den_1phase
 
     interface
-        module subroutine calc_den_gp_1phase(self, state, density)
+        pure module subroutine calc_den_gp_1phase(self, state, density)
             implicit none (type, external)
             class(type_den_1phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -76,7 +76,7 @@ module materials_density
     end type type_den_2phase
 
     interface
-        module subroutine calc_den_gp_2phase(self, state, density)
+        pure module subroutine calc_den_gp_2phase(self, state, density)
             implicit none (type, external)
             class(type_den_2phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -90,7 +90,7 @@ module materials_density
     end type type_den_3phase
 
     interface
-        module subroutine calc_den_gp_3phase(self, state, density)
+        pure module subroutine calc_den_gp_3phase(self, state, density)
             implicit none (type, external)
             class(type_den_3phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -104,7 +104,7 @@ module materials_density
     end type type_den_4phase
 
     interface
-        module subroutine calc_den_gp_4phase(self, state, density)
+        pure module subroutine calc_den_gp_4phase(self, state, density)
             implicit none (type, external)
             class(type_den_4phase), intent(in) :: self
             type(type_state), intent(in) :: state
@@ -116,7 +116,7 @@ module materials_density
     ! Function interfaces for density calculation
     ! ------------------------------------------------------------------------------
     interface
-        module subroutine calc_den_2(density_soil, phi_soil, &
+        pure module subroutine calc_den_2(density_soil, phi_soil, &
                                      density_water, phi_water, density)
             implicit none (type, external)
             real(real64), intent(in) :: density_soil
@@ -127,7 +127,7 @@ module materials_density
 
         end subroutine calc_den_2
 
-        module subroutine calc_den_3(density_soil, phi_soil, &
+        pure module subroutine calc_den_3(density_soil, phi_soil, &
                                      density_water, phi_water, &
                                      density_ice, phi_ice, density)
             implicit none (type, external)
@@ -141,7 +141,7 @@ module materials_density
 
         end subroutine calc_den_3
 
-        module subroutine calc_den_4(density_soil, phi_soil, &
+        pure module subroutine calc_den_4(density_soil, phi_soil, &
                                      density_water, phi_water, &
                                      density_ice, phi_ice, &
                                      density_vapor, phi_vapor, density)
@@ -162,7 +162,7 @@ module materials_density
 contains
 
     !> `calc` of the model this holder holds.
-    subroutine calc_holder_dens(self, state, density)
+    pure subroutine calc_holder_dens(self, state, density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -172,7 +172,7 @@ contains
     end subroutine calc_holder_dens
 
     !> `get_solid` of the model this holder holds.
-    subroutine get_solid_holder_dens(self, solid)
+    pure subroutine get_solid_holder_dens(self, solid)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         real(real64), intent(inout) :: solid
@@ -181,7 +181,7 @@ contains
     end subroutine get_solid_holder_dens
 
     !> `calc_drho_water_dT` of the model this holder holds.
-    subroutine calc_drho_water_dT_holder_dens(self, state, deriv_density)
+    pure subroutine calc_drho_water_dT_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -191,7 +191,7 @@ contains
     end subroutine calc_drho_water_dT_holder_dens
 
     !> `calc_drho_water_dP` of the model this holder holds.
-    subroutine calc_drho_water_dP_holder_dens(self, state, deriv_density)
+    pure subroutine calc_drho_water_dP_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -201,7 +201,7 @@ contains
     end subroutine calc_drho_water_dP_holder_dens
 
     !> `calc_drho_ice_dT` of the model this holder holds.
-    subroutine calc_drho_ice_dT_holder_dens(self, state, deriv_density)
+    pure subroutine calc_drho_ice_dT_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -211,7 +211,7 @@ contains
     end subroutine calc_drho_ice_dT_holder_dens
 
     !> `calc_drho_ice_dP` of the model this holder holds.
-    subroutine calc_drho_ice_dP_holder_dens(self, state, deriv_density)
+    pure subroutine calc_drho_ice_dP_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state

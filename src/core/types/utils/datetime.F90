@@ -96,60 +96,26 @@ contains
         character(len=1) :: sig
 
         if (present(stat)) stat = 0
-        length = len_trim(iso_str)
-
-        ! 1. Validate format
         if (.not. self%is_iso(iso_str)) then
             if (present(stat)) stat = -1
             return
         end if
-
-        ! 2. Reset defaults
+        length = len_trim(iso_str)
         self%hour = 0
         self%minute = 0
         self%second = 0
         self%millisecond = 0
         self%timezone_offset = 0
 
-        ! 3. Parse components based on string length
-        ! Date: YYYY-MM-DD
+        ! YYYY-MM-DD, then hh:mm, ss and a zone, Z or +/-HH:MM, as far as the string goes.
         read (iso_str(1:10), '(i4, 1x, i2, 1x, i2)', iostat=ios) self%year, self%month, self%day
-        if (ios /= 0) then
-            if (present(stat)) stat = ios
-            return
-        end if
-
-        ! Time: hh:mm
-        if (length >= 16) then
-            read (iso_str(12:16), '(i2, 1x, i2)', iostat=ios) self%hour, self%minute
-            if (ios /= 0) then
-                if (present(stat)) stat = ios
-                return
-            end if
-        end if
-
-        ! Seconds: ss
-        if (length >= 19) then
-            read (iso_str(18:19), '(i2)', iostat=ios) self%second
-            if (ios /= 0) then
-                if (present(stat)) stat = ios
-                return
-            end if
-        end if
-
-        ! Timezone Offset: Z or +/-HH:MM
-        if (index(iso_str, 'Z') > 0) then
-            self%timezone_offset = 0
-        else if (length >= 25) then
+        if (ios == 0 .and. length >= 16) read (iso_str(12:16), '(i2, 1x, i2)', iostat=ios) self%hour, self%minute
+        if (ios == 0 .and. length >= 19) read (iso_str(18:19), '(i2)', iostat=ios) self%second
+        if (ios == 0 .and. index(iso_str, 'Z') == 0 .and. length >= 25) then
             read (iso_str(20:25), '(a1, i2, 1x, i2)', iostat=ios) sig, tzh, tzm
-            if (ios == 0) then
-                self%timezone_offset = tzh * 60 + tzm
-                if (sig == '-') self%timezone_offset = -self%timezone_offset
-            else
-                if (present(stat)) stat = ios
-                return
-            end if
+            if (ios == 0) self%timezone_offset = merge(-1_int32, 1_int32, sig == '-')*(tzh*60 + tzm)
         end if
+        if (present(stat)) stat = ios
     end subroutine set_from_iso_string
 
     !> Sets components using the system clock.
@@ -183,55 +149,34 @@ contains
         !> Result flag
         logical :: is_iso
 
-        integer(int32) :: length, ios, y, m, d, h, n, s
-        character(len=1) :: sep_t, sep_z
+        integer(int32) :: length
 
-        is_iso = .false.
+        ! YYYY-MM-DD, then T or a blank, hh:mm, :ss and a zone, each one only as far as the string goes.
         length = len_trim(iso_str)
-        if (length < 10) return
-
-        ! YYYY-MM-DD
-        if (iso_str(5:5) /= '-' .or. iso_str(8:8) /= '-') return
-        read (iso_str(1:4), '(i4)', iostat=ios) y
-        if (ios /= 0) return
-        read (iso_str(6:7), '(i2)', iostat=ios) m
-        if (ios /= 0 .or. m < 1 .or. m > 12) return
-        read (iso_str(9:10), '(i2)', iostat=ios) d
-        if (ios /= 0 .or. d < 1 .or. d > 31) return
-
-        if (length == 10) then
-            is_iso = .true.
-            return
-        end if
-
-        ! Time Part (T)
-        sep_t = iso_str(11:11)
-        if (sep_t /= 'T' .and. sep_t /= ' ') return
-
-        ! hh:mm
-        if (length >= 16) then
-            if (iso_str(14:14) /= ':') return
-            read (iso_str(12:13), '(i2)', iostat=ios) h
-            if (ios /= 0 .or. h < 0 .or. h > 23) return
-            read (iso_str(15:16), '(i2)', iostat=ios) n
-            if (ios /= 0 .or. n < 0 .or. n > 59) return
-        end if
-
-        ! ss
-        if (length >= 19) then
-            if (iso_str(17:17) /= ':') return
-            read (iso_str(18:19), '(i2)', iostat=ios) s
-            if (ios /= 0 .or. s < 0 .or. s > 59) return
-        end if
-
-        ! Timezone Suffix
-        if (length > 19) then
-            sep_z = iso_str(20:20)
-            if (sep_z /= 'Z' .and. sep_z /= '+' .and. sep_z /= '-') return
-        end if
-
-        is_iso = .true.
+        is_iso = length >= 10
+        if (.not. is_iso) return
+        is_iso = iso_str(5:5) == '-' .and. iso_str(8:8) == '-' .and. reads_in(iso_str(1:4), -9999_int32, 9999_int32) &
+                 .and. reads_in(iso_str(6:7), 1_int32, 12_int32) .and. reads_in(iso_str(9:10), 1_int32, 31_int32)
+        if (length == 10 .or. .not. is_iso) return
+        is_iso = scan(iso_str(11:11), 'T ') == 1
+        if (length >= 16) is_iso = is_iso .and. iso_str(14:14) == ':' .and. reads_in(iso_str(12:13), 0_int32, 23_int32) &
+                                   .and. reads_in(iso_str(15:16), 0_int32, 59_int32)
+        if (length >= 19) is_iso = is_iso .and. iso_str(17:17) == ':' .and. reads_in(iso_str(18:19), 0_int32, 59_int32)
+        if (length > 19) is_iso = is_iso .and. scan(iso_str(20:20), 'Z+-') == 1
     end function is_iso_string_datetime
+
+    !> Whether a few digits read as an integer from `low` to `high`.
+    pure logical function reads_in(text, low, high)
+        implicit none (type, external)
+        character(len=*), intent(in) :: text
+        integer(int32), intent(in) :: low, high
+
+        integer(int32) :: value, ios
+
+        read (text, '(i10)', iostat=ios) value
+        reads_in = ios == 0
+        if (reads_in) reads_in = value >= low .and. value <= high
+    end function reads_in
 
     !> Outputs the state as a full ISO 8601 string.
     function format_iso_datetime(self) result(formatted_strings)
@@ -261,7 +206,7 @@ contains
     end function format_iso_datetime
 
     !> Returns components via arguments.
-    subroutine get_datetime_components(self, y, m, d, h, min, sec, tz)
+    pure subroutine get_datetime_components(self, y, m, d, h, min, sec, tz)
         implicit none (type, external)
         !> The type_datetime instance
         class(type_datetime), intent(in) :: self
