@@ -479,10 +479,10 @@ def seeping(form: str, base: float) -> dict:
                                                                       "values": [base]}
     case["Conditions.json"]["initial_conditions.hydraulic.value"] = base
     case = steady(case)
-    # In one step, so long that what the dry column still stores is no flux: a step of the bounded solve that starts at
-    # its solution does not get its residual below round-off.
+    # So long that what the dry column still stores is no flux. The late steps of the bounded solve start at its
+    # solution.
     case["Conditions.json"]["time_controls.simulation_period"]["end"] = 1.0e14
-    case["Conditions.json"]["time_controls.time_stepping"] |= {"initial_step": 1.0e14, "max_step": 1.0e14}
+    case["Conditions.json"]["time_controls.time_stepping"]["max_step"] = 1.0e14
     interval = {"unit": "second", "value": 1.0e14}
     case["Output.json"] |= {"history_output.output_interval": interval, "field_output.output_interval": interval}
     return observed(case, ["pressure", "water_flux", "hydraulic_conductivity"], [(0.04, z) for z in CENTRES])

@@ -848,14 +848,18 @@ contains
         call insert_prefixed_options(petsc_options)
         write (count, '(i0)') max_iterations
         if (max_iterations > 0) call set_default_option("-"//SOLVER_PREFIX//"snes_max_it", trim(count))
-        if (self%num_seepage > 0 .and. self%field_numbers(ROLE_FACE, PHYSICS_TYPES_HYDRAULIC) >= 0) then
-            ! Seepage faces are bounds on the pressure: a variational inequality. The reduced-space method takes a
-            ! bound as active by the row of the unknown it holds, and the row of a face unknown of a law whose flux is
-            ! an unknown does not hold it: the semismooth method needs no such row.
-            call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonssls")
-        else if (self%num_seepage > 0) then
-            ! Seepage faces are bounds on the pressure: a variational inequality.
-            call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonrsls")
+        if (self%num_seepage > 0) then
+            ! Seepage faces are bounds on the pressure: a variational inequality. Its own convergence test has no test
+            ! of the step length, so a step that starts at its solution never gets its residual below rtol times a
+            ! residual that is already round-off.
+            call set_default_option("-"//SOLVER_PREFIX//"snes_convergence_test", "default")
+            if (self%field_numbers(ROLE_FACE, PHYSICS_TYPES_HYDRAULIC) >= 0) then
+                ! The reduced-space method takes a bound as active by the row of the unknown it holds, and the row of
+                ! a face unknown of a law whose flux is an unknown does not hold it: the semismooth method needs none.
+                call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonssls")
+            else
+                call set_default_option("-"//SOLVER_PREFIX//"snes_type", "vinewtonrsls")
+            end if
         else
             call set_default_option("-"//SOLVER_PREFIX//"snes_linesearch_type", "nleqerr")
         end if
