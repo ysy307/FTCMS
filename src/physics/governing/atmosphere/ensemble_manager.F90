@@ -8,6 +8,8 @@ module physics_governing_atmosphere_ensemble
     public :: type_ensemble_manager
 
     real(real64), parameter :: pi_atm = 3.14159265358979323846_real64
+    !> The seed of the perturbations: the ranks each hold the same ensemble, and a run is repeatable.
+    integer(int32), parameter :: ENSEMBLE_SEED = 20261204
 
     !> Single atmospheric state on a 1D vertical column.
     type :: type_atmos_state
@@ -94,9 +96,11 @@ contains
         real(real64), intent(in) :: max_height
         integer(int32), intent(in) :: num_nodes
 
-        integer(int32) :: k
+        integer(int32) :: k, seed_size
         real(real64), allocatable :: z_nodes(:)
 
+        call random_seed(size=seed_size)
+        call random_seed(put=[(ENSEMBLE_SEED + k, k=1, seed_size)])
         self%n_members  = size
         self%n_nodes    = num_nodes
         self%max_height = max_height
@@ -158,7 +162,6 @@ contains
 
         ! One random scalar per member per variable, applied uniformly to all nodes.
         ! This creates perfect vertical correlation so ETKF can propagate obs information.
-        call random_seed()
         do k = 1, self%n_members
             call random_normal_atm(rn)
             self%members(k)%T(:) = self%members(k)%T(:) + sigma_T * rn
