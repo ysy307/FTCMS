@@ -210,6 +210,7 @@ set(FTCMS_VERIFICATION_CASES
     jacobian_lagrange_enriched
     jacobian_volume_local
     jacobian_onset_discontinuous
+    jacobian_warm_discontinuous
     jacobian_drained_discontinuous
     penalty_differs
     reduced_basis_differs
@@ -255,6 +256,7 @@ set(FTCMS_VERIFICATION_CASES
     seepage_forms
     seepage_cells
     seepage_triangles
+    seepage_table
     exchanging_water_forms
     exchanging_water_cells
     exchanging_water_triangles
@@ -271,6 +273,54 @@ set(FTCMS_VERIFICATION_CASES
     jacobian_exchange_discontinuous_discontinuous_seepage
     jacobian_exchange_local_local_seepage
     jacobian_exchange_enriched_mixed_seepage
+    order_heat_hybridized
+    order_heat_hybridized_1
+    order_heat_hybridized_tau
+    order_water_hybridized
+    order_water_hybridized_1
+    order_water_hybridized_tau
+    cells_hybridized
+    cells_hybridized_1
+    cells_hybridized_tau
+    hybridized_layers
+    hybridized_layers_bdm
+    hybridized_frozen
+    hybridized_carried
+    hybridized_seepage
+    hybridized_exchanging
+    seepage_hybridized
+    hybridized_penalty_differs
+    jacobian_hybridized_hybridized
+    jacobian_hybridized_tau_hybridized_tau
+    jacobian_discontinuous_hybridized_tau
+    jacobian_hybridized_discontinuous
+    jacobian_mixed_hybridized_1
+    jacobian_carried_discontinuous_hybridized_tau
+    jacobian_exchange_hybridized_hybridized_seepage
+    jacobian_exchange_hybridized_tau_hybridized_tau_robin
+    refuse_symmetry_hybridized
+    refuse_basis_hybridized
+    condensed_same_as_lu
+    monotone_front
+    jacobian_carried_volume_unlimited
+    jacobian_carried_volume_minmod
+    jacobian_carried_volume_van_leer
+    jacobian_carried_volume_van_albada
+    jacobian_carried_volume_superbee
+    jacobian_carried_volume_monotonized_central
+    jacobian_carried_volume_sine
+    refuse_limiter_water
+    refuse_limiter_still
+    nodal_exact_quadrilaterals_2
+    nodal_exact_quadrilaterals_3
+    nodal_exact_triangles_3
+    nodal_exact_equispaced_3
+    jacobian_nodal_quadrilaterals_2
+    jacobian_nodal_quadrilaterals_3
+    jacobian_nodal_triangles_3
+    refuse_nodal_triangles_2
+    refuse_nodes_mixed
+    refuse_nodal_nodes_pair
 )
 foreach(case IN LISTS FTCMS_VERIFICATION_CASES)
     add_test(NAME ftcms_${case}
@@ -283,7 +333,8 @@ endforeach()
 
 # The same statements on two ranks: distribution, reductions, ghost exchange.
 if(ENABLE_MPI)
-    foreach(case IN ITEMS freezing_mixed freezing_nodal inflow_mixed_lagrange layers_mixed atmosphere_surface)
+    foreach(case IN ITEMS freezing_mixed freezing_nodal inflow_mixed_lagrange layers_mixed atmosphere_surface
+                         hybridized_frozen)
         add_test(NAME ftcms_${case}_mpi_2
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>
@@ -299,7 +350,9 @@ if(ENABLE_MPI)
                           cells_discontinuous_2 cells_enriched_2 cells_local_2 cells_volume cells_crouzeix_raviart
                           order_heat_discontinuous_2 order_water_enriched carried_faces carried_volumes unlisted_faces
                           field_file_discontinuous unlisted_carried seepage_forms seepage_cells exchanging_water_forms
-                          exchanging_heat_cells radiating_flux_forms)
+                          exchanging_heat_cells radiating_flux_forms cells_hybridized_1 cells_hybridized_tau
+                          hybridized_layers hybridized_carried hybridized_seepage monotone_front
+                          nodal_exact_quadrilaterals_3)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

@@ -266,9 +266,9 @@ static PetscErrorCode create_vector_space(PetscInt dim, PetscBool simplex, Petsc
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* A Lagrange dual space of one form degree; a scalar has form degree zero. */
+/* A Lagrange dual space of one form degree; a scalar has form degree zero. Its nodes are PETSc's unless equispaced. */
 static PetscErrorCode create_dual_space(DMPolytopeType shape, PetscInt components, PetscInt form, PetscInt order, PetscBool trimmed,
-                                        PetscBool continuous, PetscBool tensor, PetscDualSpace *dual)
+                                        PetscBool continuous, PetscBool tensor, PetscBool equispaced, PetscDualSpace *dual)
 {
   DM cell;
 
@@ -284,18 +284,37 @@ static PetscErrorCode create_dual_space(DMPolytopeType shape, PetscInt component
   PetscCall(PetscDualSpaceLagrangeSetTrimmed(*dual, trimmed));
   PetscCall(PetscDualSpaceLagrangeSetContinuity(*dual, continuous));
   PetscCall(PetscDualSpaceLagrangeSetTensor(*dual, tensor));
+  if (equispaced) PetscCall(PetscDualSpaceLagrangeSetNodeType(*dual, PETSCDTNODES_EQUISPACED, PETSC_TRUE, 0.0));
   PetscCall(PetscDualSpaceSetUp(*dual));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* A scalar with point values, Q_k on a tensor cell; discontinuous where cells do not share those on their faces. */
+/*
+ * A scalar with point values, Q_k on a tensor cell; discontinuous where cells do not share those on their faces.
+ * PETSc places the nodes at Gauss-Lobatto points; equispaced ones take the same polynomials and quadrature.
+ */
 static PetscErrorCode create_value_element(MPI_Comm comm, DMPolytopeType shape, PetscInt components, PetscInt degree, PetscBool continuous,
-                                           PetscInt order, PetscFE *fe)
+                                           PetscBool equispaced, PetscInt order, PetscFE *fe)
 {
-  PetscFE broken;
+  PetscFE         broken;
+  PetscSpace      space;
+  PetscDualSpace  dual;
+  PetscQuadrature quadrature, face_quadrature;
 
   PetscFunctionBegin;
   PetscCall(PetscFECreateLagrangeByCell(comm, DMPolytopeTypeGetDim(shape), components, shape, degree, order, fe));
+  if (equispaced) {
+    PetscCall(PetscFEGetBasisSpace(*fe, &space));
+    PetscCall(PetscFEGetQuadrature(*fe, &quadrature));
+    PetscCall(PetscFEGetFaceQuadrature(*fe, &face_quadrature));
+    PetscCall(PetscObjectReference((PetscObject)space));
+    PetscCall(PetscObjectReference((PetscObject)quadrature));
+    PetscCall(PetscObjectReference((PetscObject)face_quadrature));
+    PetscCall(create_dual_space(shape, components, 0, degree, PETSC_FALSE, PETSC_TRUE, ftcms_space_is_tensor(shape) ? PETSC_TRUE : PETSC_FALSE,
+                                PETSC_TRUE, &dual));
+    PetscCall(PetscFEDestroy(fe));
+    PetscCall(PetscFECreateFromSpaces(space, dual, quadrature, face_quadrature, fe));
+  }
   /* PETSc's element of degree zero is discontinuous already. */
   if (!continuous && degree > 0) {
     PetscCall(PetscFECreateBrokenElement(*fe, &broken));
@@ -372,7 +391,8 @@ static PetscErrorCode create_facet_functionals(DMPolytopeType shape, PetscDualSp
  *   name       : of the field
  */
 PetscErrorCode ftcms_space_create_element(DM dm, PetscInt shape, PetscInt kind, PetscInt degree, PetscInt components, PetscInt is_trimmed,
-                                          PetscInt is_continuous, PetscInt is_tensor, PetscInt order, const char name[], PetscFE *fe)
+                                          PetscInt is_continuous, PetscInt is_tensor, PetscInt is_equispaced, PetscInt order, const char name[],
+                                          PetscFE *fe)
 {
   const DMPolytopeType ct         = (DMPolytopeType)shape;
   const PetscInt       dim        = DMPolytopeTypeGetDim(ct);
@@ -388,6 +408,7 @@ PetscErrorCode ftcms_space_create_element(DM dm, PetscInt shape, PetscInt kind, 
   switch (kind) {
   case FTCMS_ELEMENT_VALUE:
     PetscCheck(is_tensor || simplex || !continuous, comm, PETSC_ERR_SUP, "A P_k space on a tensor cell is discontinuous");
+    PetscCheck(!is_equispaced || (continuous && degree > 0), comm, PETSC_ERR_SUP, "Equispaced nodes belong to a continuous Lagrange element");
     break;
   case FTCMS_ELEMENT_FLUX:
   case FTCMS_ELEMENT_CIRCULATION:
@@ -406,11 +427,11 @@ PetscErrorCode ftcms_space_create_element(DM dm, PetscInt shape, PetscInt kind, 
   /* Building a trimmed dual space touches an inert floating point exception inside PETSc. */
   PetscCall(PetscFPTrapPush(PETSC_FP_TRAP_OFF));
   if (kind == FTCMS_ELEMENT_VALUE && (is_tensor || simplex)) {
-    PetscCall(create_value_element(comm, ct, components, degree, continuous, order, fe));
+    PetscCall(create_value_element(comm, ct, components, degree, continuous, is_equispaced ? PETSC_TRUE : PETSC_FALSE, order, fe));
   } else {
     if (kind == FTCMS_ELEMENT_VALUE) {
       PetscCall(create_polynomials(dim, components, degree, &space));
-      PetscCall(create_dual_space(ct, components, 0, degree, PETSC_FALSE, PETSC_FALSE, PETSC_FALSE, &dual));
+      PetscCall(create_dual_space(ct, components, 0, degree, PETSC_FALSE, PETSC_FALSE, PETSC_FALSE, PETSC_FALSE, &dual));
     } else if (kind == FTCMS_ELEMENT_FACET) {
       PetscCall(create_polynomials(dim, 1, 1, &space));
       PetscCall(create_facet_functionals(ct, &dual));
@@ -419,7 +440,8 @@ PetscErrorCode ftcms_space_create_element(DM dm, PetscInt shape, PetscInt kind, 
       const PetscInt form = kind == FTCMS_ELEMENT_FLUX ? 1 - dim : 1;
 
       PetscCall(create_vector_space(dim, simplex, form, trimmed, degree, &space));
-      PetscCall(create_dual_space(ct, dim, form, trimmed ? degree + 1 : degree, trimmed, continuous, simplex ? PETSC_FALSE : PETSC_TRUE, &dual));
+      PetscCall(create_dual_space(ct, dim, form, trimmed ? degree + 1 : degree, trimmed, continuous, simplex ? PETSC_FALSE : PETSC_TRUE, PETSC_FALSE,
+                                  &dual));
     }
     PetscCall(PetscDTCreateDefaultQuadrature(ct, order, &quadrature, &face_quadrature));
     PetscCall(PetscFECreateFromSpaces(space, dual, quadrature, face_quadrature, fe));
@@ -1021,5 +1043,38 @@ PetscErrorCode ftcms_space_constrained(DM dm, PetscInt field, PetscInt *count, P
     n += num_dof;
   }
   *count = n;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The weights of the quadrature at the nodes of a field on cells of one shape: the integral
+ * of each basis function over the reference cell, in closure order. Nodes an orientation
+ * swaps have equal weights, so the order of an oriented closure is the same.
+ *
+ *   count   : how many basis functions the caller expects
+ *   weights : count
+ */
+PetscErrorCode ftcms_space_node_weights(DM dm, PetscInt shape, PetscInt field, PetscInt count, PetscReal weights[])
+{
+  PetscDS          ds;
+  PetscFE          fe;
+  PetscQuadrature  quadrature;
+  PetscTabulation  table;
+  const PetscReal *point_weights;
+  PetscInt         num_basis, num_points, b, q;
+
+  PetscFunctionBegin;
+  PetscCall(ftcms_shape_ds(dm, (DMPolytopeType)shape, &ds));
+  PetscCall(PetscDSGetDiscretization(ds, field, (PetscObject *)&fe));
+  PetscCall(PetscFEGetDimension(fe, &num_basis));
+  PetscCheck(num_basis == count, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+             "Field %" PetscInt_FMT " has %" PetscInt_FMT " basis functions, not %" PetscInt_FMT, field, num_basis, count);
+  PetscCall(PetscFEGetQuadrature(fe, &quadrature));
+  PetscCall(PetscQuadratureGetData(quadrature, NULL, NULL, &num_points, NULL, &point_weights));
+  PetscCall(PetscFEGetCellTabulation(fe, 0, &table));
+  for (b = 0; b < num_basis; ++b) {
+    weights[b] = 0.0;
+    for (q = 0; q < num_points; ++q) weights[b] += point_weights[q] * PetscRealPart(table->T[0][q * num_basis + b]);
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }

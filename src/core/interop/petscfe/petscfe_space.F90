@@ -10,7 +10,8 @@
 !> 3. `constrain`, once per essential condition, and `add_face_field` and
 !>    `place`, once per field of unknowns on faces alone and per label value it holds on,
 !> 4. `build_section`,
-!> 5. `get_constrained`, once per field with conditions, and `give_matrix` to the solver.
+!> 5. `get_constrained`, once per field with conditions, `give_matrix` to the solver, and `condense` where
+!>    the cells meet through face fields alone.
 module core_interop_petscfe_space
     use, intrinsic :: iso_fortran_env, only: int32, real64
     use, intrinsic :: iso_c_binding, only: c_char, c_double, c_int, c_null_char, c_null_ptr, c_ptr
@@ -62,6 +63,8 @@ module core_interop_petscfe_space
         logical :: continuous = .true.
         !> Whether a scalar is Q_k on a tensor cell; P_k otherwise, if discontinuous.
         logical :: tensor = .true.
+        !> Whether a continuous scalar has equispaced nodes; Gauss-Lobatto ones, PETSc's, otherwise.
+        logical :: equispaced = .false.
     contains
         ! ---- Getter ----
         procedure, public, pass(self) :: get_polynomial_degree
@@ -96,11 +99,13 @@ module core_interop_petscfe_space
         procedure, public, pass(self) :: place
         procedure, public, pass(self) :: build_section
         procedure, public, pass(self) :: give_matrix
+        procedure, public, pass(self) :: condense
         ! ---- Inquiry ----
         procedure, public, pass(self) :: has_tensor_cells
         procedure, public, pass(self) :: is_affine
         ! ---- Getter ----
         procedure, public, pass(self) :: get_constrained
+        procedure, public, pass(self) :: get_node_weights
     end type type_petscfe_space
 
     interface
@@ -128,8 +133,8 @@ module core_interop_petscfe_space
             integer(c_int) :: ierr
         end function ftcms_space_is_affine
 
-        function ftcms_space_create_element(dm, shape, kind, degree, components, trimmed, continuous, tensor, order, name, &
-                                            element) bind(c, name="ftcms_space_create_element") result(ierr)
+        function ftcms_space_create_element(dm, shape, kind, degree, components, trimmed, continuous, tensor, equispaced, &
+                                            order, name, element) bind(c, name="ftcms_space_create_element") result(ierr)
             import :: c_char, c_int, c_ptr
             implicit none (type, external)
             type(c_ptr), value :: dm
@@ -140,6 +145,7 @@ module core_interop_petscfe_space
             integer(c_int), value :: trimmed
             integer(c_int), value :: continuous
             integer(c_int), value :: tensor
+            integer(c_int), value :: equispaced
             integer(c_int), value :: order
             character(kind=c_char), intent(in) :: name(*)
             type(c_ptr), intent(inout) :: element
@@ -196,6 +202,14 @@ module core_interop_petscfe_space
             integer(c_int) :: ierr
         end function ftcms_space_give_matrix
 
+        function ftcms_space_condense(dm, snes) bind(c, name="ftcms_space_condense") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            type(c_ptr), value :: snes
+            integer(c_int) :: ierr
+        end function ftcms_space_condense
+
         function ftcms_space_constrained(dm, field, count, dofs, numbers, weights) &
             bind(c, name="ftcms_space_constrained") result(ierr)
             import :: c_double, c_int, c_ptr
@@ -208,6 +222,17 @@ module core_interop_petscfe_space
             real(c_double), intent(inout) :: weights(*)
             integer(c_int) :: ierr
         end function ftcms_space_constrained
+
+        function ftcms_space_node_weights(dm, shape, field, count, weights) bind(c, name="ftcms_space_node_weights") result(ierr)
+            import :: c_double, c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: shape
+            integer(c_int), value :: field
+            integer(c_int), value :: count
+            real(c_double), intent(inout) :: weights(*)
+            integer(c_int) :: ierr
+        end function ftcms_space_node_weights
     end interface
 
 contains
@@ -215,7 +240,7 @@ contains
     ! ---- Elements ----
 
     !> Point values of a scalar, or of every component of one.
-    pure function scalar_element(degree, components, continuous, tensor) result(element)
+    pure function scalar_element(degree, components, continuous, tensor, equispaced) result(element)
         implicit none (type, external)
         !> Degree of the polynomials.
         integer(int32), intent(in) :: degree
@@ -225,6 +250,8 @@ contains
         logical, intent(in), optional :: continuous
         !> Whether it is Q_k on a tensor cell, the default, or P_k.
         logical, intent(in), optional :: tensor
+        !> Whether its nodes are equispaced; Gauss-Lobatto by default.
+        logical, intent(in), optional :: equispaced
         type(type_element_description) :: element
 
         element%kind = ELEMENT_VALUE
@@ -232,6 +259,7 @@ contains
         if (present(components)) element%components = components
         if (present(continuous)) element%continuous = continuous
         if (present(tensor)) element%tensor = tensor
+        if (present(equispaced)) element%equispaced = equispaced
     end function scalar_element
 
     !> Normal or tangential components of a vector.
@@ -328,7 +356,8 @@ contains
                                                       int(element%degree, c_int), int(element%components, c_int), &
                                                       merge(1_c_int, 0_c_int, element%trimmed), &
                                                       merge(1_c_int, 0_c_int, element%continuous), &
-                                                      merge(1_c_int, 0_c_int, element%tensor), int(order, c_int), name, &
+                                                      merge(1_c_int, 0_c_int, element%tensor), &
+                                                      merge(1_c_int, 0_c_int, element%equispaced), int(order, c_int), name, &
                                                       elements(f, s))
                 end associate
                 if (ierr /= 0) return
@@ -434,6 +463,20 @@ contains
         ierr = ftcms_space_give_matrix(self%dm, snes)
     end subroutine give_matrix
 
+    !> Make a solver of the DM eliminate the unknowns of each cell from its linear systems, which then solve for the
+    !> others alone with the options of the solver's prefix and `condensed_`. Call after the solver took its options,
+    !> and only where the cells meet through face fields alone: the solver stops with an error otherwise. Collective.
+    subroutine condense(self, snes, ierr)
+        implicit none (type, external)
+        class(type_petscfe_space), intent(in) :: self
+        !> The solver, as its C handle; its DM must be this one.
+        type(c_ptr), intent(in) :: snes
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_space_condense(self%dm, snes)
+    end subroutine condense
+
     ! ---- Getter ----
 
     !> The degree of the largest polynomials of an element, which its quadrature has to follow.
@@ -512,5 +555,22 @@ contains
         allocate (dofs, source=int(positions, int32))
         allocate (numbers, source=int(conditions, int32))
     end subroutine get_constrained
+
+    !> The weights of the quadrature at the nodes of a field on cells of one shape:
+    !> \(\int_{\hat K}\hat\phi_i\) on the reference cell, in closure order.
+    subroutine get_node_weights(self, shape, field, weights, ierr)
+        implicit none (type, external)
+        class(type_petscfe_space), intent(in) :: self
+        !> Polytope number of the shape.
+        integer(c_int), intent(in) :: shape
+        !> Number of the field, from zero.
+        integer(int32), intent(in) :: field
+        !> One per basis function of the field.
+        real(real64), intent(inout) :: weights(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_space_node_weights(self%dm, shape, int(field, c_int), size(weights, kind=c_int), weights)
+    end subroutine get_node_weights
 
 end module core_interop_petscfe_space

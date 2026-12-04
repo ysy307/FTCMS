@@ -43,7 +43,7 @@ WIDTH, HEIGHT = 0.08, 0.2
 # `halves` has triangles below and quadrilaterals above, so some rank of a partition holds one shape alone.
 MESHES = {"mixed": ("mixed", 0.0, 0), "distorted": ("mixed", 0.25, 0), "halves": ("halves", 0.0, 0),
           "quadrilaterals": ("quadrilaterals", 0.25, 0), "refined": ("mixed", 0.25, 2),
-          "rectangles": ("quadrilaterals", 0.0, 0),
+          "rectangles": ("quadrilaterals", 0.0, 0), "triangles": ("triangles", 0.25, 0),
           # Small enough for a difference of the residual per unknown: how many cells each way.
           "tiny": ("mixed", 0.25, 0, 2, 3), "tiny_triangles": ("triangles", 0.25, 0, 2, 3)}
 
@@ -236,7 +236,12 @@ FORMS = {"lagrange": ("lagrange", 1), "lagrange_2": ("lagrange", 2), "mixed": ("
 FACE_FORMS = {"discontinuous": ("discontinuous", 1), "discontinuous_2": ("discontinuous", 2, {"symmetry": "symmetric"}),
               "enriched": ("enriched_galerkin", 1), "enriched_2": ("enriched_galerkin", 2, {"symmetry": "symmetric"}),
               "local": ("local_discontinuous", 1),
-              "local_2": ("local_discontinuous", 2), "volume": ("finite_volume", 0), "crouzeix_raviart": ("crouzeix_raviart", 1)}
+              "local_2": ("local_discontinuous", 2), "volume": ("finite_volume", 0), "crouzeix_raviart": ("crouzeix_raviart", 1),
+              "hybridized": ("hybridized", 0), "hybridized_1": ("hybridized", 1),
+              "hybridized_tau": ("hybridized", 1, {"penalty": 1.0})}
+# The face values of cell temperatures: the upwind cell's, the unlimited reconstruction and the six limited ones.
+LIMITERS = ("upwind", "unlimited", "minmod", "van_leer", "van_albada", "superbee", "monotonized_central", "sine")
+FACE_FORMS |= {f"volume_{limiter}": ("finite_volume", 0, {"limiter": limiter}) for limiter in LIMITERS}
 ALL_FORMS = FORMS | FACE_FORMS
 
 
@@ -346,6 +351,13 @@ def frozen(thermal: str, hydraulic: str) -> dict:
     return case
 
 
+def fixed_steps(case: dict, seconds: float) -> dict:
+    """The same case in steps of one length: two solvers of one discrete problem take the same steps."""
+    case["Conditions.json"] |= {"time_controls.adaptive_stepping.is_active": False,
+                                "time_controls.time_stepping.initial_step": seconds}
+    return case
+
+
 def frozen_face(thermal: str, hydraulic: str) -> dict:
     """Water at rest over a frozen face that is held at a pressure and at a temperature below zero, 2 C at the top.
 
@@ -384,6 +396,23 @@ def jacobian_carried(thermal: str, hydraulic: str) -> dict:
     case = carried(thermal, hydraulic) | {"refinements": 0}
     case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
     case["Conditions.json"]["time_controls.simulation_period"] = {"unit": "second", "start": 0.0, "end": 1.0e7}
+    return case
+
+
+def whole_lu(case: dict) -> dict:
+    """The same case solved by one factorization of the whole system, where the faces alone would be solved."""
+    case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-pc_type lu -pc_factor_mat_solver_type mumps"
+    return case
+
+
+def jacobian_carried_off_switch(thermal: str, hydraulic: str) -> dict:
+    """The same, started where no face that carries nothing has a difference of temperature across it.
+
+    A flux given on a face unknown starts at zero there, the switch of the upwind temperature, where differences
+    cannot measure the slope: the top starts at its own 10 C and the base, held at 10 kPa, from 9 kPa.
+    """
+    case = jacobian_carried(thermal, hydraulic)
+    case["Conditions.json"] |= {"initial_conditions.thermal.value": 10.0, "initial_conditions.hydraulic.value": 9000.0}
     return case
 
 
@@ -448,6 +477,15 @@ def with_keys(case: dict, equation: str, **keys) -> dict:
     return case
 
 
+def nodal_pair(case: dict, degree: int, nodes: str | None = None) -> dict:
+    """The same case with both equations in Lagrange of one degree and nodes, the water's laws evaluated at its nodes."""
+    placed = {} if nodes is None else {"nodes": nodes}
+    case["Basic.json"]["analysis_controls.calculate_thermal"] = True
+    case["Basic.json"]["discretization_settings.thermal"] = discretization("lagrange", degree, "quadrature") | placed
+    case["Basic.json"]["discretization_settings.hydraulic"] = discretization("lagrange", degree, "nodal") | placed
+    return case
+
+
 def heated(thermal: str) -> dict:
     """Heat alone between 2 C at the base and an inflow of 20 W/m2 at the top."""
     case = conduction()
@@ -465,15 +503,17 @@ def sides_unlisted(case: dict) -> dict:
 
 SEEPING_BASE = 5000.0
 SEEPAGE = {"type": "seepage", "value_type": "constant", "values": [0.0, -1.0e9, 0.0]}
+SEEPAGE_TABLE = {"type": "seepage", "value_type": "table",
+                 "values": [{"time": time, "value": SEEPAGE["values"]} for time in (0.0, 1.0e14)]}
 
 
-def seeping(form: str, base: float) -> dict:
+def seeping(form: str, base: float, seepage: dict = SEEPAGE) -> dict:
     """Water alone between a pressure held at the base and a seepage face at the top, observed at the centres of cells.
 
     Above SEEPING_BASE the hydrostatic pressure would pass zero below the top: the face seeps, the column is saturated and
     its pressure falls linearly to zero there. Below it the face stays dry and the water rests.
     """
-    case = isothermal("lagrange", 1, "quadrature", SEEPAGE, 1.0)
+    case = isothermal("lagrange", 1, "quadrature", seepage, 1.0)
     case["Basic.json"]["discretization_settings.hydraulic"] = settings_of(form)
     case["Conditions.json"]["boundary_conditions"][1]["hydraulic"] = {"type": "dirichlet", "value_type": "constant",
                                                                       "values": [base]}
@@ -533,6 +573,35 @@ WATER_ROBIN = {"type": "robin", "value_type": "constant", "values": [3.0e-10, -3
 def atmosphere_in_forms(thermal: str, hydraulic: str) -> dict:
     """The assimilated surface with each equation in one of its forms: the heat exchanged with the air, the water seeping."""
     return in_forms({"Basic.json": {}}, thermal, hydraulic)
+
+
+# The centres of the cells of the refined rectangles, from the base up, beside the middle of the column.
+FRONT_POINTS = [(0.035, 0.005 + 0.01 * k) for k in range(20)]
+
+
+def front(limiter: str) -> dict:
+    """Water at 10 C that flows down at 0.5 mm/s into the column at 2 C, until its front is halfway down.
+
+    Steps of 4 s, a quarter of a cell's crossing, at first order in time, which keeps a monotone scheme monotone.
+    """
+    case = fixed_steps(carried("volume", "volume"), 4.0)
+    case["Basic.json"] |= {"discretization_settings.thermal": settings_of(f"volume_{limiter}"), "solver_settings.bdf_order": 1}
+    case["Conditions.json"]["boundary_conditions"][3]["hydraulic"]["values"] = [5.0e-4]
+    case["Conditions.json"] |= {"initial_conditions.thermal.value": 2.0,
+                                "time_controls.simulation_period": {"unit": "second", "start": 0.0, "end": 160.0}}
+    interval = {"unit": "second", "value": 160.0}
+    case["Output.json"] |= {"history_output.output_interval": interval, "field_output.output_interval": interval}
+    return observed(case, ["temperature"], FRONT_POINTS)
+
+
+def front_width(profile: list[float]) -> float:
+    """How far apart the front reaches 10 % and 90 % of the rise from 2 C to 10 C, from the base up."""
+    def height(level: float) -> float:
+        for (_, z0), (_, z1), t0, t1 in zip(FRONT_POINTS, FRONT_POINTS[1:], profile, profile[1:]):
+            if t0 < level <= t1:
+                return z0 + (level - t0) / (t1 - t0) * (z1 - z0)
+        return math.nan
+    return height(9.2) - height(2.8)
 
 # name: (project, changes, check), or (project, changes, check, mesh of MESHES)
 CASES: dict[str, tuple] = {
@@ -619,6 +688,8 @@ CASES: dict[str, tuple] = {
        for thermal, hydraulic in (("discontinuous", "discontinuous"), ("enriched", "lagrange"), ("volume", "volume"),
                                   ("local", "discontinuous"), ("discontinuous", "mixed"))},
     "jacobian_onset_discontinuous": ("soil-column", [jacobian_onset("discontinuous")], "jacobian_faces", "tiny"),
+    "jacobian_warm_discontinuous": ("soil-column", [jacobian_in_forms("discontinuous", "discontinuous", 0.5)], "jacobian_warm",
+                                    "tiny"),
     "jacobian_drained_discontinuous": ("soil-column", [jacobian_drained("discontinuous")], "jacobian_faces", "tiny"),
     # A key that chooses among forms of one problem has to choose: the answers of a coarse mesh are not the same.
     "penalty_differs": ("soil-column", [with_keys(infiltration("discontinuous"), "hydraulic", penalty=penalty)
@@ -701,6 +772,8 @@ CASES: dict[str, tuple] = {
                                                     "expanded_1")), "seepage", "distorted"),
     "seepage_cells": ("soil-column", seepage_pairs(("volume", "mixed", "expanded")), "seepage", "rectangles"),
     "seepage_triangles": ("soil-column", seepage_pairs(("crouzeix_raviart",)), "seepage"),
+    "seepage_table": ("soil-column", [seeping("lagrange", base, SEEPAGE_TABLE) for base in (SEEPING_BASE, REST_PRESSURE)],
+                      "seepage"),
     "exchanging_water_forms": ("soil-column", [exchanging_water(form) for form in (
         "lagrange", "discontinuous", "enriched", "local", "mixed_1", "expanded_1")], "exchanging", "distorted"),
     "exchanging_water_cells": ("soil-column", [exchanging_water(form) for form in ("volume", "mixed", "expanded")],
@@ -725,6 +798,67 @@ CASES: dict[str, tuple] = {
                                          ("expanded", "expanded", WATER_ROBIN), ("volume", "volume", WATER_ROBIN),
                                          ("volume", "volume", SEEPAGE), ("discontinuous", "discontinuous", SEEPAGE),
                                          ("local", "local", SEEPAGE), ("enriched", "mixed", SEEPAGE))},
+    # Hybridized: with no penalty the discrete solution of the mixed form, with one its own (G5).
+    "hybridized_layers": ("soil-layers", [layers_flux(space, degree) for degree in (0, 1, 2)
+                                          for space in ("mixed", "hybridized")], "same_as_mixed", "halves"),
+    "hybridized_layers_bdm": ("soil-layers", [layers_flux(space, 0, BREZZI_DOUGLAS_MARINI)
+                                              for space in ("mixed", "hybridized")], "same_as_mixed"),
+    # In steps of one length, which the first degree needs short through the freezing of the top cells.
+    "hybridized_frozen": ("soil-column", [fixed_steps(case, 100.0) for case in [frozen(*forms) for forms in (
+        ("mixed", "mixed"), ("hybridized", "hybridized"), ("mixed", "hybridized"), ("hybridized", "mixed"))]
+        + [sides_unlisted(frozen(form, form)) for form in ("mixed", "hybridized")]], "same_as_mixed", "distorted"),
+    "hybridized_carried": ("soil-column", [carried(*forms) for forms in (
+        ("mixed_1", "mixed_1"), ("hybridized_1", "hybridized_1"), ("discontinuous", "mixed_1"),
+        ("discontinuous", "hybridized_1"))], "same_as_mixed"),
+    "hybridized_seepage": ("soil-column", [seeping(form, base) for base in (SEEPING_BASE, REST_PRESSURE)
+                                           for form in ("mixed_1", "hybridized_1")], "same_as_mixed", "distorted"),
+    "hybridized_exchanging": ("soil-column", [exchange(form) for exchange in (exchanging_water, exchanging_heat)
+                                              for form in ("mixed_1", "hybridized_1")], "same_as_mixed", "distorted"),
+    "condensed_same_as_lu": ("soil-column", [whole_lu(build(*arguments)) if whole else build(*arguments)
+                                             for build, arguments in ((frozen, ("hybridized", "hybridized")),
+                                                                      (seeping, ("hybridized_1", SEEPING_BASE)),
+                                                                      (seeping, ("hybridized_1", REST_PRESSURE)))
+                                             for whole in (False, True)], "same_as_lu", "distorted"),
+    "seepage_hybridized": ("soil-column", seepage_pairs(("hybridized_1", "hybridized_tau")), "seepage", "distorted"),
+    "hybridized_penalty_differs": ("soil-column", [with_keys(infiltration("hybridized_1"), "hydraulic", penalty=penalty)
+                                                   for penalty in (0.0, 1.0)], "different", "distorted"),
+    **{f"jacobian_{thermal}_{hydraulic}": ("soil-column", [jacobian_in_forms(thermal, hydraulic)], "jacobian_faces", "tiny")
+       for thermal, hydraulic in (("hybridized", "hybridized"), ("hybridized_tau", "hybridized_tau"),
+                                  ("discontinuous", "hybridized_tau"), ("hybridized", "discontinuous"),
+                                  ("mixed", "hybridized_1"))},
+    "jacobian_carried_discontinuous_hybridized_tau": ("soil-column",
+                                                      [jacobian_carried_off_switch("discontinuous", "hybridized_tau")],
+                                                      "jacobian_faces", "tiny"),
+    **{f"jacobian_exchange_{thermal}_{hydraulic}_{water['type']}": (
+        "soil-column", [jacobian_exchange(thermal, hydraulic, water)], "jacobian_faces", "tiny")
+       for thermal, hydraulic, water in (("hybridized", "hybridized", SEEPAGE), ("hybridized_tau", "hybridized_tau", WATER_ROBIN))},
+    "refuse_symmetry_hybridized": ("soil-layers", [with_keys(layers_in_form("hybridized"), "hydraulic", symmetry="symmetric")],
+                                   "refused"),
+    "refuse_basis_hybridized": ("soil-layers", [with_keys(layers_in_form("hybridized"), "hydraulic", basis="reduced")],
+                                "refused"),
+    # Reconstructed: a front carried down stays within its temperatures and sharper than the upwind values (G6).
+    "monotone_front": ("soil-column", [front(limiter) for limiter in LIMITERS], "monotone", "rectangles"),
+    # Toward the steady temperature, whose differences between cells are well above those of the check: where they are
+    # not, as ahead of the front, a limiter changes within the difference, and where a cell's gradient is one-sided
+    # it sits on the kink at f = 1.
+    **{f"jacobian_carried_volume_{limiter}": ("soil-column", [jacobian_carried(f"volume_{limiter}", "volume")],
+                                               "jacobian_faces", "rectangles") for limiter in LIMITERS[1:]},
+    "refuse_limiter_water": ("soil-column", [with_keys(front("minmod"), "hydraulic", limiter="minmod")], "refused"),
+    "refuse_limiter_still": ("soil-column", [no_advection(front("minmod"))], "refused"),
+    # Nodal coefficients on every placement of nodes of positive weights (G7): the two-layer flow at 6.7 C, saturated,
+    # which every degree holds exactly, and the Jacobian at the onset of freezing.
+    **{f"nodal_exact_{mesh}_{degree}": ("soil-layers", [nodal_pair(layers_flux("lagrange", degree), degree)], "exact_flux",
+                                         mesh) for mesh, degree in (("quadrilaterals", 2), ("quadrilaterals", 3), ("triangles", 3))},
+    "nodal_exact_equispaced_3": ("soil-layers", [nodal_pair(layers_flux("lagrange", 3), 3, "equispaced")], "exact_flux",
+                                 "quadrilaterals"),
+    **{f"jacobian_nodal_{mesh}_{degree}": ("soil-column", [nodal_pair(jacobian(discretization("lagrange", 1, "nodal")), degree)],
+                                            "jacobian", mesh)
+       for mesh, degree in (("quadrilaterals", 2), ("quadrilaterals", 3), ("triangles", 3))},
+    # P_2 on a triangle weighs its vertices zero.
+    "refuse_nodal_triangles_2": ("soil-layers", [nodal_pair(layers_flux("lagrange", 2), 2)], "refused", "triangles"),
+    "refuse_nodes_mixed": ("soil-layers", [with_keys(layers_flux("mixed", 0), "hydraulic", nodes="equispaced")], "refused"),
+    "refuse_nodal_nodes_pair": ("soil-layers", [with_keys(nodal_pair(layers_flux("lagrange", 3), 3), "thermal",
+                                                          nodes="equispaced")], "refused", "quadrilaterals"),
 }
 
 
@@ -1019,6 +1153,22 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         return check_agreement(directories, {"T": 0.05, "Qi": 0.01, "P": 1.0e3})
     if kind == "same_face":
         return check_agreement(directories, {"P": 1.0e-3})
+    if kind == "same_as_mixed":
+        # Pairs of the same discrete solution: what the two solves leave between them, no more.
+        tolerances = {"T": 1.0e-9, "P": 1.0e-6, "Flux": 1.0e-15, "Qi": 1.0e-9, "TC": 1.0e-9}
+        return all([check_agreement(pair, {path.name[5:-4]: tolerances[path.name[5:-4]]
+                                           for path in (pair[0] / "Output").glob("obsf_*.dat")
+                                           if path.name[5:-4] in tolerances})
+                    for pair in zip(directories[::2], directories[1::2])])
+    if kind == "same_as_lu":
+        # The faces solved alone and the whole system at once: the same steps, round-off between the solutions.
+        logs = [(directory / "run.log").read_text().splitlines() for directory in directories]
+        steps = [[line.split("INFO: ")[1] for line in log if "INFO: t = " in line] for log in logs]
+        condensed = [any("the faces solved" in line for line in log) for log in logs]
+        return all([expect("steps differ", float(first != second), 0.0, 0.0) for first, second in zip(steps[::2], steps[1::2])]
+                   + [expect("not condensed, then whole", float(pair != (True, False)), 0.0, 0.0)
+                      for pair in zip(condensed[::2], condensed[1::2])]
+                   + [check("same_as_mixed", directories, results, ftcms)])
     if kind == "same_deep":
         # The flux is 2.6e-12 m/s; a tenth of it is what these meshes leave between the forms.
         return check_agreement(directories, {"T": 0.02, "Flux": 6.0e-13})
@@ -1085,11 +1235,25 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         space = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["hydraulic"]["space"]
         if kind == "jacobian_carried":
             tolerance = 5.0e-7
+        elif kind == "jacobian_warm":
+            # Unfrozen: no slope comes from differences of the closure, so the heat the flux carries agrees to 1e-8.
+            tolerance = 5.0e-8
         elif kind == "jacobian_faces":
             tolerance = 2.0e-5
         else:
             tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": 5.0e-8, "expanded_mixed": 5.0e-6}[space]
         return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0, tolerance)
+    if kind == "monotone":
+        # The upwind values and every limiter stay within 2 C and 10 C, the unlimited reconstruction leaves them, and
+        # the limited fronts are narrower than the upwind one.
+        profiles = [last_row(directory, "T")[1:] for directory in directories]
+        beyond = [max(0.0, 2.0 - min(profile), max(profile) - 10.0) for profile in profiles]
+        widths = [front_width(profile) for profile in profiles]
+        print(f"unlimited beyond 2 C to 10 C by {beyond[1]:.3g} K -> {'pass' if beyond[1] > 0.01 else 'FAIL'}")
+        return all([beyond[1] > 0.01] + [expect(f"{name}: beyond 2 C to 10 C, K", beyond[k], 0.0, 1.0e-6)
+                                          for k, name in enumerate(LIMITERS) if k != 1]
+                   + [expect(f"{name}: front width over the upwind one", widths[k] / widths[0], 0.0, 0.8)
+                      for k, name in enumerate(LIMITERS) if k > 1])
     if kind == "finite":
         temperatures = [last_row(directory, "T") for directory in directories]
         ok = all(math.isfinite(value) for temperature in temperatures for value in temperature)

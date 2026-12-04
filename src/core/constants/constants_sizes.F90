@@ -6,8 +6,6 @@ module core_constants_sizes
 
     !> The weak form is solved in the two intrinsic coordinates of the analysis plane.
     integer(int32), parameter, public :: PLANE_DIMENSION = 2
-    !> The largest number of nodes of a cell.
-    integer(int32), parameter, public :: MAX_CELL_NODES = 4
     !> How many numbers one boundary condition's data carries at one time.
     integer(int32), parameter, public :: BC_DATA_SIZE = 5
     !> How many (equation, boundary) pairs one run may register.

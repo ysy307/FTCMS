@@ -36,11 +36,11 @@ contains
     end procedure install_boundary_conditions
 
     module procedure install_weak_form_nodal_flux
-        call self%evaluator%install_nodal_flux(num_cells, num_nodes)
+        call self%evaluator%install_nodal_flux(num_cells, num_nodes, max_cell_nodes)
     end procedure install_weak_form_nodal_flux
 
     module procedure integrate_weak_form_nodal_cell
-        call self%evaluator%integrate_nodal_cell(self%layout, cell, slot, nodes, inverse_mobility, measures, gradients)
+        call self%evaluator%integrate_nodal_cell(self%layout, cell, slot, nodes, weights, inverse_mobility, measures, gradients)
     end procedure integrate_weak_form_nodal_cell
 
     ! ---- Mutator ----
@@ -55,7 +55,7 @@ contains
     end procedure set_weak_form_scales
 
     module procedure set_weak_form_jump
-        call self%layout%set_jump(physics_id, jump, penalty, symmetry)
+        call self%layout%set_jump(physics_id, jump, penalty, symmetry, limiter)
     end procedure set_weak_form_jump
 
     module procedure set_weak_form_step

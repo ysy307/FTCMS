@@ -12,16 +12,22 @@ submodule(io_input) input_basic_discretization_settings
     character(*), parameter :: basis = "basis"
     character(*), parameter :: symmetry = "symmetry"
     character(*), parameter :: penalty = "penalty"
-    character(*), parameter :: space_strings(8) = [character(len=20) :: "lagrange", "mixed", "expanded_mixed", &
+    character(*), parameter :: limiter = "limiter"
+    character(*), parameter :: nodes = "nodes"
+    character(*), parameter :: space_strings(9) = [character(len=20) :: "lagrange", "mixed", "expanded_mixed", &
                                                    "crouzeix_raviart", "discontinuous", "enriched_galerkin", &
-                                                   "local_discontinuous", "finite_volume"]
+                                                   "local_discontinuous", "finite_volume", "hybridized"]
     character(*), parameter :: basis_strings(2) = [character(len=16) :: "full", "reduced"]
     character(*), parameter :: symmetry_strings(3) = [character(len=16) :: "symmetric", "incomplete", "nonsymmetric"]
+    character(*), parameter :: limiter_strings(8) = [character(len=20) :: "upwind", "unlimited", "minmod", "van_leer", &
+                                                     "van_albada", "superbee", "monotonized_central", "sine"]
+    character(*), parameter :: node_strings(2) = [character(len=16) :: "gauss_lobatto", "equispaced"]
     character(*), parameter :: evaluation_strings(2) = [character(len=16) :: "quadrature", "nodal"]
     character(*), parameter :: flux_space_strings(2) = [character(len=24) :: "raviart_thomas", "brezzi_douglas_marini"]
     !!------------------------------------------------------------------------------------------------------------------------------
 contains
-    !> Read `discretization_settings.<physics>.{space, degree, coefficient_evaluation, flux_space, basis, symmetry, penalty}`.
+    !> Read `discretization_settings.<physics>.{space, degree, coefficient_evaluation, flux_space, nodes, basis, symmetry,
+    !> penalty, limiter}`.
     !>
     !> One block per active governing equation, keyed by its `PHYSICS_TYPES`
     !> name, with the same keys for every equation. A missing block or key
@@ -73,6 +79,14 @@ contains
                 if (found) settings%flux_space(id) = FLUX_SPACES%to_id(name)
                 settings%is_given = settings%is_given .or. found
 
+                ! Nor has this, which belongs to a Lagrange potential.
+                settings%nodes(id) = 0
+                buffer(3) = nodes
+                call json%get_value(json%join(buffer), name, found=found, is_required=.false., &
+                                    default_value="gauss_lobatto", valid_list=node_strings)
+                if (found) settings%nodes(id) = NODE_PLACEMENTS%to_id(name)
+                settings%is_given = settings%is_given .or. found
+
                 ! Nor have these, which belong to an equation whose cells share no unknowns.
                 settings%basis(id) = 0
                 buffer(3) = basis
@@ -91,6 +105,14 @@ contains
                 buffer(3) = penalty
                 call json%get_value(json%join(buffer), settings%penalty(id), found=found, is_required=.false., &
                                     default_value=-1.0_real64, valid_range=[0.0_real64, 1.0e6_real64])
+                settings%is_given = settings%is_given .or. found
+
+                ! Nor has this, which belongs to the heat of cell values that the liquid carries.
+                settings%limiter(id) = 0
+                buffer(3) = limiter
+                call json%get_value(json%join(buffer), name, found=found, is_required=.false., &
+                                    default_value="upwind", valid_list=limiter_strings)
+                if (found) settings%limiter(id) = FLUX_LIMITERS%to_id(name)
                 settings%is_given = settings%is_given .or. found
             end do
         end associate

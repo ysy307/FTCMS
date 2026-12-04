@@ -62,10 +62,10 @@ module physics_governing_weak_form
     use :: physics_governing_weak_form_nodal, only: type_nodal_flux
     use :: core_constants_ids, only: CLOSURE_CARRIED, CLOSURE_CONDUCTIVITY, CLOSURE_COUNT, CLOSURE_ENTHALPY, &
             CLOSURE_ICE, CLOSURE_LIQUID, CLOSURE_LIQUID_PRESSURE, CLOSURE_SLOPES_COUNT, CLOSURE_THERMAL, &
-            CLOSURE_VAPOR, CLOSURE_WATER, JUMP_LOCAL, JUMP_NONE, JUMP_PENALTY, JUMP_TWO_POINT, SLOT_FACE_INFLOW, &
+            CLOSURE_VAPOR, CLOSURE_WATER, JUMP_HYBRID, JUMP_LOCAL, JUMP_NONE, JUMP_PENALTY, JUMP_TWO_POINT, SLOT_FACE_INFLOW, &
             SLOT_FACE_SEEPAGE, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, &
             tangent_pressure, tangent_temperature
-    use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, MAX_CELL_NODES, PLANE_DIMENSION
+    use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, PLANE_DIMENSION
     implicit none (type, external)
     private
 
@@ -83,7 +83,7 @@ module physics_governing_weak_form
     integer(int32), parameter :: A_TO_CONSTANT = 4
 
     !> How many fields the laws may hold: a potential, a flux, a gradient, a number per
-    !> cell and a field of unknowns on boundary faces alone each.
+    !> cell and a field of unknowns on faces each.
     integer(int32), parameter :: MAX_LAW_FIELDS = 10
 
     !> No value beyond what the phase split gives.
@@ -102,9 +102,10 @@ module physics_governing_weak_form
         integer(int32) :: gradient = 0
         !> Component of the number per cell the potential is the sum with; zero for none.
         integer(int32) :: constant = 0
-        !> Component of the potential \(\hat\varphi\) on boundary faces, the temperature or the
-        !> liquid pressure, at which a condition of the law there is evaluated; zero for
-        !> none. Only a face holds it.
+        !> Component of the potential \(\hat\varphi\) on faces, the temperature or the liquid
+        !> pressure: on the boundary faces of a condition evaluated there, and on every face
+        !> of a hybridized law; zero for none. Only a face holds it, after the components of
+        !> its cells.
         integer(int32) :: face = 0
         !> What the law stores and conducts with, by `CLOSURE_*`.
         integer(int32) :: storage = 0
@@ -122,6 +123,9 @@ module physics_governing_weak_form
         integer(int32) :: jump = JUMP_NONE
         real(real64) :: penalty = 0.0_real64
         real(real64) :: symmetry = 0.0_real64
+        !> `FLUX_LIMITERS` id of the temperature a law of cell values carries across a face,
+        !> reconstructed from its gradient where it has one; 0 where the input states none.
+        integer(int32) :: limiter = 0
     end type type_law_form
 
     !> The state of one quadrature point, as the volume integrands read it.
@@ -206,6 +210,9 @@ module physics_governing_weak_form
     type :: type_face_sides
         private
         integer(int32) :: num_sides = 1
+        !> Components of the state of one side: those of a cell. Between cells the face
+        !> unknowns of a hybridized law follow those of both.
+        integer(int32) :: stride = 0
         !> The states at (side) and what the laws conduct with at (law, side).
         type(type_point_state) :: states(2)
         type(type_point_law) :: laws(2, 2)
@@ -220,7 +227,7 @@ module physics_governing_weak_form
         real(real64) :: prescribed_slope = 0.0_real64
         !> Where \(\varphi_D\) is \(\hat\varphi\), its slope in the face unknown of its law, in their units.
         real(real64) :: face_slope = 0.0_real64
-        !> The face unknowns of the water and the heat law on the boundary, in their units, at (law).
+        !> The face unknowns of the water and the heat law, in their units, at (law).
         real(real64) :: faces(2) = 0.0_real64
     end type type_face_sides
 
@@ -234,7 +241,7 @@ module physics_governing_weak_form
         real(real64) :: gradients(PLANE_DIMENSION, 2, 2) = 0.0_real64
         !> In the flux that is an unknown of its law, of each side, at (d, side).
         real(real64) :: fluxes(PLANE_DIMENSION, 2) = 0.0_real64
-        !> In the face unknown of the law whose flux it is, on the boundary.
+        !> In the face unknown of the law whose flux it is.
         real(real64) :: face = 0.0_real64
     end type type_face_value
 
@@ -460,7 +467,7 @@ module physics_governing_weak_form
         end subroutine allocate_weak_form_face_points
 
         !> Say what holds the cells of one equation together across their faces.
-        module subroutine set_weak_form_jump(self, physics_id, jump, penalty, symmetry)
+        module subroutine set_weak_form_jump(self, physics_id, jump, penalty, symmetry, limiter)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             !> `PHYSICS_TYPES` id of the equation, of heat or of water.
@@ -470,6 +477,8 @@ module physics_governing_weak_form
             !> \(\sigma k^2\), and \(\theta\) of a penalty form.
             real(real64), intent(in) :: penalty
             real(real64), intent(in) :: symmetry
+            !> `FLUX_LIMITERS` id of the face values a law of cell values carries, 0 for none.
+            integer(int32), intent(in) :: limiter
         end subroutine set_weak_form_jump
 
         !> Whether any equation has terms on the faces between cells.
@@ -832,24 +841,29 @@ module physics_governing_weak_form
         end subroutine compute_boundary_jacobian
 
         !> Size the nodal Darcy term to the mesh. \(O(N_K n_K^2)\) memory.
-        module subroutine install_weak_form_nodal_flux(self, num_cells, num_nodes)
+        module subroutine install_weak_form_nodal_flux(self, num_cells, num_nodes, max_cell_nodes)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             !> Local cells.
             integer(int32), intent(in) :: num_cells
-            !> How many (material slot, vertex) pairs the local cells hold.
+            !> How many (material slot, node) pairs the local cells hold.
             integer(int32), intent(in) :: num_nodes
+            !> The most nodes a cell has.
+            integer(int32), intent(in) :: max_cell_nodes
         end subroutine install_weak_form_nodal_flux
 
         !> Integrate \(K_{ji}\) and \(b_j\) of one cell from its geometry.
-        module subroutine integrate_weak_form_nodal_cell(self, cell, slot, nodes, inverse_mobility, measures, gradients)
+        module subroutine integrate_weak_form_nodal_cell(self, cell, slot, nodes, weights, inverse_mobility, measures, &
+                                                         gradients)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             !> Ordinal of the cell among the local ones, from 1.
             integer(int32), intent(in) :: cell
-            !> Its material slot, and its nodes as (material slot, vertex) ordinals.
+            !> Its material slot, and its nodes as (material slot, node) ordinals.
             integer(int32), intent(in) :: slot
             integer(int32), intent(in) :: nodes(:)
+            !> \(\int_{\hat K}\hat\phi_i\) of each node, in any unit.
+            real(real64), intent(in) :: weights(:)
             !> Saturated inverse mobility, row major.
             real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
@@ -898,7 +912,7 @@ module physics_governing_weak_form
         ! ---- type_law_layout: the discretisation of the laws and their rows at a point ----
 
         !> Say what holds the cells of one equation together across their faces.
-        module subroutine set_jump(self, physics_id, jump, penalty, symmetry)
+        module subroutine set_jump(self, physics_id, jump, penalty, symmetry, limiter)
             implicit none (type, external)
             class(type_law_layout), intent(inout) :: self
             !> `PHYSICS_TYPES` id of the equation, of heat or of water.
@@ -908,6 +922,8 @@ module physics_governing_weak_form
             !> \(\sigma k^2\), and \(\theta\) of a penalty form.
             real(real64), intent(in) :: penalty
             real(real64), intent(in) :: symmetry
+            !> `FLUX_LIMITERS` id of the face values a law of cell values carries, 0 for none.
+            integer(int32), intent(in) :: limiter
         end subroutine set_jump
 
         !> Whether any equation has terms on the faces between cells.
@@ -1186,7 +1202,8 @@ module physics_governing_weak_form
         end subroutine evaluate_point
 
         !> Make the curvatures of \(p_l\) known at one point, where the water law has no flux
-        !> and is not nodal; zero for an unknown at an offset of which the closure refuses the state.
+        !> and Darcy's flux at the point enters a row; zero for an unknown at an offset of which
+        !> the closure refuses the state.
         pure module subroutine compute_point_curvatures(self, layout, state)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
@@ -1214,26 +1231,30 @@ module physics_governing_weak_form
         end subroutine compute_darcy_flux
 
         !> Size the nodal Darcy term to the mesh. \(O(N_K n_K^2)\) memory.
-        module subroutine install_nodal_flux(self, num_cells, num_nodes)
+        module subroutine install_nodal_flux(self, num_cells, num_nodes, max_cell_nodes)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
             !> Local cells.
             integer(int32), intent(in) :: num_cells
-            !> How many (material slot, vertex) pairs the local cells hold.
+            !> How many (material slot, node) pairs the local cells hold.
             integer(int32), intent(in) :: num_nodes
+            !> The most nodes a cell has.
+            integer(int32), intent(in) :: max_cell_nodes
         end subroutine install_nodal_flux
 
         !> Integrate \(K_{ji}\) and \(b_j\) of one cell from its geometry.
-        module subroutine integrate_nodal_cell(self, layout, cell, slot, nodes, inverse_mobility, measures, gradients)
+        module subroutine integrate_nodal_cell(self, layout, cell, slot, nodes, weights, inverse_mobility, measures, gradients)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
             !> How the laws are discretised.
             class(type_law_layout), intent(in) :: layout
             !> Ordinal of the cell among the local ones, from 1.
             integer(int32), intent(in) :: cell
-            !> Its material slot, and its nodes as (material slot, vertex) ordinals.
+            !> Its material slot, and its nodes as (material slot, node) ordinals.
             integer(int32), intent(in) :: slot
             integer(int32), intent(in) :: nodes(:)
+            !> \(\int_{\hat K}\hat\phi_i\) of each node, in any unit.
+            real(real64), intent(in) :: weights(:)
             !> Saturated inverse mobility, row major.
             real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
@@ -1600,6 +1621,20 @@ contains
         end if
     end subroutine set_conducted_gradient
 
+    !> Components of the state of one side of a face of `length` components.
+    pure function side_stride(forms, length, num_sides) result(stride)
+        implicit none (type, external)
+        type(type_law_form), intent(in) :: forms(2)
+        integer(int32), intent(in) :: length
+        integer(int32), intent(in) :: num_sides
+        integer(int32) :: stride
+
+        stride = length
+        ! Every face field has a component where a hybridized law puts unknowns on the face.
+        if (num_sides == 2 .and. any(forms%jump == JUMP_HYBRID)) stride = length - count(forms%face > 0)
+        stride = stride/num_sides
+    end function side_stride
+
     !> Add the numbers per cell to the potentials they are the sums with, of one cell or of two.
     pure subroutine fold_potentials(forms, num_sides, u)
         implicit none (type, external)
@@ -1610,7 +1645,7 @@ contains
         integer(int32) :: law, side, shift
 
         do side = 1, num_sides
-            shift = (side - 1)*(size(u, kind=int32)/num_sides)
+            shift = (side - 1)*side_stride(forms, size(u, kind=int32), num_sides)
             do law = 1, size(forms, kind=int32)
                 if (forms(law)%constant == 0) cycle
                 u(forms(law)%potential + shift) = u(forms(law)%potential + shift) + u(forms(law)%constant + shift)
@@ -1628,7 +1663,7 @@ contains
         integer(int32) :: law, side, shift
 
         do side = 1, num_sides
-            shift = (side - 1)*(size(f0, kind=int32)/num_sides)
+            shift = (side - 1)*side_stride(forms, size(f0, kind=int32), num_sides)
             do law = 1, size(forms, kind=int32)
                 if (forms(law)%constant > 0) f0(forms(law)%constant + shift) = f0(forms(law)%potential + shift)
             end do
@@ -1647,7 +1682,7 @@ contains
         integer(int32) :: law, side, shift, i, c
 
         do side = 1, num_sides
-            shift = (side - 1)*(size(g0, 1, kind=int32)/num_sides)
+            shift = (side - 1)*side_stride(forms, size(g0, 1, kind=int32), num_sides)
             do law = 1, size(forms, kind=int32)
                 if (forms(law)%constant == 0) cycle
                 i = forms(law)%potential + shift
@@ -1657,7 +1692,7 @@ contains
             end do
         end do
         do side = 1, num_sides
-            shift = (side - 1)*(size(g0, 1, kind=int32)/num_sides)
+            shift = (side - 1)*side_stride(forms, size(g0, 1, kind=int32), num_sides)
             do law = 1, size(forms, kind=int32)
                 if (forms(law)%constant == 0) cycle
                 i = forms(law)%potential + shift

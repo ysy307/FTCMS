@@ -7,7 +7,8 @@ submodule(app_ftcms) ftcms_discretization
     use :: core_constants_ids, only: COEFFICIENT_EVALUATIONS_NODAL, COEFFICIENT_EVALUATIONS_QUADRATURE, &
             FE_SPACES_CROUZEIX_RAVIART, FE_SPACES_LAGRANGE, FLUX_SPACES_BREZZI_DOUGLAS_MARINI, &
             PENALTY_SYMMETRIES_NONSYMMETRIC, PENALTY_SYMMETRIES_SYMMETRIC, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
-            POTENTIAL_BASES_REDUCED, JUMP_LOCAL, JUMP_PENALTY, JUMP_TWO_POINT
+            POTENTIAL_BASES_REDUCED, JUMP_HYBRID, JUMP_LOCAL, JUMP_PENALTY, JUMP_TWO_POINT, FLUX_LIMITERS_UPWIND, &
+            NODE_PLACEMENTS_EQUISPACED
     use :: core_interop_petscfe_space, only: ELEMENT_FLUX, facet_element, scalar_element, vector_element
     implicit none (type, external)
 
@@ -24,8 +25,8 @@ contains
         do id = 1, PHYSICS_TYPES_COUNT
             self%is_active(id) = self%input%is_active(id)
         end do
-        call self%input%get_discretization(self%space, self%degree, self%evaluation, self%flux_space, is_given)
-        call self%input%get_face_terms(self%basis, self%symmetry, self%penalty)
+        call self%input%get_discretization(self%space, self%degree, self%evaluation, self%flux_space, self%nodes, is_given)
+        call self%input%get_face_terms(self%basis, self%symmetry, self%penalty, self%limiter)
         if (.not. is_given) then
             call global_logger%log_information("discretization_settings absent: every equation is lagrange, "// &
                                                "degree 1, quadrature")
@@ -71,7 +72,7 @@ contains
             penalized = space == FE_SPACES_DISCONTINUOUS .or. space == FE_SPACES_ENRICHED_GALERKIN
             broken = space == FE_SPACES_DISCONTINUOUS .or. space == FE_SPACES_LOCAL_DISCONTINUOUS
             select case (space)
-            case (FE_SPACES_MIXED, FE_SPACES_EXPANDED_MIXED)
+            case (FE_SPACES_MIXED, FE_SPACES_EXPANDED_MIXED, FE_SPACES_HYBRIDIZED)
                 is_implemented = .true.
             case (FE_SPACES_CROUZEIX_RAVIART)
                 is_implemented = degree == 1
@@ -82,18 +83,42 @@ contains
             end select
             ! A key that does not belong to the space is an error, not a wish.
             is_implemented = is_implemented .and. any(id == [PHYSICS_TYPES_THERMAL, PHYSICS_TYPES_HYDRAULIC]) &
-                             .and. (self%flux_space(id) == 0 .or. has_flux(self, id)) &
+                             .and. (self%flux_space(id) == 0 .or. has_flux_unknown(self, id)) &
+                             .and. (self%nodes(id) == 0 .or. space == FE_SPACES_LAGRANGE) &
                              .and. (self%basis(id) == 0 .or. broken) &
                              .and. (self%symmetry(id) == 0 .or. penalized) &
-                             .and. (self%penalty(id) < 0.0_real64 .or. penalized .or. space == FE_SPACES_LOCAL_DISCONTINUOUS)
+                             .and. (self%penalty(id) < 0.0_real64 .or. penalized &
+                                    .or. any(space == [FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_HYBRIDIZED])) &
+                             .and. (self%limiter(id) == 0 .or. carries_cell_values(self, id))
             if (.not. is_implemented .or. self%evaluation(id) == COEFFICIENT_EVALUATIONS_QUADRATURE) return
-            ! The nodal flux takes the nodal temperature with the pressure.
-            is_implemented = id == PHYSICS_TYPES_HYDRAULIC .and. space == FE_SPACES_LAGRANGE .and. degree == 1 &
+            ! The nodal flux takes the temperature at the nodes of the pressure: those of the same space.
+            is_implemented = id == PHYSICS_TYPES_HYDRAULIC .and. space == FE_SPACES_LAGRANGE &
                              .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
-                             .and. self%is_active(PHYSICS_TYPES_THERMAL) .and. self%degree(PHYSICS_TYPES_THERMAL) == 1 &
-                             .and. self%space(PHYSICS_TYPES_THERMAL) == FE_SPACES_LAGRANGE
+                             .and. self%is_active(PHYSICS_TYPES_THERMAL) .and. self%degree(PHYSICS_TYPES_THERMAL) == degree &
+                             .and. self%space(PHYSICS_TYPES_THERMAL) == FE_SPACES_LAGRANGE &
+                             .and. (self%nodes(id) == NODE_PLACEMENTS_EQUISPACED .eqv. &
+                                    self%nodes(PHYSICS_TYPES_THERMAL) == NODE_PLACEMENTS_EQUISPACED)
         end associate
     end function is_implemented
+
+    !> Whether equation `id` is the heat of cell values that the liquid carries across their faces.
+    logical function carries_cell_values(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        carries_cell_values = id == PHYSICS_TYPES_THERMAL .and. self%space(id) == FE_SPACES_FINITE_VOLUME &
+                              .and. self%is_active(PHYSICS_TYPES_HYDRAULIC) .and. self%input%is_heat_advection_enabled()
+    end function carries_cell_values
+
+    !> Whether equation `id` reconstructs its face values from a gradient of its cell values.
+    pure logical function reconstructs(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        reconstructs = self%limiter(id) > FLUX_LIMITERS_UPWIND
+    end function reconstructs
 
     !> Refuse a pair of spaces one of which lacks what the other reads of it.
     !>
@@ -129,8 +154,8 @@ contains
         self%field_table%num_fields = 0
         do id = 1, PHYSICS_TYPES_COUNT
             if (.not. self%is_active(id)) cycle
-            if (has_flux(self, id) .or. self%space(id) == FE_SPACES_LOCAL_DISCONTINUOUS) call add_field(self, id, ROLE_FLUX)
-            if (self%space(id) == FE_SPACES_EXPANDED_MIXED) call add_field(self, id, ROLE_GRADIENT)
+            if (has_flux_unknown(self, id) .or. self%space(id) == FE_SPACES_LOCAL_DISCONTINUOUS) call add_field(self, id, ROLE_FLUX)
+            if (self%space(id) == FE_SPACES_EXPANDED_MIXED .or. reconstructs(self, id)) call add_field(self, id, ROLE_GRADIENT)
             call add_field(self, id, ROLE_POTENTIAL)
             if (self%space(id) == FE_SPACES_ENRICHED_GALERKIN) call add_field(self, id, ROLE_CONSTANT)
         end do
@@ -144,7 +169,7 @@ contains
                           self%evaluation(PHYSICS_TYPES_HYDRAULIC) == COEFFICIENT_EVALUATIONS_NODAL
     end procedure build_field_table
 
-    !> Whether a condition of equation `id` needs a face unknown.
+    !> Whether a condition of equation `id` needs a face unknown, or its space one on every face.
     logical function needs_face_unknowns(self, id)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
@@ -153,7 +178,8 @@ contains
         type(type_config_bc), allocatable :: configs(:)
         integer(int32) :: condition, bc_kind
 
-        needs_face_unknowns = .false.
+        needs_face_unknowns = self%space(id) == FE_SPACES_HYBRIDIZED
+        if (needs_face_unknowns) return
         call BOUNDARY_TRANSLATOR%execute(self%input, id, configs)
         if (.not. allocated(configs)) return
         do condition = 1, size(configs)
@@ -171,8 +197,17 @@ contains
         integer(int32) :: degree
 
         degree = self%degree(id)
-        if (has_flux(self, id) .and. self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) degree = degree + 1
+        if (has_flux_unknown(self, id) .and. self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) degree = degree + 1
     end function face_degree
+
+    !> Whether the flux of equation `id` is an unknown of RT or BDM, continuous or broken.
+    pure logical function has_flux_unknown(self, id)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        integer(int32), intent(in) :: id
+
+        has_flux_unknown = has_flux(self, id) .or. self%space(id) == FE_SPACES_HYBRIDIZED
+    end function has_flux_unknown
 
     subroutine add_field(self, id, role)
         implicit none (type, external)
@@ -199,7 +234,9 @@ contains
     !> potential of degree k its divergence fills; one of a local discontinuous form is
     !> a vector of the potential's own polynomials. A gradient has the flux's element
     !> cell by cell: what conducts jumps between materials, so its normal component
-    !> does, and it has to hold whatever tests it.
+    !> does, and it has to hold whatever tests it; that of cell values is one vector
+    !> per cell. A hybridized flux has the flux's element cell by cell too: the face
+    !> unknowns hold its cells together.
     pure function element_of(self, id, role) result(element)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
@@ -209,20 +246,21 @@ contains
 
         logical :: shared, full
 
-        shared = role == ROLE_FLUX
+        shared = role == ROLE_FLUX .and. self%space(id) /= FE_SPACES_HYBRIDIZED
         full = self%basis(id) /= POTENTIAL_BASES_REDUCED
         if (role == ROLE_CONSTANT) then
             element = scalar_element(0_int32)
         else if (role == ROLE_POTENTIAL) then
             select case (self%space(id))
             case (FE_SPACES_LAGRANGE, FE_SPACES_ENRICHED_GALERKIN)
-                element = scalar_element(self%degree(id), continuous=.true.)
+                element = scalar_element(self%degree(id), continuous=.true., &
+                                         equispaced=self%nodes(id) == NODE_PLACEMENTS_EQUISPACED)
             case (FE_SPACES_CROUZEIX_RAVIART)
                 element = facet_element()
             case default
                 element = scalar_element(self%degree(id), continuous=.false., tensor=full)
             end select
-        else if (self%space(id) == FE_SPACES_LOCAL_DISCONTINUOUS) then
+        else if (any(self%space(id) == [FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_FINITE_VOLUME])) then
             element = scalar_element(self%degree(id), components=PLANE_DIMENSION, continuous=.false., tensor=full)
         else if (self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) then
             element = vector_element(ELEMENT_FLUX, self%degree(id) + 1_int32, PLANE_DIMENSION, trimmed=.false., continuous=shared)
@@ -309,7 +347,8 @@ contains
                                      self%input%is_heat_advection_enabled(), self%nodal_flux)
         do id = 1, PHYSICS_TYPES_COUNT
             if (.not. (self%is_active(id) .and. has_jumps(self, id))) cycle
-            call self%physics%set_jump(id, jump_of(self%space(id)), penalty_of(self, id), theta_of(self%symmetry(id)))
+            call self%physics%set_jump(id, jump_of(self%space(id)), penalty_of(self, id), theta_of(self%symmetry(id)), &
+                                       self%limiter(id))
         end do
     end procedure set_physics_layout
 
@@ -324,18 +363,24 @@ contains
             jump = JUMP_TWO_POINT
         case (FE_SPACES_LOCAL_DISCONTINUOUS)
             jump = JUMP_LOCAL
+        case (FE_SPACES_HYBRIDIZED)
+            jump = JUMP_HYBRID
         case default
             jump = JUMP_PENALTY
         end select
     end function jump_of
 
-    !> \(\sigma k^2\) of one equation.
+    !> \(\sigma k^2\) of one equation, or the \(\tau h/\delta\) of a hybridized one, zero unless given.
     pure function penalty_of(self, id) result(penalty)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         integer(int32), intent(in) :: id
         real(real64) :: penalty
 
+        if (self%space(id) == FE_SPACES_HYBRIDIZED) then
+            penalty = max(self%penalty(id), 0.0_real64)
+            return
+        end if
         penalty = DEFAULT_PENALTY
         if (self%penalty(id) >= 0.0_real64) penalty = self%penalty(id)
         penalty = penalty*real(self%degree(id)**2, real64)

@@ -707,10 +707,11 @@
             ('DISCONTINUOUS',       5, 'discontinuous'), &
             ('ENRICHED_GALERKIN',   6, 'enriched_galerkin'), &
             ('LOCAL_DISCONTINUOUS', 7, 'local_discontinuous'), &
-            ('FINITE_VOLUME',       8, 'finite_volume') &
+            ('FINITE_VOLUME',       8, 'finite_volume'), &
+            ('HYBRIDIZED',          9, 'hybridized') &
         ], &
-        'num' : 8, &
-        'id_range' : [1, 8] &
+        'num' : 9, &
+        'id_range' : [1, 9] &
     }
 
     #:set POTENTIAL_BASES = { &
@@ -740,6 +741,40 @@
         ], &
         'num' : 3, &
         'id_range' : [1, 3] &
+    }
+
+    #:set FLUX_LIMITERS = { &
+        'type_name'  : 'type_flux_limiters', &
+        'obj_name'   : 'FLUX_LIMITERS', &
+        'category'   : 'FLUX_LIMITER', &
+        'suffix'     : 'flux_limiter', &
+        'description': 'How far a finite volume reconstructs the temperature the liquid carries across a face', &
+        'items'      : [ &
+            ('UPWIND',              1, 'upwind'), &
+            ('UNLIMITED',           2, 'unlimited'), &
+            ('MINMOD',              3, 'minmod'), &
+            ('VAN_LEER',            4, 'van_leer'), &
+            ('VAN_ALBADA',          5, 'van_albada'), &
+            ('SUPERBEE',            6, 'superbee'), &
+            ('MONOTONIZED_CENTRAL', 7, 'monotonized_central'), &
+            ('SINE',                8, 'sine') &
+        ], &
+        'num' : 8, &
+        'id_range' : [1, 8] &
+    }
+
+    #:set NODE_PLACEMENTS = { &
+        'type_name'  : 'type_node_placements', &
+        'obj_name'   : 'NODE_PLACEMENTS', &
+        'category'   : 'NODE_PLACEMENT', &
+        'suffix'     : 'node_placement', &
+        'description': 'Where a Lagrange element places its nodes on a cell', &
+        'items'      : [ &
+            ('GAUSS_LOBATTO', 1, 'gauss_lobatto'), &
+            ('EQUISPACED',    2, 'equispaced') &
+        ], &
+        'num' : 2, &
+        'id_range' : [1, 2] &
     }
 
     #:set COEFFICIENT_EVALUATIONS = { &
@@ -855,10 +890,11 @@
             ('NONE',        0, 'none', r'The unknowns they share'), &
             ('PENALTY',     1, 'penalty', r'The mean of both fluxes, and a penalty on the jump'), &
             ('TWO_POINT',   2, 'two_point', r'The difference of two cell values'), &
-            ('LOCAL',       3, 'local', r"One side's potential and the other's flux, and a penalty") &
+            ('LOCAL',       3, 'local', r"One side's potential and the other's flux, and a penalty"), &
+            ('HYBRID',      4, 'hybrid', r'A potential of its own on the face, where both normal fluxes balance') &
         ], &
-        'num' : 4, &
-        'id_range' : [0, 3] &
+        'num' : 5, &
+        'id_range' : [0, 4] &
     }
 
     #:set SLOT = { &
@@ -948,6 +984,8 @@
         FLUX_SPACES, &
         POTENTIAL_BASES, &
         PENALTY_SYMMETRIES, &
+        FLUX_LIMITERS, &
+        NODE_PLACEMENTS, &
         TANGENT, &
         CLOSURE, &
         CLOSURE_SLOPES, &

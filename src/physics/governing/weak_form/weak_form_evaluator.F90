@@ -114,7 +114,9 @@ contains
         logical :: ok
 
         associate (water => layout%forms(tangent_pressure))
-            if (water%potential == 0 .or. water%flux > 0 .or. water%nodal .or. water%jump == JUMP_TWO_POINT) return
+            if (water%potential == 0 .or. water%flux > 0 .or. water%jump == JUMP_TWO_POINT) return
+            ! A nodal Darcy term has no flux at the point, but the carried heat does.
+            if (water%nodal .and. .not. layout%heat_advection) return
         end associate
         do w = 1, size(layout%forms, kind=int32)
             if (layout%forms(w)%potential == 0) cycle

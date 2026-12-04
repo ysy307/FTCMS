@@ -361,13 +361,15 @@ contains
     !> Register every condition of `Conditions.json` in the role its space gives it.
     !>
     !> A condition that needs a potential on its faces which the unknowns of the
-    !> space do not hold there gets face unknowns on its faces.
+    !> space do not hold there gets face unknowns on its faces; a hybridized
+    !> equation has them on every face.
     subroutine add_boundaries(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_config_bc), allocatable :: configs(:)
         integer(int32) :: id, condition, boundary_id, bc_kind
+        integer(c_int) :: ierr
 
         do id = 1, PHYSICS_TYPES_COUNT
             if (.not. self%is_active(id)) cycle
@@ -375,7 +377,14 @@ contains
             if (.not. allocated(configs)) allocate (configs(0))
             call self%physics%install_boundary_conditions(id, configs)
             call copy_boundary_label(self, id, configs)
-            if (has_flux(self, id) .or. self%space(id) == FE_SPACES_LOCAL_DISCONTINUOUS) then
+            if (self%space(id) == FE_SPACES_HYBRIDIZED) then
+                ierr = 0
+                ! PETSc's depth label holds every face at the value of their dimension.
+                call self%field_table%elements%place(field_of(self, id, ROLE_FACE) - self%field_table%num_fields, "depth", &
+                                                     PLANE_DIMENSION - 1_int32, ierr)
+                if (ierr /= 0) error stop "PETSc could not place the face unknowns of a hybridized equation"
+            end if
+            if (has_flux(self, id) .or. any(self%space(id) == [FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_HYBRIDIZED])) then
                 call close_unlisted_boundary(self, id, configs)
             end if
 
@@ -557,7 +566,8 @@ contains
     !>
     !> With the flux an unknown the natural condition is a zero potential, not a zero
     !> flux, so the boundary a project leaves unstated would otherwise drain.
-    !> This keeps an unstated boundary closed, as it is for a `lagrange` field.
+    !> This keeps an unstated boundary closed, as it is for a `lagrange` field: a
+    !> hybridized equation by the row of its face unknowns there.
     subroutine close_unlisted_boundary(self, id, configs)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
@@ -597,6 +607,8 @@ contains
         end do
         if (has_flux(self, id)) then
             call add_essential(self, 0_int32, SLOT_ESSENTIAL_FLUX, field_of(self, id, ROLE_FLUX), label, 1_int32)
+        else if (self%space(id) == FE_SPACES_HYBRIDIZED) then
+            slot = add_slot(self, id, 0_int32, ROLE_FACE, SLOT_FACE_INFLOW, label, 1_int32)
         else
             slot = add_slot(self, id, 0_int32, ROLE_POTENTIAL, SLOT_OPEN_FLUX, label, 1_int32)
         end if
@@ -841,8 +853,12 @@ contains
         PetscErrorCode :: ierr
         integer(c_int) :: cerr
         character(len=16) :: count
+        ! The options of the solver of the faces of a condensed system follow this, after the solver's prefix.
+        character(len=*), parameter :: FACES_PREFIX = "condensed_"
         character(len=:), allocatable :: petsc_options
+        character(len=len(SOLVER_PREFIX) + len(FACES_PREFIX)) :: direct
         integer(int32) :: max_iterations
+        logical :: condensed
 
         call self%input%get_solver_options(petsc_options, max_iterations)
         call insert_prefixed_options(petsc_options)
@@ -863,10 +879,16 @@ contains
         else
             call set_default_option("-"//SOLVER_PREFIX//"snes_linesearch_type", "nleqerr")
         end if
+        condensed = .false.
         if (.not. option_is_set("-"//SOLVER_PREFIX//"pc_type")) then
+            ! Cells that meet through unknowns on faces alone are eliminated one by one, and the faces solved directly.
+            condensed = all(.not. self%is_active .or. self%space == FE_SPACES_HYBRIDIZED)
+            direct = SOLVER_PREFIX
+            if (condensed) direct = SOLVER_PREFIX//FACES_PREFIX
             call set_default_option("-"//SOLVER_PREFIX//"ksp_type", "preonly")
-            call set_default_option("-"//SOLVER_PREFIX//"pc_type", "lu")
-            call set_default_option("-"//SOLVER_PREFIX//"pc_factor_mat_solver_type", "mumps")
+            call set_default_option("-"//trim(direct)//"ksp_type", "preonly")
+            call set_default_option("-"//trim(direct)//"pc_type", "lu")
+            call set_default_option("-"//trim(direct)//"pc_factor_mat_solver_type", "mumps")
         end if
 
         call SNESCreate(PETSC_COMM_WORLD, self%snes, ierr)
@@ -880,6 +902,11 @@ contains
         call check_status(cerr, "PETSc could not give the nonlinear solver its matrix")
         call SNESSetFromOptions(self%snes, ierr)
         call check_status(ierr, "PETSc could not set up the nonlinear solver")
+        if (condensed) then
+            call self%field_table%elements%condense(transfer(self%snes%v, c_null_ptr), cerr)
+            call check_status(cerr, "PETSc could not condense the linear systems onto the faces")
+            call global_logger%log_information("linear systems: the unknowns of each cell are eliminated, the faces solved")
+        end if
         call install_assembly(self)
         if (self%num_seepage > 0) then
             call VecDuplicate(self%solution, self%lower_bound, ierr)

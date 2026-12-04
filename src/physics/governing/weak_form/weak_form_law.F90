@@ -34,6 +34,7 @@ contains
         self%forms(law)%jump = jump
         self%forms(law)%penalty = penalty
         self%forms(law)%symmetry = symmetry
+        self%forms(law)%limiter = limiter
     end procedure set_jump
 
     module procedure set_layout
@@ -74,7 +75,7 @@ contains
             water%coefficient = CLOSURE_CONDUCTIVITY
             water%nodal = nodal
             if (any(self%forms%potential == 0 .and. self%forms%flux > 0)) error stop "A flux of the layout has no potential"
-            if (any(self%forms%flux == 0 .and. self%forms%gradient > 0)) error stop "A gradient of the layout has no flux"
+            if (any(self%forms%potential == 0 .and. self%forms%gradient > 0)) error stop "A gradient of the layout has no potential"
             if (any(self%forms%potential == 0 .and. self%forms%constant > 0)) error stop "A number per cell has no potential"
             if (any(self%forms%potential == 0 .and. self%forms%face > 0)) error stop "A face unknown has no potential"
             self%enriched = any(self%forms%constant > 0)
@@ -173,6 +174,10 @@ contains
                 if (form%potential == 0) cycle
                 if (form%flux == 0) then
                     state%gradients(:, law) = form%potential_scale*u_x(:, form%potential)
+                    ! Cell values have no gradient of their own: one that is an unknown reconstructs their faces.
+                    if (form%gradient > 0) then
+                        state%drivers(:, law) = form%gradient_scale*u(form%gradient:form%gradient + PLANE_DIMENSION - 1)
+                    end if
                     cycle
                 end if
                 state%fluxes(:, law) = form%flux_scale*u(form%flux:form%flux + PLANE_DIMENSION - 1)
@@ -292,7 +297,13 @@ contains
 
         associate (form => self%forms(law))
             f0(form%potential) = f0(form%potential) + (read_rate(law, state, rate) + state%divergences(law))*form%row_scale
-            if (form%nodal .or. form%jump == JUMP_TWO_POINT) return
+            if (form%nodal .or. form%jump == JUMP_TWO_POINT) then
+                ! The gradient of cell values: its mass here, what its faces give it in `weak_form_jump`.
+                if (form%gradient > 0) then
+                    f0(form%gradient:form%gradient + PLANE_DIMENSION - 1) = state%drivers(:, law)/form%potential_scale
+                end if
+                return
+            end if
             call self%compute_point_law(law, state, values)
             if (form%flux == 0) then
                 f1(:, form%potential) = f1(:, form%potential) &
@@ -324,7 +335,7 @@ contains
         real(real64), intent(inout) :: g3(:, :, :, :)
 
         type(type_point_law) :: values
-        integer(int32) :: w
+        integer(int32) :: w, d
 
         associate (form => self%forms(law))
             if (state%transient) then
@@ -336,7 +347,13 @@ contains
                                                                   *form%row_scale*state%lead/state%dt
                 end do
             end if
-            if (form%nodal .or. form%jump == JUMP_TWO_POINT) return
+            if (form%nodal .or. form%jump == JUMP_TWO_POINT) then
+                if (form%gradient == 0) return
+                do d = 1, PLANE_DIMENSION
+                    g0(form%gradient + d - 1, form%gradient + d - 1) = form%gradient_scale/form%potential_scale
+                end do
+                return
+            end if
             call self%compute_point_law(law, state, values)
             if (form%flux > 0) then
                 call add_flux_rows(self, law, state, values, g0, g1, g2)

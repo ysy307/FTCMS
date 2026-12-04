@@ -98,6 +98,7 @@ target_sources(SOLVER_CORE PRIVATE
     interop/petscfe/petscfe_space.F90
     interop/petscfe/petscfe_assembly.c
     interop/petscfe/petscfe_assembly.F90
+    interop/petscfe/petscfe_condense.c
     interop/petscfe/petscfe_volume.F90
     interop/petscfe/petscfe_interior.F90
     interop/petscds/petscds_shim.c

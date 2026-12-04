@@ -1,10 +1,8 @@
 submodule(io_input) input_conditions_boundary
     use :: core_constants_ids, only: BC_DATA_PROVIDERS_CONSTANT, BC_DATA_PROVIDERS_TABLE, HYDRAULIC_BC_TYPES_ATMOSPHERIC, &
-            HYDRAULIC_BC_TYPES_COUNT, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_ROBIN, &
-            PHYSICS_TYPES_COUNT, &
+            HYDRAULIC_BC_TYPES_COUNT, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, PHYSICS_TYPES_COUNT, &
             PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_MECHANICAL, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_ATMOSPHERIC, &
-            THERMAL_BC_TYPES_CONVECTIVE, THERMAL_BC_TYPES_COUNT, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, &
-            THERMAL_BC_TYPES_RADIATION, THERMAL_BC_TYPES_ROBIN
+            THERMAL_BC_TYPES_COUNT, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX
     use :: core_constants_error, only: ERROR_CODES_VAR_INVALID
     implicit none (type, external)
     !------------------------------------------------------------------------------------------------------------------------------
@@ -185,7 +183,7 @@ contains
         character(len=*), intent(inout) :: path(:)
         integer(int32), intent(in) :: bc_kind
 
-        logical :: found, found_time_real, found_time_string
+        logical :: found
         integer(int32) :: i, n
 
         n = size(path)
@@ -194,15 +192,10 @@ contains
             call ERROR%raise(ERROR_CODES_VAR_INVALID, opt=json%join(path(1:n - 1)))
         end if
         allocate (boundary%values(boundary%num_time_points))
-        if (.not. (is_scalar_condition(bc_kind) .or. any(bc_kind == [THERMAL_BC_TYPES_ROBIN, THERMAL_BC_TYPES_CONVECTIVE, &
-                                                                     THERMAL_BC_TYPES_RADIATION, HYDRAULIC_BC_TYPES_ROBIN]))) return
-
         do i = 1, boundary%num_time_points
             path(n - 1) = values//"("//to_string(i)//")"
             path(n) = "time"
-            call json%get_value(json%join(path), boundary%values(i)%time, found=found_time_real, is_required=.false.)
-            call json%get_value(json%join(path), boundary%values(i)%time_iso, found=found_time_string, is_required=.false.)
-            if (.not. (found_time_real .or. found_time_string)) call ERROR%raise(ERROR_CODES_VAR_INVALID, opt=json%join(path))
+            call json%get_value(json%join(path), boundary%values(i)%time, is_required=.true.)
             path(n) = "value"
             if (is_scalar_condition(bc_kind)) then
                 call json%get_value(json%join(path), boundary%values(i)%value, is_required=.true.)

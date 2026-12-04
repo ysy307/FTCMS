@@ -3,59 +3,107 @@
 
 !> The mesh of a nodal water field, as the weak form integrates its Darcy term.
 !>
-!> The weak form is handed each cell once with its physical basis gradients, and
-!> numbers no vertex itself: every (material, vertex) pair the local cells hold
-!> is one node. A cell has as many nodes as it has vertices.
+!> The weak form is handed each cell once with its physical basis gradients and
+!> the weights of its nodes, and numbers no node itself: every (material, node)
+!> pair the local cells hold is one node, a node being one unknown of the pressure.
 submodule(app_ftcms) ftcms_nodal_flux
-    use :: petscdmplex, only: DMPlexGetConeSize, DMPlexGetDepthStratum
+    use :: core_constants_ids, only: PHYSICS_TYPES_HYDRAULIC
     use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
-    use :: core_constants_sizes, only: MAX_CELL_NODES
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
 
 contains
 
     module procedure install_nodal_flux
-        PetscSection :: section
-        PetscInt :: vertices(MAX_CELL_NODES)
-        PetscInt :: cell, c_start, c_end, v_start, v_end
-        PetscErrorCode :: ierr
-        integer(int32), allocatable :: slots(:), nodes(:, :), counts(:), node_of(:, :)
-        real(real64), allocatable :: measures(:), gradients(:, :, :)
+        type(c_ptr) :: dm
+        integer(c_int), allocatable :: cells(:)
+        integer(int32), allocatable :: slots(:), counts(:), nodes(:, :), node_of(:, :)
+        real(real64), allocatable :: weights(:, :), measures(:), gradients(:, :, :)
         real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        integer(int32) :: e, i, num_cells, count
+        integer(c_int) :: c_start, c_end, cerr
+        integer(int32) :: e, i, count
 
-        call DMGetLocalSection(self%dm, section, ierr)
-        call check_status(ierr, "PETSc could not read the nodes of the mesh")
-        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
-        call check_status(ierr, "PETSc could not read the nodes of the mesh")
-        call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
-        call check_status(ierr, "PETSc could not read the nodes of the mesh")
-        num_cells = int(c_end - c_start, int32)
-        allocate (slots(num_cells), counts(num_cells), nodes(MAX_CELL_NODES, num_cells))
-        allocate (node_of(size(self%material_ids), v_start:v_end - 1), source=0_int32)
+        dm = transfer(self%dm%v, c_null_ptr)
+        call PETSCFE_ASSEMBLY%get_cells(dm, c_start, c_end, cerr)
+        call check_status(cerr, "PETSc could not read the cells of the mesh")
+        allocate (cells, source=[(e, e=c_start, c_end - 1)])
+        call read_cell_nodes(self, dm, cells, counts, nodes, weights)
+        allocate (slots(size(cells)))
+        allocate (node_of(size(self%material_ids), maxval(nodes)), source=0_int32)
         count = 0
-        do e = 1, num_cells
-            cell = c_start + e - 1
-            call cell_coefficients(self, cell, slots(e), inverse_mobility)
-            call read_cell_vertices(self%dm, section, cell, counts(e), vertices)
+        do e = 1, size(cells, kind=int32)
+            call cell_coefficients(self, cells(e), slots(e), inverse_mobility)
             if (slots(e) < 1 .or. slots(e) > size(node_of, 1)) error stop "A cell names a material the closure lacks"
             do i = 1, counts(e)
-                if (node_of(slots(e), vertices(i)) == 0) then
+                if (node_of(slots(e), nodes(i, e)) == 0) then
                     count = count + 1
-                    node_of(slots(e), vertices(i)) = count
+                    node_of(slots(e), nodes(i, e)) = count
                 end if
-                nodes(i, e) = node_of(slots(e), vertices(i))
+                nodes(i, e) = node_of(slots(e), nodes(i, e))
             end do
         end do
-        call self%physics%install_nodal_flux(num_cells, count)
-        do e = 1, num_cells
-            cell = c_start + e - 1
-            call cell_coefficients(self, cell, slots(e), inverse_mobility)
-            call read_gradients(self, cell, counts(e), measures, gradients)
-            call self%physics%integrate_nodal_cell(e, slots(e), nodes(:counts(e), e), inverse_mobility, measures, gradients)
+        call self%physics%install_nodal_flux(size(cells, kind=int32), count, maxval(counts))
+        do e = 1, size(cells, kind=int32)
+            call cell_coefficients(self, cells(e), slots(e), inverse_mobility)
+            call read_gradients(self, cells(e), counts(e), measures, gradients)
+            call self%physics%integrate_nodal_cell(e, slots(e), nodes(:counts(e), e), weights(:counts(e), e), &
+                                                   inverse_mobility, measures, gradients)
         end do
     end procedure install_nodal_flux
+
+    !> The nodes of every cell, as positions of the pressure's unknowns in a local
+    !> vector, and their weights.
+    !>
+    !> A closure holds the temperature's nodes, then the pressure's, of the same
+    !> element; PETSc's closure order, orientation flips included, gives a node the
+    !> same position from every cell. Refuses by `error stop` a shape whose nodes have
+    !> weights that are not all positive.
+    subroutine read_cell_nodes(self, dm, cells, counts, nodes, weights)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        type(c_ptr), intent(in) :: dm
+        integer(c_int), intent(in) :: cells(:)
+        !> Nodes of each cell, and at (i, cell) the position and the weight of each; reallocated.
+        integer(int32), allocatable, intent(inout) :: counts(:)
+        integer(int32), allocatable, intent(inout) :: nodes(:, :)
+        real(real64), allocatable, intent(inout) :: weights(:, :)
+
+        character(len=*), parameter :: FAILED = "PETSc could not read the nodes of the mesh"
+        integer(c_int), allocatable :: shapes(:), found(:), dofs(:, :)
+        integer(int32), allocatable :: held(:)
+        real(real64), allocatable :: signs(:, :), shape_weights(:)
+        integer(c_int) :: dim, num_points, num_dofs, num_components, max_components, cerr
+        integer(int32) :: s, n, e
+
+        allocate (shapes(size(cells)), counts(size(cells)))
+        call PETSCFE_ASSEMBLY%get_cell_shapes(dm, cells, shapes, cerr)
+        if (cerr == 0) call PETSCFE_ASSEMBLY%get_shapes(dm, found, cerr)
+        call check_status(cerr, FAILED)
+        do s = 1, size(found, kind=int32)
+            call PETSCFE_ASSEMBLY%get_sizes(dm, found(s), dim, num_points, num_dofs, num_components, max_components, cerr)
+            call check_status(cerr, FAILED)
+            where (shapes == found(s)) counts(:) = int(num_dofs, int32)/2
+        end do
+        allocate (nodes(maxval(counts), size(cells)), source=0_int32)
+        allocate (weights(maxval(counts), size(cells)), source=0.0_real64)
+        do s = 1, size(found, kind=int32)
+            if (.not. any(shapes == found(s))) cycle
+            allocate (held, source=pack([(e, e=1, size(cells, kind=int32))], shapes == found(s)))
+            n = counts(held(1))
+            allocate (dofs(2*n, size(held)), signs(2*n, size(held)), shape_weights(n))
+            call PETSCFE_ASSEMBLY%get_closure_map(dm, cells(held), dofs, signs, cerr)
+            if (cerr == 0) call self%field_table%elements%get_node_weights(found(s), self%pressure_field, shape_weights, cerr)
+            call check_status(cerr, FAILED)
+            if (any(shape_weights <= 0.0_real64)) then
+                write (*, '(a)') "Not implemented: nodal coefficients on cells of "//to_text(n)//" nodes of degree "// &
+                    to_text(self%degree(PHYSICS_TYPES_HYDRAULIC))//", whose weights are not all positive"
+                error stop "Nodal coefficients need nodes of positive weights"
+            end if
+            nodes(:n, held) = int(dofs(n + 1:, :), int32)
+            weights(:n, held) = spread(shape_weights, 2, size(held))
+            deallocate (held, dofs, signs, shape_weights)
+        end do
+    end subroutine read_cell_nodes
 
     !> The measure and the basis gradients of one cell at every quadrature point.
     subroutine read_gradients(self, cell, num_nodes, measures, gradients)
@@ -114,47 +162,5 @@ contains
         call DMPlexVecRestoreClosure(self%dm, section, self%local_solution, cell, closure_size, closure, ierr)
         if (ierr /= 0) error stop "PETSc could not read the nodes of a cell"
     end procedure compute_nodal_cell_flux
-
-    !> The mesh vertex of every node of a cell, in the closure's node order.
-    !>
-    !> A field of this form has one degree of freedom on each vertex and none
-    !> elsewhere; fails by `error stop` on any other layout.
-    subroutine read_cell_vertices(dm, section, cell, num_nodes, vertices)
-        implicit none (type, external)
-        DM, intent(in) :: dm
-        PetscSection, intent(in) :: section
-        PetscInt, intent(in) :: cell
-        !> How many nodes the cell has: as many as it has sides.
-        integer(int32), intent(inout) :: num_nodes
-        PetscInt, intent(inout) :: vertices(MAX_CELL_NODES)
-
-        character(len=*), parameter :: FAILED = "PETSc could not read the nodes of a cell"
-        PetscInt, pointer :: points(:)
-        PetscInt :: closure_size, num_dofs, num_sides, k
-        PetscErrorCode :: ierr
-        integer(int32) :: found
-
-        nullify (points)
-        vertices = -1
-        found = 0
-        call DMPlexGetConeSize(dm, cell, num_sides, ierr)
-        call check_status(ierr, FAILED)
-        call DMPlexGetTransitiveClosure(dm, cell, PETSC_TRUE, closure_size, points, ierr)
-        if (ierr /= 0) error stop FAILED
-        num_nodes = int(num_sides, int32)
-        do k = 1, closure_size
-            call PetscSectionGetFieldDof(section, points(2*k - 1), 0, num_dofs, ierr)
-            call check_status(ierr, FAILED)
-            if (num_dofs == 0) cycle
-            found = found + 1
-            if (num_dofs /= 1 .or. found > min(num_nodes, MAX_CELL_NODES)) then
-                error stop "The nodal flux needs one unknown per vertex"
-            end if
-            vertices(found) = points(2*k - 1)
-        end do
-        if (found /= num_nodes) error stop "The nodal flux needs one unknown per vertex"
-        call DMPlexRestoreTransitiveClosure(dm, cell, PETSC_TRUE, closure_size, points, ierr)
-        call check_status(ierr, FAILED)
-    end subroutine read_cell_vertices
 
 end submodule ftcms_nodal_flux

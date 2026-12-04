@@ -7,8 +7,8 @@ module io_input
     use, intrinsic :: iso_fortran_env, only: int32, output_unit, real64
     use, intrinsic :: iso_c_binding, only: c_ptr
     use :: stdlib_strings, only: to_string, strip, ends_with
-    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, FLUX_SPACES, PENALTY_SYMMETRIES, &
-            POTENTIAL_BASES, hcf_viscosity_types, IC_TARGETS, &
+    use :: module_core, only: COEFFICIENT_EVALUATIONS, error_codes, FE_SPACES, FLUX_LIMITERS, FLUX_SPACES, PENALTY_SYMMETRIES, &
+            POTENTIAL_BASES, NODE_PLACEMENTS, hcf_viscosity_types, IC_TARGETS, &
             nonlinear_criteria, nonlinear_logic, nonlinear_norm_criteria, nonlinear_solver, norm_types, PHYSICS_TYPES, &
             physics_units, ERROR, swcc_models, bc_data_providers, hydraulic_bc_types, ic_methods, thermal_bc_types, &
             type_coordinate_dp, constitutive_properties, file_formats, gcc_types, gravity_acceleration, hcf_modes, &
@@ -304,21 +304,25 @@ module io_input
     !> Every equation takes the same choices, so heat, water and deformation are
     !> configured alike: the finite element space (`FE_SPACES` id), its polynomial
     !> degree, where the constitutive laws are evaluated
-    !> (`COEFFICIENT_EVALUATIONS` id), and the space of the flux of an equation that has one
-    !> (`FLUX_SPACES` id, 0 where the input states none). An equation whose cells share
+    !> (`COEFFICIENT_EVALUATIONS` id), the space of the flux of an equation that has one
+    !> (`FLUX_SPACES` id) and the nodes of a Lagrange potential (`NODE_PLACEMENTS` id), 0 where
+    !> the input states none. An equation whose cells share
     !> no unknowns may state the polynomials of its potential (`POTENTIAL_BASES` id), the
-    !> symmetry of its penalty form (`PENALTY_SYMMETRIES` id) and its penalty, 0, 0 and
-    !> negative where the input states none. Whether a combination is implemented is
-    !> decided by the engine, which refuses the ones it has no kernels for.
+    !> symmetry of its penalty form (`PENALTY_SYMMETRIES` id), its penalty and the limiter of
+    !> what its faces carry (`FLUX_LIMITERS` id), 0, 0, negative and 0 where the input states
+    !> none. Whether a combination is implemented is decided by the engine, which refuses the
+    !> ones it has no kernels for.
     type :: type_discretization_settings
         private
         integer(int32) :: space(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: coefficient_evaluation(PHYSICS_TYPES_COUNT) = 1
         integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
+        integer(int32) :: nodes(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: basis(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: symmetry(PHYSICS_TYPES_COUNT) = 0
         real(real64) :: penalty(PHYSICS_TYPES_COUNT) = -1.0_real64
+        integer(int32) :: limiter(PHYSICS_TYPES_COUNT) = 0
         !> Whether `Basic.json` stated the block, as opposed to the defaults.
         logical :: is_given = .false.
     contains
@@ -480,7 +484,6 @@ module io_input
     type :: type_boundary_local_time_dependent
         private
         real(real64) :: time
-        character(:), allocatable :: time_iso
         real(real64) :: value
         real(real64), allocatable :: values(:)
     end type type_boundary_local_time_dependent
@@ -1332,22 +1335,23 @@ contains
         is_segregating_input = self%basic%is_segregating(index)
     end function is_segregating_input
 
-    !> The finite-element space, degree, coefficient evaluation and flux space of
+    !> The finite-element space, degree, coefficient evaluation, flux space and nodes of
     !> each equation, and whether Basic.json states them.
-    pure subroutine get_discretization_input(self, space, degree, evaluation, flux_space, is_given)
+    pure subroutine get_discretization_input(self, space, degree, evaluation, flux_space, nodes, is_given)
         implicit none (type, external)
         class(type_input), intent(in) :: self
         integer(int32), intent(inout) :: space(PHYSICS_TYPES_COUNT), degree(PHYSICS_TYPES_COUNT)
         integer(int32), intent(inout) :: evaluation(PHYSICS_TYPES_COUNT)
-        !> `FLUX_SPACES` id, 0 where the input states none.
+        !> `FLUX_SPACES` and `NODE_PLACEMENTS` ids, 0 where the input states none.
         integer(int32), intent(inout) :: flux_space(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: nodes(PHYSICS_TYPES_COUNT)
         logical, intent(inout) :: is_given
 
-        call self%basic%get_discretization(space, degree, evaluation, flux_space, is_given)
+        call self%basic%get_discretization(space, degree, evaluation, flux_space, nodes, is_given)
     end subroutine get_discretization_input
 
-    !> The polynomials of the potential, the symmetry of the penalty form and the penalty of each equation.
-    subroutine get_face_terms_input(self, basis, symmetry, penalty)
+    !> The polynomials of the potential, the symmetry of the penalty form, the penalty and the limiter of each equation.
+    subroutine get_face_terms_input(self, basis, symmetry, penalty, limiter)
         implicit none (type, external)
         class(type_input), intent(in) :: self
         !> `POTENTIAL_BASES` and `PENALTY_SYMMETRIES` ids, 0 where the input states none.
@@ -1355,8 +1359,10 @@ contains
         integer(int32), intent(inout) :: symmetry(PHYSICS_TYPES_COUNT)
         !> Negative where the input states none.
         real(real64), intent(inout) :: penalty(PHYSICS_TYPES_COUNT)
+        !> `FLUX_LIMITERS` ids, 0 where the input states none.
+        integer(int32), intent(inout) :: limiter(PHYSICS_TYPES_COUNT)
 
-        call self%basic%get_face_terms(basis, symmetry, penalty)
+        call self%basic%get_face_terms(basis, symmetry, penalty, limiter)
     end subroutine get_face_terms_input
 
     !> The C handle of the DM of the mesh the geometry reader read, which the input keeps owning.
@@ -1613,31 +1619,35 @@ contains
         get_computation_dimension_basic = self%simulation_settings%calculate_dimension
     end function get_computation_dimension_basic
 
-    pure subroutine get_discretization_basic(self, space, degree, evaluation, flux_space, is_given)
+    pure subroutine get_discretization_basic(self, space, degree, evaluation, flux_space, nodes, is_given)
         implicit none (type, external)
         class(type_input_basic), intent(in) :: self
         integer(int32), intent(inout) :: space(PHYSICS_TYPES_COUNT), degree(PHYSICS_TYPES_COUNT)
         integer(int32), intent(inout) :: evaluation(PHYSICS_TYPES_COUNT)
         integer(int32), intent(inout) :: flux_space(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: nodes(PHYSICS_TYPES_COUNT)
         logical, intent(inout) :: is_given
 
         space = self%discretization_settings%space
         degree = self%discretization_settings%degree
         evaluation = self%discretization_settings%coefficient_evaluation
         flux_space = self%discretization_settings%flux_space
+        nodes = self%discretization_settings%nodes
         is_given = self%discretization_settings%is_given
     end subroutine get_discretization_basic
 
-    pure subroutine get_face_terms_basic(self, basis, symmetry, penalty)
+    pure subroutine get_face_terms_basic(self, basis, symmetry, penalty, limiter)
         implicit none (type, external)
         class(type_input_basic), intent(in) :: self
         integer(int32), intent(inout) :: basis(PHYSICS_TYPES_COUNT)
         integer(int32), intent(inout) :: symmetry(PHYSICS_TYPES_COUNT)
         real(real64), intent(inout) :: penalty(PHYSICS_TYPES_COUNT)
+        integer(int32), intent(inout) :: limiter(PHYSICS_TYPES_COUNT)
 
         basis = self%discretization_settings%basis
         symmetry = self%discretization_settings%symmetry
         penalty = self%discretization_settings%penalty
+        limiter = self%discretization_settings%limiter
     end subroutine get_face_terms_basic
 
     pure subroutine get_solver_options_basic(self, petsc_options, max_iterations)

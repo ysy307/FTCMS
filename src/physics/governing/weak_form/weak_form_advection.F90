@@ -15,11 +15,9 @@
 !> evaluated at the quadrature point. A `nodal` water field uses the same
 !> pointwise flux here: its element-mean conductivity enters the water row only.
 !>
-!> The Jacobian carries the dependence on both gradients and on a flux unknown.
-!> In a heat row that also holds the conduction, the dependence of Darcy's flux on
-!> the state is not differentiated: it is second order in the advection, which is
-!> small against conduction in these soils. A heat law with a flux has no conduction
-!> in that row for it to be small against, and it is. \(C_l\) is lagged always.
+!> The Jacobian carries the dependence on both gradients, on a flux unknown and of
+!> Darcy's flux on the state: at a freezing front \(\partial p_l/\partial T\) changes
+!> within millikelvins, so that dependence is not small. \(C_l\) is lagged always.
 submodule(physics_governing_weak_form) weak_form_advection
     implicit none (type, external)
 
@@ -63,7 +61,6 @@ contains
             if (water%flux == 0) then
                 call add_gradient_slope(self, tangent_pressure, state, &
                                         weight*matmul(gradient, point%slopes(:, :, tangent_pressure)), g0, g1)
-                if (heat%flux == 0) return
                 do w = 1, size(self%forms, kind=int32)
                     g0(heat%potential, self%forms(w)%potential) = g0(heat%potential, self%forms(w)%potential) &
                         + weight*self%forms(w)%potential_scale*dot_product(gradient, point%state_slopes(:, w))

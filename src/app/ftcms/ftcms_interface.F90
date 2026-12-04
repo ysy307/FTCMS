@@ -60,9 +60,9 @@ module app_ftcms
     use :: module_weak_form, only: type_weak_form
     use :: governing_atmosphere, only:type_assimilation_controller
     use :: core_constants_ids, only: FE_SPACES_CROUZEIX_RAVIART, FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, &
-            FE_SPACES_EXPANDED_MIXED, FE_SPACES_FINITE_VOLUME, FE_SPACES_LAGRANGE, FE_SPACES_LOCAL_DISCONTINUOUS, &
-            FE_SPACES_MIXED, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_SEEPAGE, &
-            PHYSICS_TYPES_COUNT, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX
+            FE_SPACES_EXPANDED_MIXED, FE_SPACES_FINITE_VOLUME, FE_SPACES_HYBRIDIZED, FE_SPACES_LAGRANGE, &
+            FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_MIXED, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
+            HYDRAULIC_BC_TYPES_SEEPAGE, PHYSICS_TYPES_COUNT, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX
     use :: core_constants_sizes, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION
     implicit none (type, external)
     private
@@ -206,12 +206,14 @@ module app_ftcms
         integer(int32) :: space(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: degree(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: evaluation(PHYSICS_TYPES_COUNT) = 0
-        !> The flux space of an equation with a flux, 0 where the input states none.
+        !> The flux space of an equation with a flux and the nodes of a Lagrange potential, 0 where the input states none.
         integer(int32) :: flux_space(PHYSICS_TYPES_COUNT) = 0
-        !> What an equation whose cells share no unknowns states besides, 0, 0 and negative where the input does not.
+        integer(int32) :: nodes(PHYSICS_TYPES_COUNT) = 0
+        !> What an equation whose cells share no unknowns states besides, 0, 0, negative and 0 where the input does not.
         integer(int32) :: basis(PHYSICS_TYPES_COUNT) = 0
         integer(int32) :: symmetry(PHYSICS_TYPES_COUNT) = 0
         real(real64) :: penalty(PHYSICS_TYPES_COUNT) = -1.0_real64
+        integer(int32) :: limiter(PHYSICS_TYPES_COUNT) = 0
         !> `COMP_TYPES` id of the analysis.
         integer(int32) :: computation_type = 0
         !> The field table, with the elements of the fields on every cell shape of the mesh.
@@ -523,7 +525,7 @@ contains
         integer(int32), intent(in) :: id
 
         has_jumps = any(self%space(id) == [FE_SPACES_DISCONTINUOUS, FE_SPACES_ENRICHED_GALERKIN, &
-                                           FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_FINITE_VOLUME])
+                                           FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_FINITE_VOLUME, FE_SPACES_HYBRIDIZED])
     end function has_jumps
 
     !> Whether a condition of equation `id` needs a face unknown: a potential on its
@@ -533,7 +535,8 @@ contains
     !> row takes a potential on the face, and where the potential is a cell value,
     !> which is none on the face; the trace of a discontinuous polynomial is one. A
     !> seepage face needs one wherever the potential has no unknowns on its faces to
-    !> hold between the bounds.
+    !> hold between the bounds. A hybridized law has one on every face, and every
+    !> condition but a prescribed potential is a row of it.
     pure logical function takes_face_unknown(self, id, bc_kind)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
@@ -543,8 +546,11 @@ contains
 
         if (bc_kind == HYDRAULIC_BC_TYPES_SEEPAGE) then
             takes_face_unknown = .not. any(self%space(id) == [FE_SPACES_LAGRANGE, FE_SPACES_CROUZEIX_RAVIART])
-        else if (any(bc_kind == [THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_DIRICHLET, &
-                                 HYDRAULIC_BC_TYPES_FLUX])) then
+        else if (any(bc_kind == [THERMAL_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_DIRICHLET])) then
+            takes_face_unknown = .false.
+        else if (self%space(id) == FE_SPACES_HYBRIDIZED) then
+            takes_face_unknown = .true.
+        else if (any(bc_kind == [THERMAL_BC_TYPES_FLUX, HYDRAULIC_BC_TYPES_FLUX])) then
             takes_face_unknown = .false.
         else
             takes_face_unknown = has_flux(self, id) .or. self%space(id) == FE_SPACES_FINITE_VOLUME

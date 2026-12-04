@@ -14,8 +14,14 @@
 !> \]
 !> \[
 !>   \text{local:}\quad \hat q=\mathbf q^{c'}\!\cdot\mathbf n+\tfrac{2\sigma k^2}{h}H[\varphi],\qquad
-!>   \hat\varphi=\varphi^{c}.
+!>   \hat\varphi=\varphi^{c},
 !> \]
+!> \[
+!>   \text{hybrid:}\quad \hat q^\mp=\pm\mathbf q^\mp\!\cdot\mathbf n+\tau^\mp(\varphi^\mp-\hat\varphi),
+!>   \qquad \tau^\mp=\frac{\tau_0\,\delta^\mp}{h},\qquad \langle\hat q^-+\hat q^+,\mu\rangle=0,
+!> \]
+!>
+!> with \(\hat\varphi\) an unknown of the face and \(\hat q^\mp\) out of each side.
 !>
 !> \(H\mathbf k^\mp\cdot\mathbf d^\mp\) is the mean of both fluxes with the weights
 !> \(\omega^\mp=\delta^\pm/(\delta^-+\delta^+)\), which the side that conducts less
@@ -24,9 +30,17 @@
 !> prescribed one.
 !>
 !> The side whose potential a local face takes follows the direction of its normal,
-!> so it does not depend on which rank holds which cell.
+!> so it does not depend on which rank holds which cell. Each side of a hybrid face
+!> meets it as it meets the boundary of a local form where the potential is
+!> \(\hat\varphi\).
+!>
+!> Heat of cell values with a gradient carries across a face between cells the
+!> temperature the gradient of the upwind cell reconstructs, limited; the faces give
+!> that gradient its Green--Gauss rows.
 submodule(physics_governing_weak_form) weak_form_jump
-    use :: core_constants_ids, only: SLOT_ESSENTIAL_POTENTIAL
+    use :: core_constants_ids, only: FLUX_LIMITERS_MINMOD, FLUX_LIMITERS_MONOTONIZED_CENTRAL, FLUX_LIMITERS_SINE, &
+            FLUX_LIMITERS_SUPERBEE, FLUX_LIMITERS_UNLIMITED, FLUX_LIMITERS_VAN_ALBADA, FLUX_LIMITERS_VAN_LEER, &
+            SLOT_ESSENTIAL_POTENTIAL
     implicit none (type, external)
 
     !> Plus for the first cell of a face, whose normal points out of it, and minus for the second.
@@ -110,11 +124,17 @@ contains
         call read_pair(layout, evaluator, face, point, x, normal, centers, extent, u, u_x, a, .false., sides, ok)
         if (.not. ok) return
         do law = 1, size(layout%forms, kind=int32)
-            if (layout%forms(law)%jump /= JUMP_NONE) call add_jump_rows(layout, law, sides, f0, f1)
+            if (layout%forms(law)%jump == JUMP_HYBRID) then
+                call add_hybrid_rows(layout, law, sides, f0)
+            else if (layout%forms(law)%jump /= JUMP_NONE) then
+                call add_jump_rows(layout, law, sides, f0, f1)
+            end if
         end do
+        if (reconstructs(layout)) call add_gradient_rows(layout, sides, f0)
         if (carries_upwind(layout)) then
             call compute_pair_flux(layout, sides, carried)
             call add_upwind_rows(layout, sides, carried, f0)
+            if (reconstructs(layout)) call add_limited_rows(layout, sides, carried, f0)
         end if
         if (layout%enriched) call unfold_rows(layout%forms, 2_int32, f0)
     end subroutine compute_face_pair_residual
@@ -147,11 +167,17 @@ contains
         call read_pair(layout, evaluator, face, point, x, normal, centers, extent, u, u_x, a, .true., sides, ok)
         if (.not. ok) return
         do law = 1, size(layout%forms, kind=int32)
-            if (layout%forms(law)%jump /= JUMP_NONE) call add_jump_slopes(layout, law, sides, g0, g1, g2)
+            if (layout%forms(law)%jump == JUMP_HYBRID) then
+                call add_hybrid_slopes(layout, law, sides, g0, g1)
+            else if (layout%forms(law)%jump /= JUMP_NONE) then
+                call add_jump_slopes(layout, law, sides, g0, g1, g2)
+            end if
         end do
+        if (reconstructs(layout)) call add_gradient_slopes_of_faces(layout, sides, g0)
         if (carries_upwind(layout)) then
             call compute_pair_flux(layout, sides, carried)
             call add_upwind_slopes(layout, sides, carried, g0, g1)
+            if (reconstructs(layout)) call add_limited_slopes(layout, sides, carried, g0, g1)
         end if
         if (layout%enriched) call unfold_slopes(layout%forms, 2_int32, g0, g1, g2)
     end subroutine compute_face_pair_jacobian
@@ -175,13 +201,20 @@ contains
         logical, intent(inout) :: ok
 
         real(real64) :: whole(size(u))
-        integer(int32) :: side, n, m
+        integer(int32) :: side, n, m, law
 
         whole = u
         if (layout%enriched) call fold_potentials(layout%forms, 2_int32, whole)
-        n = size(u, kind=int32)/2
+        n = side_stride(layout%forms, size(u, kind=int32), 2_int32)
         m = size(a, kind=int32)/2
+        ! The face unknowns follow both cells, where a hybridized law puts them on every face.
+        do law = 1, size(layout%forms, kind=int32)
+            if (layout%forms(law)%face > 0 .and. layout%forms(law)%face + n <= size(u)) then
+                sides%faces(law) = u(layout%forms(law)%face + n)
+            end if
+        end do
         sides%num_sides = 2
+        sides%stride = n
         sides%x = x
         sides%normal = normal
         sides%centers = centers
@@ -267,6 +300,12 @@ contains
         call prescribe_potential(layout, evaluator, conditions, slot, law, sides, ok)
         if (.not. ok) return
         call add_jump_rows(layout, law, sides, f0, f1)
+        if (layout%forms(law)%jump == JUMP_HYBRID .and. kind == SLOT_WEAK_POTENTIAL) then
+            ! The face unknown of a prescribed potential is that potential, which the cell rows take.
+            associate (form => layout%forms(law))
+                f0(form%face) = f0(form%face) + sides%faces(law) - sides%prescribed/form%potential_scale
+            end associate
+        end if
         if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
             call compute_face_condition(conditions, slot, kind, u(component), row, slope)
             carried = face_flux(layout, law, sides)
@@ -277,6 +316,9 @@ contains
         if (law == tangent_temperature .and. carries_upwind(layout)) then
             call compute_boundary_flux(layout, evaluator, conditions, slot, sides, carried)
             call add_upwind_rows(layout, sides, carried, f0)
+        end if
+        if (law == tangent_temperature .and. reconstructs(layout) .and. any(kind == [SLOT_WEAK_POTENTIAL, SLOT_FACE_INFLOW])) then
+            call add_gradient_rows(layout, sides, f0)
         end if
     end subroutine compute_face_weak_residual
 
@@ -318,6 +360,13 @@ contains
         call prescribe_potential(layout, evaluator, conditions, slot, law, sides, ok)
         if (.not. ok) return
         call add_jump_slopes(layout, law, sides, g0, g1, g2)
+        if (layout%forms(law)%jump == JUMP_HYBRID .and. kind == SLOT_WEAK_POTENTIAL) then
+            associate (form => layout%forms(law))
+                call add_value_slopes(layout, sides, face_potential(law, sides), law, form%face, &
+                                      -1.0_real64/form%potential_scale, g0, g1)
+                g0(form%face, form%face) = g0(form%face, form%face) + 1.0_real64
+            end associate
+        end if
         if (kind == SLOT_FACE_INFLOW .or. kind == SLOT_FACE_SEEPAGE) then
             call compute_face_condition(conditions, slot, kind, u(component), row, slope)
             associate (form => layout%forms(law))
@@ -328,6 +377,9 @@ contains
         if (law == tangent_temperature .and. carries_upwind(layout)) then
             call compute_boundary_flux(layout, evaluator, conditions, slot, sides, carried)
             call add_upwind_slopes(layout, sides, carried, g0, g1)
+        end if
+        if (law == tangent_temperature .and. reconstructs(layout) .and. any(kind == [SLOT_WEAK_POTENTIAL, SLOT_FACE_INFLOW])) then
+            call add_gradient_slopes_of_faces(layout, sides, g0)
         end if
     end subroutine compute_face_weak_jacobian
 
@@ -480,16 +532,16 @@ contains
         flux = face_flux(layout, law, sides)
         associate (form => layout%forms(law))
             do side = 1, sides%num_sides
-                shift = (side - 1)*(size(f0, kind=int32)/sides%num_sides)
+                shift = (side - 1)*sides%stride
                 ! The volume term of a form with a flux has its divergence: the face corrects what that leaves the cell by.
                 own = 0.0_real64
-                if (form%jump == JUMP_LOCAL) own = dot_product(sides%states(side)%fluxes(:, law), sides%normal)
+                if (has_face_potential(form)) own = dot_product(sides%states(side)%fluxes(:, law), sides%normal)
                 f0(form%potential + shift) = f0(form%potential + shift) + OUTWARD(side)*(flux%value - own)*form%row_scale
             end do
-            if (form%jump == JUMP_LOCAL) then
+            if (has_face_potential(form)) then
                 potential = face_potential(law, sides)
                 do side = 1, sides%num_sides
-                    shift = form%flux - 1 + (side - 1)*(size(f0, kind=int32)/sides%num_sides)
+                    shift = form%flux - 1 + (side - 1)*sides%stride
                     do d = 1, PLANE_DIMENSION
                         f0(shift + d) = f0(shift + d) + OUTWARD(side)*sides%normal(d)*potential%value/form%potential_scale
                     end do
@@ -497,7 +549,7 @@ contains
             else if (form%jump == JUMP_PENALTY .and. abs(form%symmetry) > 0.0_real64) then
                 call weigh_sides(layout, law, sides, strength, shares, directions)
                 do side = 1, sides%num_sides
-                    shift = (side - 1)*(size(f0, kind=int32)/sides%num_sides)
+                    shift = (side - 1)*sides%stride
                     f1(:, form%potential + shift) = f1(:, form%potential + shift) - form%symmetry*form%row_scale*strength &
                                                     *potential_jump(law, sides)*directions(:, side)
                 end do
@@ -521,15 +573,15 @@ contains
         flux = face_flux(layout, law, sides)
         associate (form => layout%forms(law))
             do side = 1, sides%num_sides
-                shift = (side - 1)*(size(g0, 1, kind=int32)/sides%num_sides)
+                shift = (side - 1)*sides%stride
                 rest = flux
-                if (form%jump == JUMP_LOCAL) rest%fluxes(:, side) = rest%fluxes(:, side) - sides%normal
+                if (has_face_potential(form)) rest%fluxes(:, side) = rest%fluxes(:, side) - sides%normal
                 call add_value_slopes(layout, sides, rest, law, form%potential + shift, OUTWARD(side)*form%row_scale, g0, g1)
             end do
-            if (form%jump == JUMP_LOCAL) then
+            if (has_face_potential(form)) then
                 potential = face_potential(law, sides)
                 do side = 1, sides%num_sides
-                    shift = form%flux - 1 + (side - 1)*(size(g0, 1, kind=int32)/sides%num_sides)
+                    shift = form%flux - 1 + (side - 1)*sides%stride
                     do d = 1, PLANE_DIMENSION
                         call add_value_slopes(layout, sides, potential, law, shift + d, &
                                               OUTWARD(side)*sides%normal(d)/form%potential_scale, g0, g1)
@@ -553,7 +605,7 @@ contains
         real(real64) :: strength, shares(2), directions(PLANE_DIMENSION, 2)
         integer(int32) :: side, other, n, w, row, column
 
-        n = size(g2, 2, kind=int32)/sides%num_sides
+        n = sides%stride
         call weigh_sides(layout, law, sides, strength, shares, directions)
         associate (form => layout%forms(law))
             call add_weighted_jump(law, sides, -form%symmetry*form%row_scale, strength, shares, jump)
@@ -590,7 +642,7 @@ contains
         integer(int32) :: side, shift, w, j
 
         do side = 1, sides%num_sides
-            shift = (side - 1)*(size(g0, 2, kind=int32)/sides%num_sides)
+            shift = (side - 1)*sides%stride
             do w = 1, size(layout%forms, kind=int32)
                 if (layout%forms(w)%potential == 0) cycle
                 j = layout%forms(w)%potential + shift
@@ -606,7 +658,8 @@ contains
         end do
         associate (form => layout%forms(flux_law))
             if (form%face > 0 .and. abs(value%face) > 0.0_real64) then
-                g0(row, form%face) = g0(row, form%face) + weight*value%face*form%potential_scale
+                j = form%face + (sides%num_sides - 1)*sides%stride
+                g0(row, j) = g0(row, j) + weight*value%face*form%potential_scale
             end if
         end associate
     end subroutine add_value_slopes
@@ -641,6 +694,131 @@ contains
             g0(row, j) = g0(row, j) + dot_product(slope, gradient%values(:, x))
         end do
     end subroutine add_gradient_slopes
+
+    ! ---- A hybridized law between cells ----
+
+    !> The rows of a hybridized law on a face between cells: those of a local face on
+    !> each side, and \(-\hat q\) out of both on the row of \(\hat\varphi\).
+    pure subroutine add_hybrid_rows(layout, law, sides, f0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        integer(int32), intent(in) :: law
+        type(type_face_sides), intent(in) :: sides
+        real(real64), intent(inout) :: f0(:)
+
+        real(real64) :: rows(size(f0) - sides%stride), unused(PLANE_DIMENSION, size(f0) - sides%stride)
+        type(type_face_sides) :: view
+        type(type_face_value) :: out
+        integer(int32) :: side, map(size(f0) - sides%stride)
+
+        associate (form => layout%forms(law))
+            do side = 1, 2
+                view = side_view(layout, law, sides, side)
+                rows = 0.0_real64
+                call add_jump_rows(layout, law, view, rows, unused)
+                out = face_flux(layout, law, view)
+                rows(form%face) = rows(form%face) - out%value*form%row_scale
+                map = side_map(side, sides%stride, size(rows, kind=int32))
+                f0(map) = f0(map) + rows
+            end do
+        end associate
+    end subroutine add_hybrid_rows
+
+    !> The Jacobian of `add_hybrid_rows`.
+    pure subroutine add_hybrid_slopes(layout, law, sides, g0, g1)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        integer(int32), intent(in) :: law
+        type(type_face_sides), intent(in) :: sides
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+
+        real(real64) :: slopes(size(g0, 1) - sides%stride, size(g0, 1) - sides%stride)
+        real(real64) :: gradient_slopes(PLANE_DIMENSION, size(slopes, 1), size(slopes, 1))
+        real(real64) :: unused(PLANE_DIMENSION, size(slopes, 1), size(slopes, 1))
+        type(type_face_sides) :: view
+        integer(int32) :: side, map(size(slopes, 1))
+
+        associate (form => layout%forms(law))
+            do side = 1, 2
+                view = side_view(layout, law, sides, side)
+                slopes = 0.0_real64
+                gradient_slopes = 0.0_real64
+                call add_jump_slopes(layout, law, view, slopes, gradient_slopes, unused)
+                call add_value_slopes(layout, view, face_flux(layout, law, view), law, form%face, -form%row_scale, slopes, &
+                                      gradient_slopes)
+                map = side_map(side, sides%stride, size(slopes, 1, kind=int32))
+                g0(map, map) = g0(map, map) + slopes
+                g1(:, map, map) = g1(:, map, map) + gradient_slopes
+            end do
+        end associate
+    end subroutine add_hybrid_slopes
+
+    !> \(\hat q_l\) of a hybridized water law between cells, along the normal: the mean
+    !> of what leaves the first side and what enters the second, which agree once solved.
+    pure function hybrid_flux(layout, sides) result(flux)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        type(type_face_sides), intent(in) :: sides
+        type(type_face_value) :: flux
+
+        type(type_face_value) :: out
+        real(real64) :: weight
+        integer(int32) :: side
+
+        do side = 1, 2
+            out = face_flux(layout, tangent_pressure, side_view(layout, tangent_pressure, sides, side))
+            weight = 0.5_real64*OUTWARD(side)
+            flux%value = flux%value + weight*out%value
+            flux%states(:, side) = weight*out%states(:, 1)
+            flux%gradients(:, :, side) = weight*out%gradients(:, :, 1)
+            flux%fluxes(:, side) = weight*out%fluxes(:, 1)
+            flux%face = flux%face + weight*out%face
+        end do
+    end function hybrid_flux
+
+    !> One side of a face between cells as the boundary of a local form whose
+    !> potential is the face unknown of a law, with the normal out of that side.
+    pure function side_view(layout, law, sides, side) result(view)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        integer(int32), intent(in) :: law
+        type(type_face_sides), intent(in) :: sides
+        integer(int32), intent(in) :: side
+        type(type_face_sides) :: view
+
+        view = sides
+        view%num_sides = 1
+        view%states(1) = sides%states(side)
+        view%laws(:, 1) = sides%laws(:, side)
+        view%normal = OUTWARD(side)*sides%normal
+        view%centers(:, 1) = sides%centers(:, side)
+        view%prescribed = layout%forms(law)%potential_scale*sides%faces(law)
+        view%prescribed_slope = 0.0_real64
+        view%face_slope = 1.0_real64
+    end function side_view
+
+    !> Where the components of one side, then the face unknowns, are among those of a face between cells.
+    pure function side_map(side, stride, length) result(map)
+        implicit none (type, external)
+        integer(int32), intent(in) :: side
+        integer(int32), intent(in) :: stride
+        !> Components of one side and the face unknowns.
+        integer(int32), intent(in) :: length
+        integer(int32) :: map(length)
+
+        integer(int32) :: k
+
+        map = [((side - 1)*stride + k, k=1, stride), (stride + k, k=stride + 1, length)]
+    end function side_map
+
+    !> Whether a face of a law takes one potential \(\hat\varphi\): one side's, or an unknown of its own.
+    pure logical function has_face_potential(form)
+        implicit none (type, external)
+        type(type_law_form), intent(in) :: form
+
+        has_face_potential = form%jump == JUMP_LOCAL .or. form%jump == JUMP_HYBRID
+    end function has_face_potential
 
     ! ---- What crosses, with its slopes ----
 
@@ -839,7 +1017,7 @@ contains
 
         associate (heat => layout%forms(tangent_temperature))
             do side = 1, sides%num_sides
-                row = heat%potential + (side - 1)*(size(f0, kind=int32)/sides%num_sides)
+                row = heat%potential + (side - 1)*sides%stride
                 f0(row) = f0(row) + sides%states(side)%values(CLOSURE_CARRIED)*min(OUTWARD(side)*carried%value, 0.0_real64) &
                           *outer_excess(side, sides)*heat%row_scale
             end do
@@ -859,10 +1037,11 @@ contains
         real(real64) :: capacity
         integer(int32) :: side, row, n
 
-        n = size(g0, 1, kind=int32)/sides%num_sides
+        n = sides%stride
         associate (heat => layout%forms(tangent_temperature))
             do side = 1, sides%num_sides
-                if (OUTWARD(side)*carried%value >= 0.0_real64) cycle
+                ! At no flow the derivative is the one of positive flow, as for the limited rows.
+                if (side == upwind_side(carried)) cycle
                 row = heat%potential + (side - 1)*n
                 capacity = sides%states(side)%values(CLOSURE_CARRIED)*OUTWARD(side)*heat%row_scale
                 call add_value_slopes(layout, sides, carried, tangent_pressure, row, capacity*outer_excess(side, sides), g0, g1)
@@ -891,6 +1070,230 @@ contains
         end if
     end function outer_excess
 
+    ! ---- The temperature cell values carry across, reconstructed ----
+
+    !> Whether the heat is of cell values with a gradient that reconstructs their faces.
+    pure logical function reconstructs(layout)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+
+        reconstructs = layout%forms(tangent_temperature)%jump == JUMP_TWO_POINT &
+                       .and. layout%forms(tangent_temperature)%gradient > 0
+    end function reconstructs
+
+    !> \(-(\bar T-T)\,\mathbf n\) of each side, \(\mathbf n\) out of it: with the mass of the gradient
+    !> in each cell, the Green--Gauss gradient. \(\bar T\) is the temperature where the line between
+    !> the centres crosses the face, and on the boundary the face's own; a boundary face that has
+    !> none gives nothing, as if \(\bar T=T\).
+    pure subroutine add_gradient_rows(layout, sides, f0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        type(type_face_sides), intent(in) :: sides
+        real(real64), intent(inout) :: f0(:)
+
+        real(real64) :: rise
+        integer(int32) :: side, row
+
+        associate (heat => layout%forms(tangent_temperature))
+            rise = outer_excess(1_int32, sides)/heat%potential_scale
+            do side = 1, sides%num_sides
+                row = heat%gradient + (side - 1)*sides%stride
+                f0(row:row + PLANE_DIMENSION - 1) = f0(row:row + PLANE_DIMENSION - 1) &
+                                                    - crossing_shares(sides, side)*rise*sides%normal
+            end do
+        end associate
+    end subroutine add_gradient_rows
+
+    !> The Jacobian of `add_gradient_rows`.
+    pure subroutine add_gradient_slopes_of_faces(layout, sides, g0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        type(type_face_sides), intent(in) :: sides
+        real(real64), intent(inout) :: g0(:, :)
+
+        real(real64) :: share
+        integer(int32) :: side, last, second
+
+        associate (heat => layout%forms(tangent_temperature))
+            second = heat%potential + sides%stride
+            do side = 1, sides%num_sides
+                last = heat%gradient + (side - 1)*sides%stride + PLANE_DIMENSION - 1
+                associate (rows => g0(last - PLANE_DIMENSION + 1:last, :))
+                    share = crossing_shares(sides, side)
+                    rows(:, heat%potential) = rows(:, heat%potential) + share*sides%normal
+                    if (sides%num_sides == 2) then
+                        rows(:, second) = rows(:, second) - share*sides%normal
+                    else if (sides%face_slope > 0.0_real64) then
+                        ! The face's own temperature is its face unknown.
+                        rows(:, heat%face) = rows(:, heat%face) - share*sides%face_slope*sides%normal
+                    end if
+                end associate
+            end do
+        end associate
+    end subroutine add_gradient_slopes_of_faces
+
+    !> \((\bar T-T_1)/(T_2-T_1)\) for the first side and \((\bar T-T_2)/(T_1-T_2)\) for the second; one on the boundary.
+    pure function crossing_shares(sides, side) result(share)
+        implicit none (type, external)
+        type(type_face_sides), intent(in) :: sides
+        integer(int32), intent(in) :: side
+        real(real64) :: share
+
+        share = 1.0_real64
+        if (sides%num_sides == 1) return
+        share = dot_product(sides%normal, sides%x - sides%centers(:, 1)) &
+                /dot_product(sides%normal, sides%centers(:, 2) - sides%centers(:, 1))
+        if (side == 2) share = 1.0_real64 - share
+    end function crossing_shares
+
+    !> \(C_l\hat q_l^{\mathrm{out}}(T_F-T_U)\) of both sides: with the upwind rows, \(C_l\hat q_l^{\mathrm{out}}(T_F-T)\).
+    pure subroutine add_limited_rows(layout, sides, carried, f0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        type(type_face_sides), intent(in) :: sides
+        !> \(\hat q_l\), with its slopes.
+        type(type_face_value), intent(in) :: carried
+        real(real64), intent(inout) :: f0(:)
+
+        real(real64) :: excess, by_temperature(2), by_gradient(PLANE_DIMENSION)
+        integer(int32) :: side, row
+
+        call compute_limited_excess(layout, sides, upwind_side(carried), excess, by_temperature, by_gradient)
+        associate (heat => layout%forms(tangent_temperature))
+            do side = 1, 2
+                row = heat%potential + (side - 1)*sides%stride
+                f0(row) = f0(row) + sides%states(side)%values(CLOSURE_CARRIED)*OUTWARD(side)*carried%value*excess &
+                          *heat%row_scale
+            end do
+        end associate
+    end subroutine add_limited_rows
+
+    !> The Jacobian of `add_limited_rows`; \(C_l\) is lagged.
+    pure subroutine add_limited_slopes(layout, sides, carried, g0, g1)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        type(type_face_sides), intent(in) :: sides
+        !> \(\hat q_l\), with its slopes.
+        type(type_face_value), intent(in) :: carried
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+
+        real(real64) :: excess, by_temperature(2), by_gradient(PLANE_DIMENSION), capacity
+        integer(int32) :: side, other, row, upwind, column
+
+        upwind = upwind_side(carried)
+        call compute_limited_excess(layout, sides, upwind, excess, by_temperature, by_gradient)
+        associate (heat => layout%forms(tangent_temperature))
+            column = heat%gradient + (upwind - 1)*sides%stride
+            do side = 1, 2
+                row = heat%potential + (side - 1)*sides%stride
+                capacity = sides%states(side)%values(CLOSURE_CARRIED)*OUTWARD(side)*heat%row_scale
+                call add_value_slopes(layout, sides, carried, tangent_pressure, row, capacity*excess, g0, g1)
+                do other = 1, 2
+                    g0(row, heat%potential + (other - 1)*sides%stride) = g0(row, heat%potential + (other - 1)*sides%stride) &
+                        + capacity*carried%value*by_temperature(other)*heat%potential_scale
+                end do
+                g0(row, column:column + PLANE_DIMENSION - 1) = g0(row, column:column + PLANE_DIMENSION - 1) &
+                                                               + capacity*carried%value*by_gradient*heat%gradient_scale
+            end do
+        end associate
+    end subroutine add_limited_slopes
+
+    !> The side the liquid leaves through the face.
+    pure function upwind_side(carried) result(side)
+        implicit none (type, external)
+        type(type_face_value), intent(in) :: carried
+        integer(int32) :: side
+
+        side = merge(1_int32, 2_int32, carried%value >= 0.0_real64)
+    end function upwind_side
+
+    !> \(T_F-T_U=w(f)\,\mathbf g_U\cdot(\mathbf x-\mathbf x_U)\), \(f=(T_D-T_U)/(2\,\mathbf g_U\cdot(\mathbf x_D-\mathbf x_U))\),
+    !> and its slopes in the temperature of each side and in the gradient of the upwind side \(U\).
+    !>
+    !> The symmetric form of Berger, Aftosmis and Murman (2005), whose \(f\) PETSc's limiters take:
+    !> \(f=1/2\) where the temperature is linear, and \(T_U\) is an extremum outside \(0<f<1\).
+    pure subroutine compute_limited_excess(layout, sides, upwind, excess, by_temperature, by_gradient)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        type(type_face_sides), intent(in) :: sides
+        integer(int32), intent(in) :: upwind
+        real(real64), intent(inout) :: excess
+        real(real64), intent(inout) :: by_temperature(2)
+        real(real64), intent(inout) :: by_gradient(PLANE_DIMENSION)
+
+        real(real64) :: line(PLANE_DIMENSION), reach(PLANE_DIMENSION), span, ratio, weight, slope, along
+        integer(int32) :: downwind
+
+        downwind = 3_int32 - upwind
+        excess = 0.0_real64
+        by_temperature = 0.0_real64
+        by_gradient = 0.0_real64
+        weight = 1.0_real64
+        slope = 0.0_real64
+        ratio = 0.0_real64
+        associate (gradient => sides%states(upwind)%drivers(:, tangent_temperature), &
+                   limiter => layout%forms(tangent_temperature)%limiter)
+            line = sides%centers(:, downwind) - sides%centers(:, upwind)
+            reach = sides%x - sides%centers(:, upwind)
+            span = 2.0_real64*dot_product(gradient, line)
+            if (limiter /= FLUX_LIMITERS_UNLIMITED) then
+                ! No gradient along the line: \(|f|=\infty\), where every limiter is zero.
+                if (span == 0.0_real64) return
+                ratio = (sides%states(downwind)%temperature - sides%states(upwind)%temperature)/span
+                call limit(limiter, ratio, weight, slope)
+            end if
+            along = dot_product(gradient, reach)
+            excess = weight*along
+            by_gradient = weight*reach
+            if (slope == 0.0_real64) return
+            by_temperature(downwind) = slope*along/span
+            by_temperature(upwind) = -by_temperature(downwind)
+            by_gradient = by_gradient - 2.0_real64*slope*along*ratio/span*line
+        end associate
+    end subroutine compute_limited_excess
+
+    !> \(w(f)\) of a limiter and its slope, zero outside \(0<f<1\). Every limiter is symmetric about
+    !> one half, so it is written in \(\ell=\min(f,1-f)\); the superbee is the classical one, not
+    !> PETSc's \(4\ell\), which doubles a linear temperature's gradient.
+    pure subroutine limit(limiter, ratio, weight, slope)
+        implicit none (type, external)
+        integer(int32), intent(in) :: limiter
+        real(real64), intent(in) :: ratio
+        real(real64), intent(inout) :: weight
+        real(real64), intent(inout) :: slope
+
+        real(real64), parameter :: PI = acos(-1.0_real64)
+        real(real64) :: lower, spread
+
+        weight = 0.0_real64
+        slope = 0.0_real64
+        if (ratio <= 0.0_real64 .or. ratio >= 1.0_real64) return
+        lower = min(ratio, 1.0_real64 - ratio)
+        select case (limiter)
+        case (FLUX_LIMITERS_MINMOD)
+            weight = 2.0_real64*lower
+            slope = 2.0_real64
+        case (FLUX_LIMITERS_VAN_LEER)
+            weight = 4.0_real64*lower*(1.0_real64 - lower)
+            slope = 4.0_real64 - 8.0_real64*lower
+        case (FLUX_LIMITERS_VAN_ALBADA)
+            spread = lower**2 + (1.0_real64 - lower)**2
+            weight = 2.0_real64*lower*(1.0_real64 - lower)/spread
+            slope = (2.0_real64 - 4.0_real64*lower)/spread**2
+        case (FLUX_LIMITERS_SUPERBEE)
+            weight = 2.0_real64*min(2.0_real64*lower, 1.0_real64 - lower)
+            slope = merge(4.0_real64, -2.0_real64, 2.0_real64*lower < 1.0_real64 - lower)
+        case (FLUX_LIMITERS_MONOTONIZED_CENTRAL)
+            weight = min(1.0_real64, 4.0_real64*lower)
+            slope = merge(4.0_real64, 0.0_real64, 4.0_real64*lower < 1.0_real64)
+        case (FLUX_LIMITERS_SINE)
+            weight = sin(PI*lower)
+            slope = PI*cos(PI*lower)
+        end select
+        if (ratio > 0.5_real64) slope = -slope
+    end subroutine limit
+
     !> \(\hat q_l\) between two cells: what the water law has on the face, in whatever form.
     pure subroutine compute_pair_flux(layout, sides, flux)
         implicit none (type, external)
@@ -899,7 +1302,9 @@ contains
         type(type_face_value), intent(inout) :: flux
 
         flux = type_face_value()
-        if (layout%forms(tangent_pressure)%jump /= JUMP_NONE) then
+        if (layout%forms(tangent_pressure)%jump == JUMP_HYBRID) then
+            flux = hybrid_flux(layout, sides)
+        else if (layout%forms(tangent_pressure)%jump /= JUMP_NONE) then
             flux = face_flux(layout, tangent_pressure, sides)
         else
             call add_own_fluxes(layout, sides, flux)

@@ -3,7 +3,8 @@
 !> The points of a face are those of its first cell's face quadrature, and the
 !> second cell is evaluated at the same physical points, which it finds in its own
 !> reference cell. The layouts of the two cells are joined, so the loops that add a
-!> boundary face to a vector and a matrix add a face between cells unchanged.
+!> boundary face to a vector and a matrix add a face between cells unchanged; the
+!> unknowns face fields have on the face follow both, as on the boundary.
 submodule(core_interop_petscfe_volume) petscfe_interior
     implicit none (type, external)
 
@@ -81,7 +82,8 @@ contains
         joined%dof_components(first%num_dofs + 1:) = second%dof_components
     end subroutine join_layouts
 
-    !> Read from PETSc what the mesh decides about the faces whose cells have one pair of shapes.
+    !> Read from PETSc what the mesh decides about the faces whose cells have one pair of shapes,
+    !> and the unknowns face fields have on them.
     subroutine read_pairs(self, dm, first_cell, b, first, second, faces, cells, assembled, chosen, ierr, aux_dm)
         implicit none (type, external)
         class(type_interior_assembler), intent(inout) :: self
@@ -142,6 +144,7 @@ contains
                 self%skewness = max(self%skewness, 1.0_real64 - dot_product(line, table%normals(:, 1, e))/norm2(line))
             end do
         end associate
+        if (ierr == 0) call add_face_unknowns(dm, self%blocks(b), faces(chosen), ierr)
     end subroutine read_pairs
 
     !> Where the dofs of both closures of some faces are kept, those of the first cells first.

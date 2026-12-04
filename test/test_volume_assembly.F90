@@ -166,6 +166,7 @@ module test_volume_assembly_suite
         procedure, private, pass(self) :: check_elements
         procedure, private, pass(self) :: check_element
         procedure, private, pass(self) :: check_projection
+        procedure, private, pass(self) :: check_node_weights
         procedure, private, pass(self) :: check_true
     end type type_volume_assembly_test_suite
 
@@ -187,6 +188,7 @@ contains
             call self%check_mesh(.false., form, .true.)
         end do
         call self%check_elements()
+        call self%check_node_weights()
         if (self%failures > 0) then
             write (output_unit, '(a, i0, a)') "volume assembly: ", self%failures, " check(s) failed"
             error stop 1
@@ -479,6 +481,8 @@ contains
                                         ELEMENT_CIRCULATION, "first Nedelec")
                 if (degree == 0) cycle
                 call self%check_element(shape, scalar_element(degree), degree, TRACE_VALUE, "Lagrange")
+                call self%check_element(shape, scalar_element(degree, equispaced=.true.), degree, TRACE_VALUE, &
+                                        "equispaced Lagrange")
                 call self%check_element(shape, vector_element(ELEMENT_FLUX, degree, NDIM, trimmed=.false.), degree, &
                                         ELEMENT_FLUX, "full H(div)")
                 call self%check_element(shape, vector_element(ELEMENT_CIRCULATION, degree, NDIM, trimmed=.false.), degree, &
@@ -586,6 +590,41 @@ contains
         call DMDestroy(dm, ierr)
         call require(ierr, "destroy the mesh")
     end subroutine check_projection
+
+    !> The weights of the nodes of Q_3, the tensor of Simpson's 3/8 rule when equispaced and of the
+    !> four-point Gauss-Lobatto rule otherwise: smallest over largest 1/9 and 1/25.
+    subroutine check_node_weights(self)
+        implicit none (type, external)
+        class(type_volume_assembly_test_suite), intent(inout) :: self
+
+        real(real64), parameter :: RATIOS(0:1) = [1.0_real64/25.0_real64, 1.0_real64/9.0_real64]
+        character(*), parameter :: NAMES(0:1) = [character(24) :: "Gauss-Lobatto Q_3", "equispaced Q_3"]
+        type(type_petscfe_space) :: space
+        DM :: dm
+        PetscErrorCode :: ierr
+        PetscInt :: c_start, c_end
+        real(real64) :: weights(16)
+        integer(c_int) :: shapes(1), cerr
+        integer(int32) :: k
+
+        do k = 0, 1
+            call build_element_mesh(QUADRILATERALS, PROJECTION_SQUARES, 0.0_real64, dm)
+            call DMPlexGetHeightStratum(dm, 0, c_start, c_end, ierr)
+            call require(ierr, "count the cells")
+            cerr = 0
+            call space%initialize(transfer(dm%v, c_null_ptr), cerr)
+            call space%add_field("u", scalar_element(3_int32, equispaced=k == 1))
+            if (cerr == 0) call space%attach(8_int32, cerr)
+            if (cerr == 0) call space%build_section(cerr)
+            if (cerr == 0) call PETSCFE_ASSEMBLY%get_cell_shapes(transfer(dm%v, c_null_ptr), [int(c_start, c_int)], shapes, cerr)
+            if (cerr == 0) call space%get_node_weights(shapes(1), 0_int32, weights, cerr)
+            call require(cerr, "weigh the nodes of "//NAMES(k))
+            call self%check_true(abs(minval(weights)/maxval(weights) - RATIOS(k)) <= TOLERANCE, &
+                                 "its nodes have the weights of its rule", trim(NAMES(k)))
+            call DMDestroy(dm, ierr)
+            call require(ierr, "destroy the mesh")
+        end do
+    end subroutine check_node_weights
 
     !> The relative L2 error of projecting the power `degree` of a line, the same in every component.
     function projection_error(dm, degree) result(error)
