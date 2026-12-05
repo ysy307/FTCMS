@@ -12,8 +12,8 @@
 !>   \mathbf q_l=-k_r\,\Lambda\Bigl(\frac{\partial p_l}{\partial p_w}\nabla p_w
 !>   +\frac{\partial p_l}{\partial T}\nabla T-\rho_l\mathbf g\Bigr),
 !> \]
-!> evaluated at the quadrature point. A `nodal` water field uses the same
-!> pointwise flux here: its element-mean conductivity enters the water row only.
+!> evaluated at the quadrature point. A `nodal` flux is made of the nodes of its
+!> cell, which a point does not see, so its cell carries the heat (`weak_form_nodal`).
 !>
 !> The Jacobian carries the dependence on both gradients, on a flux unknown and of
 !> Darcy's flux on the state: at a freezing front \(\partial p_l/\partial T\) changes

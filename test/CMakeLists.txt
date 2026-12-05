@@ -332,6 +332,8 @@ set(FTCMS_VERIFICATION_CASES
     hybridized_cells_bdm
     nodal_bdm_rectangles
     jacobian_nodal_bdm_quadrilaterals
+    carried_nodal
+    jacobian_carried_nodal
 )
 foreach(case IN LISTS FTCMS_VERIFICATION_CASES)
     add_test(NAME ftcms_${case}

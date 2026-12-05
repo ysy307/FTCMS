@@ -29,9 +29,12 @@
 !> \]
 !>
 !> which are integrated once per cell and kept, and a row is
-!> \(\bar k_r^K(\sum_iK_{ji}p_{l,i}-b_j)\). The storage term and the heat row stay
-!> in the integrands. The Jacobian is exact in the nodal unknowns, so the solver
-!> is the same Newton iteration as for the mixed form.
+!> \(\bar k_r^K(\sum_iK_{ji}p_{l,i}-b_j)\). The storage terms and the conducted heat
+!> stay in the integrands. The heat the liquid carries, \((C_l\mathbf q_l^K\cdot\nabla
+!> T,w)\), takes this \(\mathbf q_l^K\) at the cell's quadrature points, so the heat
+!> row carries the water the water row moves. The Jacobian is exact in the nodal
+!> unknowns, \(C_l\) lagged, so the solver is the same Newton iteration as for the
+!> mixed form.
 !>
 !> Every (material, node) a cell holds owns one closure point, so the cells
 !> around a node share its evaluation, and a Jacobian continues from the phase
@@ -60,6 +63,9 @@ module physics_governing_weak_form_nodal
         !> \(K_{ji}\) at (j, i, cell) and \(b_j\) at (j, cell).
         real(real64), allocatable :: matrix(:, :, :)
         real(real64), allocatable :: load(:, :)
+        !> \(\mathbf M\) at (:, :, cell), and \(\rho_l\mathbf g\).
+        real(real64), allocatable :: mobility(:, :, :)
+        real(real64) :: body_force(PLANE_DIMENSION) = 0.0_real64
         !> The closure at every (material slot, vertex) a cell holds.
         type(type_closure_point), allocatable :: nodes(:)
     contains
@@ -69,6 +75,8 @@ module physics_governing_weak_form_nodal
         procedure, public, pass(self), non_overridable :: integrate_cell
         procedure, public, pass(self), non_overridable :: evaluate => evaluate_nodes
         procedure, public, pass(self), non_overridable :: compute_rows
+        procedure, public, pass(self), non_overridable :: compute_flux
+        procedure, public, pass(self), non_overridable :: compute_flux_slopes
         procedure, public, pass(self), non_overridable :: add_jacobian => add_row_slopes
         ! ---- Getter ----
         procedure, public, pass(self), non_overridable :: get_num_basis
@@ -93,6 +101,7 @@ contains
         allocate (self%weight(max_cell_nodes, num_cells), source=0.0_real64)
         allocate (self%matrix(max_cell_nodes, max_cell_nodes, num_cells), source=0.0_real64)
         allocate (self%load(max_cell_nodes, num_cells), source=0.0_real64)
+        allocate (self%mobility(PLANE_DIMENSION, PLANE_DIMENSION, num_cells), source=0.0_real64)
         allocate (self%nodes(num_nodes))
     end subroutine initialize_nodal_flux
 
@@ -127,6 +136,8 @@ contains
         self%slot(cell) = slot
         self%node(:n, cell) = nodes
         self%weight(:n, cell) = weights/maxval(weights)
+        self%mobility(:, :, cell) = mobility
+        self%body_force = body_force
         do q = 1, size(measures, kind=int32)
             do i = 1, n
                 driven = measures(q)*matmul(mobility, gradients(:, i, q))
@@ -198,6 +209,51 @@ contains
         end do
         rows = rows - self%load(:n, cell)
     end function compute_rows
+
+    !> \(\mathbf q_l^K=-\bar k_r^K\mathbf M(\sum_ip_{l,i}\nabla\phi_i-\rho_l\mathbf g)\) at one point of a cell, m/s.
+    !> Costs \(O(n_K)\).
+    pure function compute_flux(self, cell, conductivity, liquid, gradients) result(flux)
+        implicit none (type, external)
+        class(type_nodal_flux), intent(in) :: self
+        integer(int32), intent(in) :: cell
+        !> \(\bar k_r^K\), and \(p_l\) at each node.
+        real(real64), intent(in) :: conductivity
+        real(real64), intent(in) :: liquid(:)
+        !> \(\partial\phi_i/\partial x_d\) at (d, i), at the point.
+        real(real64), intent(in) :: gradients(:, :)
+        real(real64) :: flux(PLANE_DIMENSION)
+
+        flux = -conductivity*matmul(self%mobility(:, :, cell), matmul(gradients, liquid) - self%body_force)
+    end function compute_flux
+
+    !> \(\partial\mathbf q_l^K/\partial u_i=\frac{w_i}{\sum_lw_l}\frac{\partial\ln k_{r,i}}{\partial u_i}\mathbf q_l^K
+    !> -\bar k_r^K\frac{\partial p_{l,i}}{\partial u_i}\mathbf M\nabla\phi_i\) at one point of a cell, at (d, i, t)
+    !> for \(u\) the temperature or the pressure of node \(i\) as tangent \(t\) numbers them. Costs \(O(n_K)\).
+    pure function compute_flux_slopes(self, cell, conductivity, flux, slopes, gradients) result(flux_slopes)
+        implicit none (type, external)
+        class(type_nodal_flux), intent(in) :: self
+        integer(int32), intent(in) :: cell
+        !> \(\bar k_r^K\) and \(\mathbf q_l^K\) at the point.
+        real(real64), intent(in) :: conductivity
+        real(real64), intent(in) :: flux(PLANE_DIMENSION)
+        !> The closure's slopes at each node.
+        real(real64), intent(in) :: slopes(:, :, :)
+        !> \(\partial\phi_i/\partial x_d\) at (d, i), at the point.
+        real(real64), intent(in) :: gradients(:, :)
+        real(real64) :: flux_slopes(PLANE_DIMENSION, size(gradients, 2), 2)
+
+        real(real64) :: total
+        integer(int32) :: i, t
+
+        total = sum(self%weight(:self%num_basis(cell), cell))
+        do t = 1, 2
+            do i = 1, self%num_basis(cell)
+                flux_slopes(:, i, t) = self%weight(i, cell)/total*slopes(t, CLOSURE_CONDUCTIVITY, i)*flux &
+                                       - conductivity*slopes(t, CLOSURE_LIQUID_PRESSURE, i) &
+                                       *matmul(self%mobility(:, :, cell), gradients(:, i))
+            end do
+        end do
+    end function compute_flux_slopes
 
     !> The exact derivative of \(s\,(\sum_iK_{ji}p_{l,i}-b_j)\), \(s\propto\bar k_r^K\), in the nodal unknowns,
     !> \[

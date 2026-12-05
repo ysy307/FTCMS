@@ -257,8 +257,10 @@ module physics_governing_weak_form
         type(type_law_form) :: forms(2)
         !> The first component of each zero-based field number; zero for none.
         integer(int32) :: field_offset(0:MAX_LAW_FIELDS - 1) = 0
-        !> Whether heat is carried by the liquid.
+        !> Whether heat is carried by the liquid at the points, and whether by a nodal flux
+        !> with the nodes of its cell, which a quadrature point does not see.
         logical :: heat_advection = .false.
+        logical :: carried_by_nodes = .false.
         !> Whether a potential is the sum with a number per cell.
         logical :: enriched = .false.
         !> The values a quadrature point reads, and those its storage history reads.
@@ -909,37 +911,44 @@ module physics_governing_weak_form
             real(real64), intent(in) :: gradients(:, :, :)
         end subroutine integrate_weak_form_nodal_cell
 
-        !> Add the nodal Darcy rows of one cell to its element vector.
-        module subroutine add_weak_form_cell_residual(self, cell, coefficients, element, ok)
+        !> Add the nodal Darcy rows of one cell, and the heat its flux carries, to its element vector.
+        module subroutine add_weak_form_cell_residual(self, cell, coefficients, values, gradients, measures, element, ok)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             integer(int32), intent(in) :: cell
             real(real64), intent(in) :: coefficients(:)
+            !> The cell's basis at its quadrature points: values at (c, k, q), \(\partial\phi/\partial x_d\) at
+            !> (d, c, k, q), and \(w_q\det J_q\) at q.
+            real(real64), intent(in) :: values(:, :, :)
+            real(real64), intent(in) :: gradients(:, :, :, :)
+            real(real64), intent(in) :: measures(:)
             real(real64), intent(inout) :: element(:)
             logical, intent(inout) :: ok
         end subroutine add_weak_form_cell_residual
 
-        !> Add the exact derivative of the nodal Darcy rows to a cell's element matrix.
-        module subroutine add_weak_form_cell_jacobian(self, cell, coefficients, element, ok)
+        !> Add the exact derivative of what `add_weak_form_cell_residual` adds to a cell's element matrix.
+        module subroutine add_weak_form_cell_jacobian(self, cell, coefficients, values, gradients, measures, element, ok)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             integer(int32), intent(in) :: cell
             real(real64), intent(in) :: coefficients(:)
+            !> The cell's basis at its quadrature points: values at (c, k, q), \(\partial\phi/\partial x_d\) at
+            !> (d, c, k, q), and \(w_q\det J_q\) at q.
+            real(real64), intent(in) :: values(:, :, :)
+            real(real64), intent(in) :: gradients(:, :, :, :)
+            real(real64), intent(in) :: measures(:)
             real(real64), intent(inout) :: element(:)
             logical, intent(inout) :: ok
         end subroutine add_weak_form_cell_jacobian
 
         !> The cell-average liquid flux of the nodal form, m/s.
-        module subroutine compute_weak_form_nodal_cell_flux(self, cell, coefficients, inverse_mobility, measures, gradients, flux, &
-                                                            ok)
+        module subroutine compute_weak_form_nodal_cell_flux(self, cell, coefficients, measures, gradients, flux, ok)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
             !> Ordinal of the cell among the local ones, from 1.
             integer(int32), intent(in) :: cell
             !> The temperature's nodes, then the pressure's, in units of the unknowns.
             real(real64), intent(in) :: coefficients(:)
-            !> Saturated inverse mobility, row major.
-            real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
             real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)
@@ -1309,32 +1318,42 @@ module physics_governing_weak_form
             real(real64), intent(in) :: gradients(:, :, :)
         end subroutine integrate_nodal_cell
 
-        !> Add the nodal Darcy rows of one cell to its element vector.
-        module subroutine add_cell_residual(self, layout, cell, coefficients, element, ok)
+        !> Add the nodal Darcy rows of one cell, and the heat its flux carries, to its element vector.
+        module subroutine add_cell_residual(self, layout, cell, coefficients, values, gradients, measures, element, ok)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
             !> How the laws are discretised.
             class(type_law_layout), intent(in) :: layout
             integer(int32), intent(in) :: cell
             real(real64), intent(in) :: coefficients(:)
+            !> The cell's basis at its quadrature points: values at (c, k, q), \(\partial\phi/\partial x_d\) at
+            !> (d, c, k, q), and \(w_q\det J_q\) at q.
+            real(real64), intent(in) :: values(:, :, :)
+            real(real64), intent(in) :: gradients(:, :, :, :)
+            real(real64), intent(in) :: measures(:)
             real(real64), intent(inout) :: element(:)
             logical, intent(inout) :: ok
         end subroutine add_cell_residual
 
-        !> Add the exact derivative of the nodal Darcy rows to a cell's element matrix.
-        module subroutine add_cell_jacobian(self, layout, cell, coefficients, element, ok)
+        !> Add the exact derivative of what `add_cell_residual` adds to a cell's element matrix.
+        module subroutine add_cell_jacobian(self, layout, cell, coefficients, values, gradients, measures, element, ok)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
             !> How the laws are discretised.
             class(type_law_layout), intent(in) :: layout
             integer(int32), intent(in) :: cell
             real(real64), intent(in) :: coefficients(:)
+            !> The cell's basis at its quadrature points: values at (c, k, q), \(\partial\phi/\partial x_d\) at
+            !> (d, c, k, q), and \(w_q\det J_q\) at q.
+            real(real64), intent(in) :: values(:, :, :)
+            real(real64), intent(in) :: gradients(:, :, :, :)
+            real(real64), intent(in) :: measures(:)
             real(real64), intent(inout) :: element(:)
             logical, intent(inout) :: ok
         end subroutine add_cell_jacobian
 
         !> The cell-average liquid flux of the nodal form, m/s.
-        module subroutine compute_nodal_cell_flux(self, layout, cell, coefficients, inverse_mobility, measures, gradients, flux, ok)
+        module subroutine compute_nodal_cell_flux(self, layout, cell, coefficients, measures, gradients, flux, ok)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
             !> How the laws are discretised.
@@ -1343,8 +1362,6 @@ module physics_governing_weak_form
             integer(int32), intent(in) :: cell
             !> The temperature's nodes, then the pressure's, in units of the unknowns.
             real(real64), intent(in) :: coefficients(:)
-            !> Saturated inverse mobility, row major.
-            real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
             real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)

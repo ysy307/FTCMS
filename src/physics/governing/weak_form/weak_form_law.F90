@@ -43,6 +43,7 @@ contains
                                                                    1_int32, 1_int32, PLANE_DIMENSION, PLANE_DIMENSION, &
                                                                    1_int32, 1_int32]
         integer(int32) :: fields(MAX_LAW_FIELDS), first(MAX_LAW_FIELDS), k, offset
+        logical :: carried
 
         ! The components of a point are numbered field by field in the section's order.
         fields = [heat_fields, water_fields]
@@ -83,16 +84,18 @@ contains
             if (nodal .and. water%flux == 0 .and. (heat%potential /= 1 .or. water%potential /= 2)) then
                 error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"
             end if
-            self%heat_advection = heat_advection .and. heat%potential > 0 .and. water%potential > 0
+            carried = heat_advection .and. heat%potential > 0 .and. water%potential > 0
+            ! A quadrature point does not see the nodes a nodal flux is made of, so its cell carries the heat.
+            self%carried_by_nodes = carried .and. nodal .and. water%flux == 0
+            self%heat_advection = carried .and. .not. self%carried_by_nodes
             self%history_parts(:) = .false.
             self%history_parts(CLOSURE_WATER) = water%potential > 0
             self%history_parts(CLOSURE_ENTHALPY) = heat%potential > 0
             self%point_parts = self%history_parts
             self%point_parts(CLOSURE_THERMAL) = heat%potential > 0
-            ! A nodal law reads its conductivity at the nodes or the vertices; the heat carried by Darcy's flux, at the point.
-            self%point_parts(CLOSURE_CONDUCTIVITY) = water%potential > 0 &
-                                                     .and. (.not. nodal .or. (self%heat_advection .and. water%flux == 0))
-            self%point_parts(CLOSURE_CARRIED) = self%heat_advection
+            ! A nodal law reads its conductivity at the nodes or the vertices.
+            self%point_parts(CLOSURE_CONDUCTIVITY) = water%potential > 0 .and. .not. nodal
+            self%point_parts(CLOSURE_CARRIED) = carried
         end associate
     end procedure set_layout
 

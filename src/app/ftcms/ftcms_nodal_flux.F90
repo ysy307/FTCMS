@@ -145,20 +145,17 @@ contains
         PetscErrorCode :: ierr
         PetscInt :: closure_size, c_start, c_end
         PetscScalar, pointer :: closure(:)
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
         real(real64), allocatable :: measures(:), gradients(:, :, :)
-        integer(int32) :: slot
 
         nullify (closure)
         closure_size = 0
-        call cell_coefficients(self, cell, slot, inverse_mobility)
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         if (ierr == 0) call DMGetLocalSection(self%dm, section, ierr)
         if (ierr == 0) call DMPlexVecGetClosure(self%dm, section, self%local_solution, cell, closure_size, closure, ierr)
         if (ierr /= 0) error stop "PETSc could not read the nodes of a cell"
         call read_gradients(self, cell, int(closure_size, int32)/2, measures, gradients)
-        call self%physics%compute_nodal_cell_flux(int(cell - c_start, int32) + 1, closure(:closure_size), &
-                                                  inverse_mobility, measures, gradients, flux, ok)
+        call self%physics%compute_nodal_cell_flux(int(cell - c_start, int32) + 1, closure(:closure_size), measures, gradients, &
+                                                  flux, ok)
         call DMPlexVecRestoreClosure(self%dm, section, self%local_solution, cell, closure_size, closure, ierr)
         if (ierr /= 0) error stop "PETSc could not read the nodes of a cell"
     end procedure compute_nodal_cell_flux

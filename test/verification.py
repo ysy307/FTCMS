@@ -482,6 +482,20 @@ def with_keys(case: dict, equation: str, **keys) -> dict:
     return case
 
 
+def infiltrating(case: dict) -> dict:
+    """The column at rest under water infiltrating steadily through its top, every phase conducting heat alike."""
+    case["Conditions.json"]["boundary_conditions"][3]["hydraulic"] = {"type": "flux", "value_type": "constant", "values": [1.0e-6]}
+    case["Basic.json"] |= {"materials.0.thermal_conductivity.value": [1.5] * 4, "materials.0.thermal_conductivity.params": []}
+    return observed(steady(case), ["temperature", "pressure", "water_flux"], PROBES)
+
+
+def jacobian_infiltrating(case: dict) -> dict:
+    """The same column taken to its steady state, every Jacobian checked against differences."""
+    case = infiltrating(case)
+    case["Basic.json"]["solver_settings.linear_solver.petsc_options"] = "-snes_test_jacobian"
+    return case
+
+
 def nodal_pair(case: dict, degree: int, nodes: str | None = None) -> dict:
     """The same case with both equations in Lagrange of one degree and nodes, the water's laws evaluated at its nodes."""
     placed = {} if nodes is None else {"nodes": nodes}
@@ -885,6 +899,13 @@ CASES: dict[str, tuple] = {
                                 ("bdm_quadrilaterals", {"flux_space": BREZZI_DOUGLAS_MARINI}, "distorted"))},
     "refuse_nodal_mixed_1": ("soil-layers", [with_keys(layers_flux("mixed", 1), "hydraulic", coefficient_evaluation="nodal")],
                              "refused"),
+    # Steady infiltration down a column of rectangles crosses every cell with the flux at the top, in the nodal form as
+    # in RT0, and heat that every phase conducts alike sees nothing else of the water: both carry the same heat only if
+    # the heat row takes the water row's flux.
+    "carried_nodal": ("soil-column", [infiltrating(at_rest("lagrange", "mixed")),
+                                      infiltrating(nodal_pair(at_rest("lagrange", "lagrange"), 1))], "same_heat", "rectangles"),
+    "jacobian_carried_nodal": ("soil-column", [jacobian_infiltrating(nodal_pair(at_rest("lagrange", "lagrange"), 1))],
+                               "jacobian_infiltrating", "rectangles"),
 }
 
 
@@ -896,7 +917,7 @@ def set_path(document: dict, path: str, value) -> None:
         return
     keys = path.split(".")
     for key in keys[:-1]:
-        document = document.setdefault(key, {})
+        document = document[int(key)] if isinstance(document, list) else document.setdefault(key, {})
     document[keys[-1]] = value
 
 
@@ -1157,6 +1178,9 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         # Hydrostatic below a pressure held at the top.
         return all([expect(f"p(z={z}) [Pa]", pressure, BASE_PRESSURE + DENSITY * GRAVITY * (HEIGHT - z), 1.0e-4)
                     for directory in directories for z, pressure in zip(CENTRES, last_row(directory, "P")[1:])])
+    if kind == "same_heat":
+        # The heat row taking Darcy's flux at the points departs by 1e-5 K.
+        return check_agreement(directories, {"T": 1.0e-9})
     if kind == "same_warming":
         return check_agreement(directories, {"T": 5.0e-3})
     if kind == "same_volumes":
@@ -1261,6 +1285,10 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         space = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["hydraulic"]["space"]
         if kind == "jacobian_carried":
             tolerance = 5.0e-7
+        elif kind == "jacobian_infiltrating":
+            # C_l of IAPWS is lagged: 4.5e-6 for a Lagrange pressure at the points as at the nodes; the heat row
+            # without the slopes of the nodal flux departs by 0.15.
+            tolerance = 2.0e-5
         elif kind == "jacobian_warm":
             # Unfrozen: no slope comes from differences of the closure, so the heat the flux carries agrees to 1e-8.
             tolerance = 5.0e-8

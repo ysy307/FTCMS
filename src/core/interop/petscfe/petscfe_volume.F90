@@ -517,13 +517,18 @@ contains
     end subroutine compute_no_interior_jacobian
 
     !> No cell residual: a physics of integrands alone adds nothing to the element.
-    subroutine add_no_cell_residual(self, cell, coefficients, element, ok)
+    subroutine add_no_cell_residual(self, cell, coefficients, values, gradients, measures, element, ok)
         implicit none (type, external)
         class(abst_point_physics), intent(inout) :: self
         !> Ordinal of the cell among the local ones, from 1.
         integer(int32), intent(in) :: cell
         !> Closure coefficients of the state, size num_dofs.
         real(real64), intent(in) :: coefficients(:)
+        !> The cell's basis at its quadrature points, as the integrands see it: values at (c, k, q),
+        !> \(\partial\phi/\partial x_d\) at (d, c, k, q), and \(w_q\det J_q\) at q.
+        real(real64), intent(in) :: values(:, :, :)
+        real(real64), intent(in) :: gradients(:, :, :, :)
+        real(real64), intent(in) :: measures(:)
         !> Element vector, size num_dofs.
         real(real64), intent(inout) :: element(:)
         !> Set false when the state cannot be evaluated; true on entry.
@@ -531,13 +536,17 @@ contains
     end subroutine add_no_cell_residual
 
     !> No cell Jacobian: a physics of integrands alone adds nothing to the element.
-    subroutine add_no_cell_jacobian(self, cell, coefficients, element, ok)
+    subroutine add_no_cell_jacobian(self, cell, coefficients, values, gradients, measures, element, ok)
         implicit none (type, external)
         class(abst_point_physics), intent(inout) :: self
         !> Ordinal of the cell among the local ones, from 1.
         integer(int32), intent(in) :: cell
         !> Closure coefficients of the state, size num_dofs.
         real(real64), intent(in) :: coefficients(:)
+        !> The cell's basis at its quadrature points, as `add_cell_residual` has it.
+        real(real64), intent(in) :: values(:, :, :)
+        real(real64), intent(in) :: gradients(:, :, :, :)
+        real(real64), intent(in) :: measures(:)
         !> Element matrix, row k and column l at (k - 1) N + l.
         real(real64), intent(inout) :: element(:)
         !> Set false when the state cannot be evaluated; true on entry.
@@ -713,10 +722,11 @@ contains
     !>   F_k \mathrel{+}= \sum_q w_q \det J_q \sum_i
     !>   \bigl(\phi_{k,i}f_{0,i}+\nabla\phi_{k,i}\cdot\mathbf f_{1,i}\bigr)(x_q),
     !> \]
-    !> and whatever the physics adds to the cell as a whole. Assumes `local_a` is
-    !> given exactly when `initialize` had an auxiliary DM. The physics is asked
-    !> exactly once per quadrature point, and per vertex where `initialize` counted
-    !> them, whose \(w_q\) is an equal share of the reference cell. Costs
+    !> and whatever the physics adds to the cell as a whole, from its basis at the
+    !> quadrature points, after its points. Assumes `local_a` is given exactly when
+    !> `initialize` had an auxiliary DM. The physics is asked exactly once per
+    !> quadrature point, and per vertex where `initialize` counted them, whose \(w_q\)
+    !> is an equal share of the reference cell. Costs
     !> \(O(N_K N_q N_{dof} n_c d)\) work for \(N_K\) cells.
     !>
     !> A cell with a point the physics refuses contributes NaN, so the residual
@@ -795,7 +805,10 @@ contains
                                             cells%measure(q, e), f0, f1, element)
                 end do
                 point_ok = .true.
-                call physics%add_cell_residual(cell, coefficients, element, point_ok)
+                associate (q_end => block%num_points - block%num_vertices)
+                    call physics%add_cell_residual(cell, coefficients, cells%values(:, :, :q_end, e), &
+                                                   cells%gradients(:, :, :, :q_end, e), cells%measure(:q_end, e), element, point_ok)
+                end associate
                 if (.not. (cell_ok .and. point_ok)) then
                     element(:) = ieee_value(1.0_real64, ieee_quiet_nan)
                     ok = .false.
@@ -902,7 +915,10 @@ contains
                                             cells%measure(q, e), g0, g1, g2, g3, element)
                 end do
                 point_ok = .true.
-                call physics%add_cell_jacobian(cell, coefficients, element, point_ok)
+                associate (q_end => block%num_points - block%num_vertices)
+                    call physics%add_cell_jacobian(cell, coefficients, cells%values(:, :, :q_end, e), &
+                                                   cells%gradients(:, :, :, :q_end, e), cells%measure(:q_end, e), element, point_ok)
+                end associate
                 if (.not. (cell_ok .and. point_ok)) then
                     element(:) = ieee_value(1.0_real64, ieee_quiet_nan)
                     ok = .false.

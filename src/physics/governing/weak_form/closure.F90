@@ -128,6 +128,9 @@ module physics_governing_weak_form_closure
         !> Their slopes at (`tangent_pressure` or `tangent_temperature`, `CLOSURE_*`).
         real(real64) :: slopes(2, CLOSURE_SLOPES_COUNT) = 0.0_real64
         logical :: has_slope(CLOSURE_COUNT) = .false.
+    contains
+        ! ---- Getter ----
+        procedure, public, pass(self), non_overridable :: read_value => read_point_value
     end type type_closure_point
 
     !> The first state the closure could not answer since the last clear.
@@ -374,6 +377,19 @@ contains
         values = point%values
         slopes = point%slopes
     end subroutine evaluate_closure
+
+    !> The value of one `CLOSURE_*` part the point holds at its published state, and
+    !> whether it holds one; `value` is unchanged when not.
+    pure subroutine read_point_value(self, part, value, holds)
+        implicit none (type, external)
+        class(type_closure_point), intent(in) :: self
+        integer(int32), intent(in) :: part
+        real(real64), intent(inout) :: value
+        logical, intent(inout) :: holds
+
+        holds = self%has_value(part)
+        if (holds) value = self%values(part)
+    end subroutine read_point_value
 
     !> Whether a point holds the state of one slot at \((T,p_w)\).
     pure function holds_state(point, slot, temperature, pressure) result(holds)

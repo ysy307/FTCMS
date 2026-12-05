@@ -86,11 +86,11 @@ contains
     ! ---- Integrands ----
 
     module procedure add_weak_form_cell_residual
-        call self%evaluator%add_cell_residual(self%layout, cell, coefficients, element, ok)
+        call self%evaluator%add_cell_residual(self%layout, cell, coefficients, values, gradients, measures, element, ok)
     end procedure add_weak_form_cell_residual
 
     module procedure add_weak_form_cell_jacobian
-        call self%evaluator%add_cell_jacobian(self%layout, cell, coefficients, element, ok)
+        call self%evaluator%add_cell_jacobian(self%layout, cell, coefficients, values, gradients, measures, element, ok)
     end procedure add_weak_form_cell_jacobian
 
     ! ---- Assembly over the boundary ----
@@ -158,8 +158,7 @@ contains
     end procedure compute_weak_form_darcy_flux
 
     module procedure compute_weak_form_nodal_cell_flux
-        call self%evaluator%compute_nodal_cell_flux(self%layout, cell, coefficients, inverse_mobility, measures, gradients, &
-                                                    flux, ok)
+        call self%evaluator%compute_nodal_cell_flux(self%layout, cell, coefficients, measures, gradients, flux, ok)
     end procedure compute_weak_form_nodal_cell_flux
 
     module procedure compute_weak_form_inverse_mobility
