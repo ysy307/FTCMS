@@ -345,8 +345,60 @@ static PetscErrorCode basis_at(DM dm, PetscInt cell, PetscInt num_points, const 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* The vertices of a cell of one shape: the points of its vertex quadrature. */
+PetscErrorCode ftcms_assembly_vertices(PetscInt shape, PetscInt *count)
+{
+  PetscFunctionBegin;
+  *count = DMPolytopeTypeGetNumVertices((DMPolytopeType)shape);
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /*
- * The physical basis of every closure dof at every quadrature point of one cell.
+ * The vertex quadrature of one cell, after its Nq quadrature points in the layouts of
+ * ftcms_assembly_cell_basis: the vertices of the reference cell, each weighing an equal
+ * share of its volume, which the weights of the quadrature sum to, times det J there.
+ */
+static PetscErrorCode add_vertex_points(DM dm, PetscInt cell, PetscFE first, PetscInt Nq, const PetscReal weights[],
+                                        PetscInt num_vertices, PetscInt num_dofs, PetscInt max_components,
+                                        PetscReal coordinates[], PetscReal measure[], PetscReal values[], PetscReal gradients[])
+{
+  PetscDualSpace     dual;
+  DM                 reference_cell;
+  Vec                corners;
+  const PetscScalar *corner;
+  PetscReal         *J, *invJ, *detJ, *reference, volume = 0.0;
+  PetscInt           dim, size, q, v;
+
+  PetscFunctionBegin;
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(PetscFEGetDualSpace(first, &dual));
+  PetscCall(PetscDualSpaceGetDM(dual, &reference_cell));
+  PetscCall(DMGetCoordinatesLocal(reference_cell, &corners));
+  PetscCall(VecGetLocalSize(corners, &size));
+  PetscCheck(size == num_vertices * dim, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+             "Cell %" PetscInt_FMT " has %" PetscInt_FMT " vertex points, its reference cell %" PetscInt_FMT " coordinates", cell,
+             num_vertices, size);
+  for (q = 0; q < Nq; ++q) volume += weights[q];
+  PetscCall(DMGetWorkArray(dm, num_vertices * dim * dim, MPIU_REAL, &J));
+  PetscCall(DMGetWorkArray(dm, num_vertices * dim * dim, MPIU_REAL, &invJ));
+  PetscCall(DMGetWorkArray(dm, num_vertices, MPIU_REAL, &detJ));
+  PetscCall(DMGetWorkArray(dm, num_vertices * dim, MPIU_REAL, &reference));
+  PetscCall(VecGetArrayRead(corners, &corner));
+  for (q = 0; q < num_vertices * dim; ++q) reference[q] = PetscRealPart(corner[q]);
+  PetscCall(VecRestoreArrayRead(corners, &corner));
+  PetscCall(basis_at(dm, cell, num_vertices, reference, num_dofs, max_components, &coordinates[Nq * dim], J, invJ, detJ,
+                     &values[Nq * num_dofs * max_components], &gradients[Nq * num_dofs * max_components * dim]));
+  for (v = 0; v < num_vertices; ++v) measure[Nq + v] = volume / num_vertices * detJ[v];
+  PetscCall(DMRestoreWorkArray(dm, num_vertices * dim, MPIU_REAL, &reference));
+  PetscCall(DMRestoreWorkArray(dm, num_vertices, MPIU_REAL, &detJ));
+  PetscCall(DMRestoreWorkArray(dm, num_vertices * dim * dim, MPIU_REAL, &invJ));
+  PetscCall(DMRestoreWorkArray(dm, num_vertices * dim * dim, MPIU_REAL, &J));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The physical basis of every closure dof at every quadrature point of one cell, and
+ * at its vertices after them when num_points counts them too.
  *
  *   coordinates : num_points * dim                              [q][d]
  *   measure     : num_points, quadrature weight times det J     [q]
@@ -363,7 +415,8 @@ PetscErrorCode ftcms_assembly_cell_basis(DM dm, PetscInt cell, PetscInt num_poin
   PetscQuadrature  quadrature;
   const PetscReal *weights;
   PetscReal       *J, *invJ, *detJ;
-  PetscInt         dim, num_fields, Nq, f, q, k = 0;
+  DMPolytopeType   shape;
+  PetscInt         dim, num_fields, Nq, Nv, f, q, k = 0;
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
@@ -372,8 +425,13 @@ PetscErrorCode ftcms_assembly_cell_basis(DM dm, PetscInt cell, PetscInt num_poin
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetQuadrature(first, &quadrature));
   PetscCall(PetscQuadratureGetData(quadrature, NULL, NULL, &Nq, NULL, &weights));
-  PetscCheck(Nq == num_points, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
-             "The quadrature has %" PetscInt_FMT " points, not %" PetscInt_FMT, Nq, num_points);
+  PetscCall(DMPlexGetCellType(dm, cell, &shape));
+  Nv = DMPolytopeTypeGetNumVertices(shape);
+  PetscCheck(num_points == Nq || num_points == Nq + Nv, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
+             "The quadrature has %" PetscInt_FMT " points and the cell %" PetscInt_FMT " vertices, not %" PetscInt_FMT " points",
+             Nq, Nv, num_points);
+  if (num_points > Nq)
+    PetscCall(add_vertex_points(dm, cell, first, Nq, weights, Nv, num_dofs, max_components, coordinates, measure, values, gradients));
 
   PetscCall(DMGetWorkArray(dm, Nq * dim * dim, MPIU_REAL, &J));
   PetscCall(DMGetWorkArray(dm, Nq * dim * dim, MPIU_REAL, &invJ));

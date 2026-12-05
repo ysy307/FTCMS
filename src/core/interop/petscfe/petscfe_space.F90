@@ -48,7 +48,8 @@ module core_interop_petscfe_space
     !> | Crouzeix-Raviart           | facet       |         | in the mean |
     !>
     !> A full flux element on a quadrilateral is [Q_k]^2, which is not BDM and is
-    !> no partner of a discontinuous potential; Crouzeix-Raviart lives on triangles.
+    !> no partner of a discontinuous potential, except of degree one, which is BDM_1;
+    !> Crouzeix-Raviart lives on triangles.
     type :: type_element_description
         private
         !> `ELEMENT_*`.

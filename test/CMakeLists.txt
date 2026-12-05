@@ -321,6 +321,17 @@ set(FTCMS_VERIFICATION_CASES
     refuse_nodal_triangles_2
     refuse_nodes_mixed
     refuse_nodal_nodes_pair
+    nodal_mixed_rectangles
+    nodal_mixed_distorted
+    nodal_bdm_triangles
+    jacobian_nodal_mixed
+    jacobian_nodal_bdm
+    refuse_nodal_mixed_1
+    cells_bdm_1
+    cells_expanded_bdm_1
+    hybridized_cells_bdm
+    nodal_bdm_rectangles
+    jacobian_nodal_bdm_quadrilaterals
 )
 foreach(case IN LISTS FTCMS_VERIFICATION_CASES)
     add_test(NAME ftcms_${case}
@@ -352,7 +363,7 @@ if(ENABLE_MPI)
                           field_file_discontinuous unlisted_carried seepage_forms seepage_cells exchanging_water_forms
                           exchanging_heat_cells radiating_flux_forms cells_hybridized_1 cells_hybridized_tau
                           hybridized_layers hybridized_carried hybridized_seepage monotone_front
-                          nodal_exact_quadrilaterals_3)
+                          nodal_exact_quadrilaterals_3 nodal_mixed_distorted cells_bdm_1)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

@@ -47,6 +47,10 @@ module core_interop_petscfe_volume
     !> alone, one per field after those of the elements; a field without unknowns on
     !> the face has its component zero there, and it has none inside cells.
     !>
+    !> An assembler initialised with the vertices asks for the integrands of the
+    !> vertex quadrature of a cell after those of its quadrature points, with the
+    !> points numbered on.
+    !>
     !> Its Jacobian is assembled from
     !> \(g_{0,ij}=\partial f_{0,i}/\partial u_j\),
     !> \(g_{1,dij}=\partial f_{0,i}/\partial(\partial_d u_j)\),
@@ -63,6 +67,8 @@ module core_interop_petscfe_volume
         procedure, public, pass(self) :: compute_interior_jacobian => compute_no_interior_jacobian
         procedure, public, pass(self) :: add_cell_residual => add_no_cell_residual
         procedure, public, pass(self) :: add_cell_jacobian => add_no_cell_jacobian
+        procedure, public, pass(self) :: compute_vertex_residual => compute_no_vertex_residual
+        procedure, public, pass(self) :: compute_vertex_jacobian => compute_no_vertex_jacobian
     end type abst_point_physics
 
     abstract interface
@@ -181,8 +187,9 @@ module core_interop_petscfe_volume
         private
         !> Polytope number of the shape.
         integer(c_int) :: shape = 0
-        !> Quadrature points of each element.
+        !> Quadrature points of each element, and of them the last that are its vertices.
         integer(int32) :: num_points = 0
+        integer(int32) :: num_vertices = 0
         !> Layout of the state DM.
         type(type_closure_layout) :: state
         !> Layout of the auxiliary DM; no dofs without one.
@@ -537,6 +544,56 @@ contains
         logical, intent(inout) :: ok
     end subroutine add_no_cell_jacobian
 
+    !> No vertex residual: a physics that integrates nothing at the vertices leaves \(f_0\) and \(f_1\) zero.
+    subroutine compute_no_vertex_residual(self, cell, point, x, u, u_x, a, f0, f1, ok)
+        implicit none (type, external)
+        class(abst_point_physics), intent(inout) :: self
+        !> Ordinal of the cell among the local cells, and of the point in it after its quadrature points, from 1.
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        !> Physical coordinates of the vertex, size dim.
+        real(real64), intent(in) :: x(:)
+        !> Every field component at the vertex, field by field, size n.
+        real(real64), intent(in) :: u(:)
+        !> \(\partial_d u_j\) at (d, j), shape (dim, n).
+        real(real64), intent(in) :: u_x(:, :)
+        !> Every auxiliary component at the vertex, field by field.
+        real(real64), intent(in) :: a(:)
+        !> \(f_{0,i}\), size n; zero on entry.
+        real(real64), intent(inout) :: f0(:)
+        !> \(f_{1,di}\) at (d, i), shape (dim, n); zero on entry.
+        real(real64), intent(inout) :: f1(:, :)
+        !> Set false when the state cannot be evaluated; true on entry.
+        logical, intent(inout) :: ok
+    end subroutine compute_no_vertex_residual
+
+    !> No vertex Jacobian: a physics that integrates nothing at the vertices leaves \(g_0\) to \(g_3\) zero.
+    subroutine compute_no_vertex_jacobian(self, cell, point, x, u, u_x, a, g0, g1, g2, g3, ok)
+        implicit none (type, external)
+        class(abst_point_physics), intent(inout) :: self
+        !> Ordinal of the cell among the local cells, and of the point in it after its quadrature points, from 1.
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        !> Physical coordinates of the vertex, size dim.
+        real(real64), intent(in) :: x(:)
+        !> Every field component at the vertex, field by field, size n.
+        real(real64), intent(in) :: u(:)
+        !> \(\partial_d u_j\) at (d, j), shape (dim, n).
+        real(real64), intent(in) :: u_x(:, :)
+        !> Every auxiliary component at the vertex, field by field.
+        real(real64), intent(in) :: a(:)
+        !> \(g_{0,ij}\) at (i, j), shape (n, n); zero on entry.
+        real(real64), intent(inout) :: g0(:, :)
+        !> \(g_{1,dij}\) at (d, i, j), shape (dim, n, n); zero on entry.
+        real(real64), intent(inout) :: g1(:, :, :)
+        !> \(g_{2,eij}\) at (e, i, j), shape (dim, n, n); zero on entry.
+        real(real64), intent(inout) :: g2(:, :, :)
+        !> \(g_{3,edij}\) at (e, d, i, j), shape (dim, dim, n, n); zero on entry.
+        real(real64), intent(inout) :: g3(:, :, :, :)
+        !> Set false when the state cannot be evaluated; true on entry.
+        logical, intent(inout) :: ok
+    end subroutine compute_no_vertex_jacobian
+
     ! ---- Lifecycle ----
 
     !> Read the closure layouts of the DM, and of the auxiliary DM when given, and the cells this rank owns.
@@ -548,7 +605,7 @@ contains
     !>
     !> Returns PETSc's error code when PETSc fails or the layout is not one the
     !> assembly supports.
-    subroutine initialize_volume_assembler(self, dm, ierr, aux_dm)
+    subroutine initialize_volume_assembler(self, dm, ierr, aux_dm, vertices)
         implicit none (type, external)
         class(type_volume_assembler), intent(inout) :: self
         !> A DM whose elements and section are set up, as its C handle.
@@ -557,6 +614,8 @@ contains
         integer(c_int), intent(inout) :: ierr
         !> A DM of auxiliary fields over the same cells, as its C handle.
         type(c_ptr), intent(in), optional :: aux_dm
+        !> Whether a cell's vertices follow its quadrature points as points of their own; not when absent.
+        logical, intent(in), optional :: vertices
 
         integer(c_int), allocatable :: local_cells(:), cells(:), shapes(:)
         logical, allocatable :: owned(:)
@@ -568,6 +627,9 @@ contains
         call read_layouts(dm, self%dim, self%blocks, ierr, aux_dm)
         if (ierr == 0) call PETSCFE_ASSEMBLY%get_cells(dm, c_start, c_end, ierr)
         if (ierr /= 0) return
+        if (present(vertices)) then
+            if (vertices) call append_vertices(self%blocks, ierr)
+        end if
         allocate (local_cells, source=[(int(e, c_int), e=c_start, c_end - 1)])
         ! Where the mesh overlaps, a cell is integrated by the rank that owns it.
         call PETSCFE_ASSEMBLY%get_owned(dm, local_cells, owned, ierr)
@@ -653,8 +715,9 @@ contains
     !> \]
     !> and whatever the physics adds to the cell as a whole. Assumes `local_a` is
     !> given exactly when `initialize` had an auxiliary DM. The physics is asked
-    !> exactly once per quadrature point. Costs \(O(N_K N_q N_{dof} n_c d)\) work
-    !> for \(N_K\) cells.
+    !> exactly once per quadrature point, and per vertex where `initialize` counted
+    !> them, whose \(w_q\) is an equal share of the reference cell. Costs
+    !> \(O(N_K N_q N_{dof} n_c d)\) work for \(N_K\) cells.
     !>
     !> A cell with a point the physics refuses contributes NaN, so the residual
     !> norm refuses the step, and `ok` is set false. PETSc failures return its code.
@@ -722,7 +785,11 @@ contains
                     f0(:) = 0.0_real64
                     f1(:, :) = 0.0_real64
                     point_ok = .true.
-                    call physics%compute_point_residual(cell, q, cells%coordinates(:, q, e), u, u_x, a, f0, f1, point_ok)
+                    if (q > block%num_points - block%num_vertices) then
+                        call physics%compute_vertex_residual(cell, q, cells%coordinates(:, q, e), u, u_x, a, f0, f1, point_ok)
+                    else
+                        call physics%compute_point_residual(cell, q, cells%coordinates(:, q, e), u, u_x, a, f0, f1, point_ok)
+                    end if
                     cell_ok = cell_ok .and. point_ok
                     call add_point_residual(block%state, cells%values(:, :, q, e), cells%gradients(:, :, :, q, e), &
                                             cells%measure(q, e), f0, f1, element)
@@ -749,7 +816,7 @@ contains
     !> \]
     !> and whatever the physics adds to the cell as a whole. Assumes what
     !> `compute_residual` assumes and that the matrix comes from DMCreateMatrix on
-    !> the DM. The physics is asked exactly once per quadrature point. Costs
+    !> the DM. The physics is asked exactly once per quadrature point and vertex. Costs
     !> \(O(N_K N_q (N_{dof}^2 n_c d + N_{dof} n_c n d^2))\) work and
     !> \(O(N_{dof}^2 + n^2 d^2)\) memory.
     !>
@@ -823,7 +890,13 @@ contains
                     g2(:, :, :) = 0.0_real64
                     g3(:, :, :, :) = 0.0_real64
                     point_ok = .true.
-                    call physics%compute_point_jacobian(cell, q, cells%coordinates(:, q, e), u, u_x, a, g0, g1, g2, g3, point_ok)
+                    if (q > block%num_points - block%num_vertices) then
+                        call physics%compute_vertex_jacobian(cell, q, cells%coordinates(:, q, e), u, u_x, a, g0, g1, g2, g3, &
+                                                             point_ok)
+                    else
+                        call physics%compute_point_jacobian(cell, q, cells%coordinates(:, q, e), u, u_x, a, g0, g1, g2, g3, &
+                                                            point_ok)
+                    end if
                     cell_ok = cell_ok .and. point_ok
                     call add_point_jacobian(block%state, dim, cells%values(:, :, q, e), cells%gradients(:, :, :, q, e), &
                                             cells%measure(q, e), g0, g1, g2, g3, element)
@@ -1365,6 +1438,23 @@ contains
         end do
     end subroutine read_layouts
 
+    !> Count the vertices of every shape among its points, after its quadrature points.
+    subroutine append_vertices(blocks, ierr)
+        implicit none (type, external)
+        type(type_element_block), intent(inout) :: blocks(:)
+        integer(c_int), intent(inout) :: ierr
+
+        integer(c_int) :: count
+        integer(int32) :: b
+
+        do b = 1, size(blocks, kind=int32)
+            if (ierr /= 0) return
+            call PETSCFE_ASSEMBLY%get_vertices(blocks(b)%shape, count, ierr)
+            blocks(b)%num_vertices = count
+            blocks(b)%num_points = blocks(b)%num_points + count
+        end do
+    end subroutine append_vertices
+
     !> Read the closure layout and quadrature size of one shape.
     subroutine read_layout(dm, shape, dim, num_points, layout, ierr)
         implicit none (type, external)
@@ -1671,7 +1761,7 @@ contains
 
     ! ---- Getter ----
 
-    !> Quadrature points per cell, of the shape with the most. Costs \(O(1)\).
+    !> Points per cell, vertices counted, of the shape with the most. Costs \(O(1)\).
     pure function get_num_points(self) result(num_points)
         implicit none (type, external)
         class(type_volume_assembler), intent(in) :: self

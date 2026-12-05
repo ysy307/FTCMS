@@ -116,7 +116,8 @@ module physics_governing_weak_form
         real(real64) :: gradient_scale = 1.0_real64
         !> What the conservation row is multiplied by.
         real(real64) :: row_scale = 1.0_real64
-        !> Whether what conducts is assembled at the nodes and not at the points.
+        !> Whether what conducts is assembled at the nodes and not at the points: with a
+        !> flux, its resistance at the vertices of the cells.
         logical :: nodal = .false.
         !> `JUMP_*`, the factor \(\sigma k^2\) of its penalty, and \(\theta\): one for the
         !> symmetric penalty form, zero for the incomplete and minus one for the nonsymmetric.
@@ -289,10 +290,10 @@ module physics_governing_weak_form
 
     !> The closure wherever the forms evaluate it, and what it keeps there.
     !>
-    !> The quadrature points of the cells with their storage history, both sides of
-    !> every point of the faces between cells, the nodes of a nodal water field and
-    !> one free point for a state no field owns; and the first state the closure
-    !> could not answer.
+    !> The quadrature points of the cells with their storage history and the vertices
+    !> after them, both sides of every point of the faces between cells, the nodes of a
+    !> nodal water field and one free point for a state no field owns; and the first
+    !> state the closure could not answer.
     type :: type_closure_evaluator
         private
         ! Held as `class`: passing a `type` component to a type-bound procedure
@@ -303,7 +304,7 @@ module physics_governing_weak_form
         !> What every cell point stored at the accepted and the older state.
         class(type_storage_history), allocatable :: history
         type(type_closure_fault) :: fault
-        !> The closure at every quadrature point, at (q, cell).
+        !> The closure at every quadrature point, and every vertex after them, at (q, cell).
         type(type_closure_point), allocatable :: points(:, :)
         !> The closure on both sides of every point of the faces between cells, at (side, q, face).
         type(type_closure_point), allocatable :: face_points(:, :, :)
@@ -324,6 +325,7 @@ module physics_governing_weak_form
         procedure, public, pass(self), non_overridable :: note_fault
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self), non_overridable :: evaluate_point
+        procedure, public, pass(self), non_overridable :: evaluate_vertex
         procedure, public, pass(self), non_overridable :: evaluate_side
         procedure, public, pass(self), non_overridable :: evaluate_free
         procedure, public, pass(self), non_overridable :: read_history
@@ -353,6 +355,8 @@ module physics_governing_weak_form
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self), non_overridable :: compute_point_residual
         procedure, public, pass(self), non_overridable :: compute_point_jacobian
+        procedure, public, pass(self), non_overridable :: compute_vertex_residual
+        procedure, public, pass(self), non_overridable :: compute_vertex_jacobian
         procedure, public, pass(self), non_overridable :: compute_face_residual
         procedure, public, pass(self), non_overridable :: compute_face_jacobian
         procedure, public, pass(self), non_overridable :: compute_interior_residual => compute_face_pair_residual
@@ -397,6 +401,8 @@ module physics_governing_weak_form
         ! ---- Algorithm / Operation ----
         procedure, public, pass(self) :: compute_point_residual => compute_weak_form_point_residual
         procedure, public, pass(self) :: compute_point_jacobian => compute_weak_form_point_jacobian
+        procedure, public, pass(self) :: compute_vertex_residual => compute_weak_form_vertex_residual
+        procedure, public, pass(self) :: compute_vertex_jacobian => compute_weak_form_vertex_jacobian
         procedure, public, pass(self) :: compute_face_residual => compute_weak_form_face_residual
         procedure, public, pass(self) :: compute_face_jacobian => compute_weak_form_face_jacobian
         procedure, public, pass(self) :: compute_interior_residual => compute_weak_form_interior_residual
@@ -640,6 +646,38 @@ module physics_governing_weak_form
             real(real64), intent(inout) :: g3(:, :, :, :)
             logical, intent(inout) :: ok
         end subroutine compute_weak_form_point_jacobian
+
+        !> The residual integrands at one vertex of a cell: the resistance of a nodal flux.
+        pure module subroutine compute_weak_form_vertex_residual(self, cell, point, x, u, u_x, a, f0, f1, ok)
+            implicit none (type, external)
+            class(type_weak_form), intent(inout) :: self
+            integer(int32), intent(in) :: cell
+            integer(int32), intent(in) :: point
+            real(real64), intent(in) :: x(:)
+            real(real64), intent(in) :: u(:)
+            real(real64), intent(in) :: u_x(:, :)
+            real(real64), intent(in) :: a(:)
+            real(real64), intent(inout) :: f0(:)
+            real(real64), intent(inout) :: f1(:, :)
+            logical, intent(inout) :: ok
+        end subroutine compute_weak_form_vertex_residual
+
+        !> The Jacobian integrands at one vertex of a cell.
+        pure module subroutine compute_weak_form_vertex_jacobian(self, cell, point, x, u, u_x, a, g0, g1, g2, g3, ok)
+            implicit none (type, external)
+            class(type_weak_form), intent(inout) :: self
+            integer(int32), intent(in) :: cell
+            integer(int32), intent(in) :: point
+            real(real64), intent(in) :: x(:)
+            real(real64), intent(in) :: u(:)
+            real(real64), intent(in) :: u_x(:, :)
+            real(real64), intent(in) :: a(:)
+            real(real64), intent(inout) :: g0(:, :)
+            real(real64), intent(inout) :: g1(:, :, :)
+            real(real64), intent(inout) :: g2(:, :, :)
+            real(real64), intent(inout) :: g3(:, :, :, :)
+            logical, intent(inout) :: ok
+        end subroutine compute_weak_form_vertex_jacobian
 
         !> Darcy's law from the pressure gradient at one state, m/s, for output.
         module subroutine compute_weak_form_darcy_flux(self, slot, temperature, pressure, temperature_gradient, &
@@ -1201,6 +1239,15 @@ module physics_governing_weak_form
             logical, intent(inout) :: ok
         end subroutine evaluate_point
 
+        !> Evaluate the conductivity at a vertex, with its slopes when asked; records a fault.
+        pure module subroutine evaluate_vertex(self, state, with_tangents, ok)
+            implicit none (type, external)
+            class(type_closure_evaluator), intent(inout) :: self
+            type(type_point_state), intent(inout) :: state
+            logical, intent(in) :: with_tangents
+            logical, intent(inout) :: ok
+        end subroutine evaluate_vertex
+
         !> Make the curvatures of \(p_l\) known at one point, where the water law has no flux
         !> and Darcy's flux at the point enters a row; zero for an unknown at an offset of which
         !> the closure refuses the state.
@@ -1410,6 +1457,47 @@ module physics_governing_weak_form
             real(real64), intent(inout) :: g3(:, :, :, :)
             logical, intent(inout) :: ok
         end subroutine compute_point_jacobian
+
+        !> The resistance \(\mathbf K^{-1}\mathbf q_l/k_r\) of a nodal water flux at one vertex of a cell, over
+        !> \(p_s\): the term its vertex quadrature integrates.
+        pure module subroutine compute_vertex_residual(self, layout, evaluator, cell, point, x, u, u_x, a, f0, f1, ok)
+            implicit none (type, external)
+            class(type_integrands), intent(in) :: self
+            !> How the laws are discretised.
+            class(type_law_layout), intent(in) :: layout
+            !> The closure at the points.
+            class(type_closure_evaluator), intent(inout) :: evaluator
+            integer(int32), intent(in) :: cell
+            integer(int32), intent(in) :: point
+            real(real64), intent(in) :: x(:)
+            real(real64), intent(in) :: u(:)
+            real(real64), intent(in) :: u_x(:, :)
+            real(real64), intent(in) :: a(:)
+            real(real64), intent(inout) :: f0(:)
+            real(real64), intent(inout) :: f1(:, :)
+            logical, intent(inout) :: ok
+        end subroutine compute_vertex_residual
+
+        !> The slopes of `compute_vertex_residual`.
+        pure module subroutine compute_vertex_jacobian(self, layout, evaluator, cell, point, x, u, u_x, a, g0, g1, g2, g3, ok)
+            implicit none (type, external)
+            class(type_integrands), intent(in) :: self
+            !> How the laws are discretised.
+            class(type_law_layout), intent(in) :: layout
+            !> The closure at the points.
+            class(type_closure_evaluator), intent(inout) :: evaluator
+            integer(int32), intent(in) :: cell
+            integer(int32), intent(in) :: point
+            real(real64), intent(in) :: x(:)
+            real(real64), intent(in) :: u(:)
+            real(real64), intent(in) :: u_x(:, :)
+            real(real64), intent(in) :: a(:)
+            real(real64), intent(inout) :: g0(:, :)
+            real(real64), intent(inout) :: g1(:, :, :)
+            real(real64), intent(inout) :: g2(:, :, :)
+            real(real64), intent(inout) :: g3(:, :, :, :)
+            logical, intent(inout) :: ok
+        end subroutine compute_vertex_jacobian
 
         !> The boundary residual integrands of slot `boundary` at one face point.
         pure module subroutine compute_face_residual(self, layout, evaluator, conditions, boundary, x, normal, center, extent, u, &
@@ -1702,6 +1790,34 @@ contains
             end do
         end do
     end subroutine unfold_slopes
+
+    !> Add the slopes of the resistance \(\mathbf K^{-1}\mathbf q/a\) of a mixed pair over \(\varphi_s\) to its
+    !> flux rows: in the flux, and through \(\partial_w(1/a)=-\partial_w\ln a/a\) in the potentials.
+    pure subroutine add_resistance_slopes(layout, law, state, values, g0)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        integer(int32), intent(in) :: law
+        type(type_point_state), intent(in) :: state
+        type(type_point_law), intent(in) :: values
+        real(real64), intent(inout) :: g0(:, :)
+
+        real(real64) :: response(PLANE_DIMENSION)
+        integer(int32) :: w, d, j
+
+        associate (form => layout%forms(law))
+            response = -apply_tensor(values%tensor/values%coefficient, state%fluxes(:, law))/form%potential_scale
+            do w = 1, size(layout%forms, kind=int32)
+                j = layout%forms(w)%potential
+                if (j == 0) cycle
+                g0(form%flux:form%flux + PLANE_DIMENSION - 1, j) = values%coefficient_slopes(w)*layout%forms(w)%potential_scale &
+                                                                   *response
+            end do
+            do d = 1, PLANE_DIMENSION
+                g0(form%flux:form%flux + PLANE_DIMENSION - 1, form%flux + d - 1) = &
+                    values%tensor(:, d)/values%coefficient*form%flux_scale/form%potential_scale
+            end do
+        end associate
+    end subroutine add_resistance_slopes
 
     !> \(\mathbf A\mathbf v\).
     pure function apply_tensor(tensor, vector) result(product)

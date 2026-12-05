@@ -166,6 +166,7 @@ module test_volume_assembly_suite
         procedure, private, pass(self) :: check_elements
         procedure, private, pass(self) :: check_element
         procedure, private, pass(self) :: check_projection
+        procedure, private, pass(self) :: check_divergence
         procedure, private, pass(self) :: check_node_weights
         procedure, private, pass(self) :: check_true
     end type type_volume_assembly_test_suite
@@ -488,6 +489,8 @@ contains
                 call self%check_element(shape, vector_element(ELEMENT_CIRCULATION, degree, NDIM, trimmed=.false.), degree, &
                                         ELEMENT_CIRCULATION, "second Nedelec")
             end do
+            call self%check_divergence(shape, vector_element(ELEMENT_FLUX, 0_int32, NDIM, trimmed=.true.), "Raviart-Thomas")
+            call self%check_divergence(shape, vector_element(ELEMENT_FLUX, 1_int32, NDIM, trimmed=.false.), "full H(div)")
         end do
         call self%check_element(TRIANGLES, facet_element(), 1_int32, TRACE_MEAN, "Crouzeix-Raviart")
     end subroutine check_elements
@@ -590,6 +593,72 @@ contains
         call DMDestroy(dm, ierr)
         call require(ierr, "destroy the mesh")
     end subroutine check_projection
+
+    !> A flux element that pairs with one number per cell has a divergence constant in each
+    !> cell of a mesh of squares: RT_0, and BDM_1, which on a quadrilateral is not [Q_1]^2.
+    subroutine check_divergence(self, shape, element, family)
+        implicit none (type, external)
+        class(type_volume_assembly_test_suite), intent(inout) :: self
+        integer(int32), intent(in) :: shape
+        type(type_element_description), intent(in) :: element
+        character(*), intent(in) :: family
+
+        type(type_petscfe_space) :: space
+        character(48) :: name
+        DM :: dm
+        PetscErrorCode :: ierr
+        integer(c_int) :: cerr
+
+        name = family//" on "//SHAPE_NAMES(shape)
+        call build_element_mesh(shape, PROJECTION_SQUARES, 0.0_real64, dm)
+        cerr = 0
+        call space%initialize(transfer(dm%v, c_null_ptr), cerr)
+        call space%add_field("u", element)
+        if (cerr == 0) call space%attach(2*(element%get_polynomial_degree() + 1), cerr)
+        if (cerr == 0) call space%build_section(cerr)
+        call require(cerr, "build "//name)
+        call self%check_true(divergence_spread(dm) <= EXACT_PROJECTION, "its divergence is constant in a cell", name)
+        call DMDestroy(dm, ierr)
+        call require(ierr, "destroy the mesh")
+    end subroutine check_divergence
+
+    !> The largest spread of the divergence of a basis function over the points of a cell, relative to the largest divergence.
+    function divergence_spread(dm) result(spread)
+        implicit none (type, external)
+        DM, intent(in) :: dm
+        real(real64) :: spread
+
+        type(c_ptr) :: handle
+        integer(c_int) :: shapes(1), dim, num_points, num_dofs, num_components, max_components, cell, c_start, c_end, cerr
+        real(c_double), allocatable :: x(:, :), measure(:), values(:, :, :), gradients(:, :, :, :)
+        real(real64), allocatable :: divergence(:)
+        real(real64) :: largest
+        integer(int32) :: k, q
+
+        handle = transfer(dm%v, c_null_ptr)
+        spread = 0.0_real64
+        largest = 0.0_real64
+        cerr = 0
+        call PETSCFE_ASSEMBLY%get_cells(handle, c_start, c_end, cerr)
+        call require(cerr, "count the cells")
+        do cell = c_start, c_end - 1
+            call PETSCFE_ASSEMBLY%get_cell_shapes(handle, [cell], shapes, cerr)
+            if (cerr == 0) call PETSCFE_ASSEMBLY%get_sizes(handle, shapes(1), dim, num_points, num_dofs, num_components, &
+                                                           max_components, cerr)
+            call require(cerr, "size a cell")
+            allocate (x(dim, num_points), measure(num_points), divergence(num_points))
+            allocate (values(max_components, num_dofs, num_points), gradients(dim, max_components, num_dofs, num_points))
+            call PETSCFE_ASSEMBLY%get_basis(handle, cell, x, measure, values, gradients, cerr)
+            call require(cerr, "evaluate a cell")
+            do k = 1, num_dofs
+                divergence(:) = [(gradients(1, 1, k, q) + gradients(2, 2, k, q), q=1, num_points)]
+                spread = max(spread, maxval(divergence) - minval(divergence))
+                largest = max(largest, maxval(abs(divergence)))
+            end do
+            deallocate (x, measure, divergence, values, gradients)
+        end do
+        spread = spread/largest
+    end function divergence_spread
 
     !> The weights of the nodes of Q_3, the tensor of Simpson's 3/8 rule when equispaced and of the
     !> four-point Gauss-Lobatto rule otherwise: smallest over largest 1/9 and 1/25.

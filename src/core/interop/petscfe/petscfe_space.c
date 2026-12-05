@@ -16,6 +16,8 @@
 #include "petscfe_space.h"
 #include <petscsf.h>
 #include <petscsnes.h>
+/* A space type of its own sets the operations of a PetscSpace, which only the private header declares. */
+#include <petsc/private/petscfeimpl.h>
 
 /* The kinds of element, as in petscfe_space.F90: what the degrees of freedom are. */
 #define FTCMS_ELEMENT_VALUE       0 /* point values of a scalar */
@@ -232,11 +234,86 @@ static PetscErrorCode create_tensor_component(PetscInt dim, const PetscInt degre
 }
 
 /*
+ * BDM_1 of a quadrilateral: [P_1]^2 and the curls of x^2 y and x y^2, eight functions
+ * whose divergence is constant and whose normal component is linear on every edge
+ * (Brezzi, Douglas and Marini 1985). The normal components at the ends of the
+ * edges fix them: the dual space of PETSc's [Q_1]^2, Wheeler and Yotov's multipoint flux.
+ */
+#define FTCMS_SPACE_BDM_QUADRILATERAL "ftcms_bdm_quadrilateral"
+
+static PetscErrorCode bdm_quadrilateral_dimension(PetscSpace space, PetscInt *dim)
+{
+  PetscFunctionBegin;
+  *dim = 8;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The functions and their derivatives at the points, in PetscSpaceEvaluate's layout [point][function][component][d][e]. */
+static PetscErrorCode bdm_quadrilateral_evaluate(PetscSpace space, PetscInt num_points, const PetscReal points[], PetscReal B[], PetscReal D[],
+                                                 PetscReal H[])
+{
+  PetscInt p, i, c;
+
+  PetscFunctionBegin;
+  for (p = 0; p < num_points; ++p) {
+    const PetscReal x = points[2 * p], y = points[2 * p + 1];
+    /* Each component: its value, d/dx, d/dy, d2/dx2, d2/dxdy, d2/dy2. */
+    const PetscReal table[8][2][6] = {
+      {{1, 0, 0, 0, 0, 0},                 {0, 0, 0, 0, 0, 0}                     },
+      {{x, 1, 0, 0, 0, 0},                 {0, 0, 0, 0, 0, 0}                     },
+      {{y, 0, 1, 0, 0, 0},                 {0, 0, 0, 0, 0, 0}                     },
+      {{0, 0, 0, 0, 0, 0},                 {1, 0, 0, 0, 0, 0}                     },
+      {{0, 0, 0, 0, 0, 0},                 {x, 1, 0, 0, 0, 0}                     },
+      {{0, 0, 0, 0, 0, 0},                 {y, 0, 1, 0, 0, 0}                     },
+      {{x * x, 2 * x, 0, 2, 0, 0},         {-2 * x * y, -2 * y, -2 * x, 0, -2, 0} },
+      {{2 * x * y, 2 * y, 2 * x, 0, 2, 0}, {-y * y, 0, -2 * y, 0, 0, -2}          },
+    };
+
+    for (i = 0; i < 8; ++i) {
+      for (c = 0; c < 2; ++c) {
+        const PetscReal *f = table[i][c];
+        const PetscInt   k = (p * 8 + i) * 2 + c;
+
+        if (B) B[k] = f[0];
+        if (D) {
+          D[2 * k]     = f[1];
+          D[2 * k + 1] = f[2];
+        }
+        if (H) {
+          H[4 * k]     = f[3];
+          H[4 * k + 1] = f[4];
+          H[4 * k + 2] = f[4];
+          H[4 * k + 3] = f[5];
+        }
+      }
+    }
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* PETSc asks every type to destroy what it holds; this one holds nothing. */
+static PetscErrorCode bdm_quadrilateral_destroy(PetscSpace space)
+{
+  PetscFunctionBegin;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode set_bdm_quadrilateral(PetscSpace space)
+{
+  PetscFunctionBegin;
+  space->ops->destroy      = bdm_quadrilateral_destroy;
+  space->ops->getdimension = bdm_quadrilateral_dimension;
+  space->ops->evaluate     = bdm_quadrilateral_evaluate;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
  * The vector space of an H(div) or H(curl) element.
  *
  * trimmed : P_k plus the part of P_(k+1) that keeps the divergence or the curl
  *           in P_k (Raviart-Thomas, first Nedelec); otherwise the full
- *           polynomials of degree k (BDM, second Nedelec).
+ *           polynomials of degree k (BDM, second Nedelec), which on a tensor
+ *           cell are [Q_k]^d, BDM_1 of a quadrilateral excepted.
  */
 static PetscErrorCode create_vector_space(PetscInt dim, PetscBool simplex, PetscInt form, PetscBool trimmed, PetscInt degree,
                                           PetscSpace *space)
@@ -245,6 +322,16 @@ static PetscErrorCode create_vector_space(PetscInt dim, PetscBool simplex, Petsc
   PetscInt   degrees[3], c, d;
 
   PetscFunctionBegin;
+  if (!simplex && !trimmed && form == 1 - dim && dim == 2 && degree == 1) {
+    /* Registering again replaces the entry. */
+    PetscCall(PetscSpaceRegister(FTCMS_SPACE_BDM_QUADRILATERAL, set_bdm_quadrilateral));
+    PetscCall(PetscSpaceCreate(PETSC_COMM_SELF, space));
+    PetscCall(PetscSpaceSetType(*space, FTCMS_SPACE_BDM_QUADRILATERAL));
+    PetscCall(PetscSpaceSetNumVariables(*space, dim));
+    PetscCall(PetscSpaceSetNumComponents(*space, dim));
+    PetscCall(PetscSpaceSetDegree(*space, 1, 2));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
   if (simplex || !trimmed) {
     PetscCall(PetscSpaceCreate(PETSC_COMM_SELF, space));
     PetscCall(PetscSpaceSetType(*space, trimmed ? PETSCSPACEPTRIMMED : PETSCSPACEPOLYNOMIAL));

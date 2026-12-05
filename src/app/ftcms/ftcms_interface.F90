@@ -269,6 +269,8 @@ module app_ftcms
         integer(int32) :: num_seepage = 0
         Vec :: lower_bound
         Vec :: upper_bound
+        !> Whether the water's coefficient is evaluated at the nodes: of its Lagrange
+        !> pressure, or the vertices where its flux has its resistance.
         logical :: nodal_flux = .false.
 
         ! ---- Time ----

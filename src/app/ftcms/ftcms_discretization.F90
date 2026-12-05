@@ -91,6 +91,11 @@ contains
                                     .or. any(space == [FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_HYBRIDIZED])) &
                              .and. (self%limiter(id) == 0 .or. carries_cell_values(self, id))
             if (.not. is_implemented .or. self%evaluation(id) == COEFFICIENT_EVALUATIONS_QUADRATURE) return
+            ! A flux of the lowest degree has its resistance at the vertices, with the temperature the cell holds there.
+            if (space == FE_SPACES_MIXED) then
+                is_implemented = id == PHYSICS_TYPES_HYDRAULIC .and. degree == 0
+                return
+            end if
             ! The nodal flux takes the temperature at the nodes of the pressure: those of the same space.
             is_implemented = id == PHYSICS_TYPES_HYDRAULIC .and. space == FE_SPACES_LAGRANGE &
                              .and. self%evaluation(id) == COEFFICIENT_EVALUATIONS_NODAL &
@@ -301,9 +306,10 @@ contains
         call self%field_table%elements%initialize(transfer(self%dm%v, c_null_ptr), ierr)
         if (ierr /= 0) error stop "The mesh has cells of more shapes than triangles and quadrilaterals"
         ! On a quadrilateral PETSc's full vector space is [Q_k]^2, which is not BDM: its
-        ! divergence leaves the potential's space and the pair loses its accuracy.
-        if (any(self%flux_space == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) .and. self%field_table%elements%has_tensor_cells()) then
-            write (*, '(a)') "Not implemented: brezzi_douglas_marini on quadrilaterals; use raviart_thomas"
+        ! divergence leaves the potential's space and the pair loses its accuracy. BDM_1 has its own.
+        if (any(self%flux_space == FLUX_SPACES_BREZZI_DOUGLAS_MARINI .and. self%degree > 0) .and. &
+            self%field_table%elements%has_tensor_cells()) then
+            write (*, '(a)') "Not implemented: brezzi_douglas_marini of degree 1 and more on quadrilaterals; use raviart_thomas"
             error stop "The flux space has no element on a cell shape of the mesh"
         end if
         if (any(self%is_active .and. self%space == FE_SPACES_CROUZEIX_RAVIART) .and. &

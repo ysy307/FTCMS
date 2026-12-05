@@ -930,10 +930,13 @@ contains
         PetscInt :: c_start, c_end
         PetscErrorCode :: ierr
         integer(c_int) :: cerr
+        logical :: vertices
 
         handles = handles_of(self)
         cerr = 0
-        call self%assembly%volume%initialize(handles%dm, cerr, handles%aux_dm)
+        ! A nodal flux has its resistance at the vertices of the cells.
+        vertices = self%nodal_flux .and. has_flux(self, PHYSICS_TYPES_HYDRAULIC)
+        call self%assembly%volume%initialize(handles%dm, cerr, handles%aux_dm, vertices)
         call check_status(cerr, "The assembly does not support this discretisation")
         call self%assembly%faces%initialize(handles%dm, cerr, handles%aux_dm)
         call check_status(cerr, "The assembly does not support this discretisation")
@@ -941,7 +944,7 @@ contains
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         call check_status(ierr, "PETSc could not count the cells")
         call self%physics%allocate_points(self%assembly%volume%get_num_points(), int(c_end - c_start, int32))
-        if (self%nodal_flux) call install_nodal_flux(self)
+        if (self%nodal_flux .and. .not. vertices) call install_nodal_flux(self)
 
         context = c_null_ptr
         select type (engine => self)

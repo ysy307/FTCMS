@@ -264,6 +264,14 @@ module core_interop_petscfe_assembly
             real(c_double), intent(inout) :: ends(*)
             integer(c_int) :: ierr
         end function ftcms_assembly_face_unknowns
+
+        function ftcms_assembly_vertices(shape, count) bind(c, name="ftcms_assembly_vertices") result(ierr)
+            import :: c_int
+            implicit none (type, external)
+            integer(c_int), value :: shape
+            integer(c_int), intent(inout) :: count
+            integer(c_int) :: ierr
+        end function ftcms_assembly_vertices
     end interface
 
     !> The per-cell PETSc calls of a volume assembly. Stateless: use `PETSCFE_ASSEMBLY`.
@@ -285,6 +293,7 @@ module core_interop_petscfe_assembly
         procedure, public, pass(self) :: get_closure_map
         procedure, public, pass(self) :: get_basis => get_cell_basis
         procedure, public, pass(self) :: get_face_sizes
+        procedure, public, pass(self) :: get_vertices
         procedure, public, pass(self) :: get_label_faces
         procedure, public, pass(self) :: get_face_basis
         procedure, public, pass(self) :: get_owned
@@ -528,11 +537,13 @@ contains
         ierr = ftcms_assembly_closure_map(dm, size(cells, kind=c_int), cells, size(dofs, 1, kind=c_int), dofs, signs, row_handle)
     end subroutine get_closure_map
 
-    !> The physical basis of every closure dof at every quadrature point of one cell.
+    !> The physical basis of every closure dof at every quadrature point of one cell,
+    !> and at its vertices after them when the arrays have room for them too.
     !>
     !> Values and gradients are PETSc's push-forward of the reference basis: the
     !> identity and \(J^{-T}\) for an H1 field, the contravariant Piola map for
-    !> an H(div) field. Costs \(O(N_q N_{dof} n_c d^2)\).
+    !> an H(div) field. A vertex weighs an equal share of the reference cell times
+    !> \(\det J\) there. Costs \(O(N_q N_{dof} n_c d^2)\).
     subroutine get_cell_basis(self, dm, cell, coordinates, measure, values, gradients, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
@@ -570,6 +581,20 @@ contains
 
         ierr = ftcms_assembly_face_sizes(dm, shape, num_points)
     end subroutine get_face_sizes
+
+    !> Vertices of a cell of one shape: the points of its vertex quadrature,
+    !> which `get_basis` appends to its quadrature points when they are counted.
+    subroutine get_vertices(self, shape, count, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> Polytope number of the shape.
+        integer(c_int), intent(in) :: shape
+        integer(c_int), intent(inout) :: count
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_assembly_vertices(shape, count)
+    end subroutine get_vertices
 
     !> The faces of one label value and the cell each is integrated from.
     !>

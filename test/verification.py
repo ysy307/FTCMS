@@ -432,6 +432,11 @@ def inflow_in_form(form: str) -> dict:
     return case
 
 
+def inflow_steps(form: str) -> dict:
+    """The day of inflow in steps of an hour, observed everywhere: the column takes it in, so its flux changes with depth."""
+    return fixed_steps(observed(inflow_in_form(form), ["pressure"], PROBES), 3600.0)
+
+
 CENTRES = (0.19, 0.11, 0.09, 0.01)
 
 
@@ -638,6 +643,10 @@ CASES: dict[str, tuple] = {
     "cells_mixed_quadrilaterals": ("soil-layers", [layers_flux("mixed", 1)], "exact_flux", "quadrilaterals"),
     "triangles_bdm_1": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "exact_flux"),
     "triangles_bdm_2": ("soil-layers", [layers_flux("mixed", 1, BREZZI_DOUGLAS_MARINI)], "exact_flux"),
+    # BDM1 of a quadrilateral is its own space, beside triangles, on cells that are no parallelograms.
+    "cells_bdm_1": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "exact_flux", "distorted"),
+    "cells_expanded_bdm_1": ("soil-layers", [layers_flux("expanded_mixed", 0, BREZZI_DOUGLAS_MARINI)], "exact_flux",
+                             "distorted"),
     "cells_jacobian_mixed": ("soil-column", [jacobian(discretization("mixed", 1, "quadrature"))], "jacobian", "distorted"),
     "cells_jacobian_nodal": ("soil-column", [jacobian(discretization("lagrange", 1, "nodal"))], "jacobian", "distorted"),
     "cells_freezing_mixed": ("soil-column", [freezing(discretization("mixed", 0, "quadrature"))], "freezing", "distorted"),
@@ -757,7 +766,7 @@ CASES: dict[str, tuple] = {
     "field_file_points": ("soil-column", [heat(1)], "field_file_points", "distorted"),
     "field_file_cells": ("soil-layers", [still_layers()], "field_file_cells", "distorted"),
     "field_file_heat": ("soil-column", [heat(1, "mixed")], "field_file_heat", "distorted"),
-    "refuse_bdm_quadrilaterals": ("soil-layers", [layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI)], "refused", "mixed"),
+    "refuse_bdm_quadrilaterals": ("soil-layers", [layers_flux("mixed", 1, BREZZI_DOUGLAS_MARINI)], "refused", "mixed"),
     "refuse_flux_space_lagrange": ("soil-layers", [layers_flux("lagrange", 1, RAVIART_THOMAS)], "refused"),
     "refuse_nodal_mixed_heat": ("soil-column", [chilled({"Basic.json": {
         "discretization_settings.thermal": discretization("mixed", 1, "quadrature")}, "Conditions.json": {}}, 2.0)], "refused"),
@@ -803,6 +812,8 @@ CASES: dict[str, tuple] = {
                                           for space in ("mixed", "hybridized")], "same_as_mixed", "halves"),
     "hybridized_layers_bdm": ("soil-layers", [layers_flux(space, 0, BREZZI_DOUGLAS_MARINI)
                                               for space in ("mixed", "hybridized")], "same_as_mixed"),
+    "hybridized_cells_bdm": ("soil-layers", [layers_flux(space, 0, BREZZI_DOUGLAS_MARINI)
+                                             for space in ("mixed", "hybridized")], "same_as_mixed", "distorted"),
     # In steps of one length, which the first degree needs short through the freezing of the top cells.
     "hybridized_frozen": ("soil-column", [fixed_steps(case, 100.0) for case in [frozen(*forms) for forms in (
         ("mixed", "mixed"), ("hybridized", "hybridized"), ("mixed", "hybridized"), ("hybridized", "mixed"))]
@@ -859,6 +870,21 @@ CASES: dict[str, tuple] = {
     "refuse_nodes_mixed": ("soil-layers", [with_keys(layers_flux("mixed", 0), "hydraulic", nodes="equispaced")], "refused"),
     "refuse_nodal_nodes_pair": ("soil-layers", [with_keys(nodal_pair(layers_flux("lagrange", 3), 3), "thermal",
                                                           nodes="equispaced")], "refused", "quadrilaterals"),
+    # A flux of the lowest degree resisting at the vertices: on rectangles RT0 and BDM1 are the two-point flux, where the
+    # flux changes with depth (RT0 integrated exactly departs by 0.5 Pa); on any cells the two-layer flow is exact, BDM1
+    # on triangles being the multipoint flux.
+    **{f"nodal_{name}_rectangles": ("soil-column", [inflow_steps("volume"), with_keys(
+        inflow_steps("mixed"), "hydraulic", coefficient_evaluation="nodal", **keys)], "same_as_mixed", "rectangles")
+       for name, keys in (("mixed", {}), ("bdm", {"flux_space": BREZZI_DOUGLAS_MARINI}))},
+    "nodal_mixed_distorted": ("soil-layers", [with_keys(layers_flux("mixed", 0), "hydraulic", coefficient_evaluation="nodal")],
+                              "exact_flux", "distorted"),
+    "nodal_bdm_triangles": ("soil-layers", [with_keys(layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI), "hydraulic",
+                                                      coefficient_evaluation="nodal")], "exact_flux", "triangles"),
+    **{f"jacobian_nodal_{name}": ("soil-column", [jacobian(discretization("mixed", 0, "nodal") | keys)], "jacobian", mesh)
+       for name, keys, mesh in (("mixed", {}, "distorted"), ("bdm", {"flux_space": BREZZI_DOUGLAS_MARINI}, "triangles"),
+                                ("bdm_quadrilaterals", {"flux_space": BREZZI_DOUGLAS_MARINI}, "distorted"))},
+    "refuse_nodal_mixed_1": ("soil-layers", [with_keys(layers_flux("mixed", 1), "hydraulic", coefficient_evaluation="nodal")],
+                             "refused"),
 }
 
 

@@ -8,8 +8,9 @@
 !> says which rows they enter. Heat and water share every row below; what they
 !> differ in is `read_rate` and `compute_point_law`. The closed boundary is the
 !> natural condition of the Lagrange form and needs no constraint. A `nodal` law
-!> carries its storage here and what it conducts in `weak_form_nodal`, and a law of
-!> cell values what it conducts between them in `weak_form_jump`.
+!> carries its storage here and what it conducts in `weak_form_nodal`, or with a flux
+!> its resistance at the vertices of the cells, and a law of cell values what it
+!> conducts between them in `weak_form_jump`.
 !>
 !> ## What the Lagrange form needs that the others do not
 !>
@@ -79,7 +80,7 @@ contains
             if (any(self%forms%potential == 0 .and. self%forms%constant > 0)) error stop "A number per cell has no potential"
             if (any(self%forms%potential == 0 .and. self%forms%face > 0)) error stop "A face unknown has no potential"
             self%enriched = any(self%forms%constant > 0)
-            if (nodal .and. (heat%potential /= 1 .or. water%potential /= 2)) then
+            if (nodal .and. water%flux == 0 .and. (heat%potential /= 1 .or. water%potential /= 2)) then
                 error stop "The nodal flux needs the temperature as field 0 and the pressure as field 1"
             end if
             self%heat_advection = heat_advection .and. heat%potential > 0 .and. water%potential > 0
@@ -88,8 +89,9 @@ contains
             self%history_parts(CLOSURE_ENTHALPY) = heat%potential > 0
             self%point_parts = self%history_parts
             self%point_parts(CLOSURE_THERMAL) = heat%potential > 0
-            ! The nodal Darcy term reads its conductivity at the nodes, the carried heat at the point.
-            self%point_parts(CLOSURE_CONDUCTIVITY) = water%potential > 0 .and. (self%heat_advection .or. .not. nodal)
+            ! A nodal law reads its conductivity at the nodes or the vertices; the heat carried by Darcy's flux, at the point.
+            self%point_parts(CLOSURE_CONDUCTIVITY) = water%potential > 0 &
+                                                     .and. (.not. nodal .or. (self%heat_advection .and. water%flux == 0))
             self%point_parts(CLOSURE_CARRIED) = self%heat_advection
         end associate
     end procedure set_layout
@@ -297,7 +299,7 @@ contains
 
         associate (form => self%forms(law))
             f0(form%potential) = f0(form%potential) + (read_rate(law, state, rate) + state%divergences(law))*form%row_scale
-            if (form%nodal .or. form%jump == JUMP_TWO_POINT) then
+            if ((form%nodal .and. form%flux == 0) .or. form%jump == JUMP_TWO_POINT) then
                 ! The gradient of cell values: its mass here, what its faces give it in `weak_form_jump`.
                 if (form%gradient > 0) then
                     f0(form%gradient:form%gradient + PLANE_DIMENSION - 1) = state%drivers(:, law)/form%potential_scale
@@ -311,7 +313,9 @@ contains
                 return
             end if
             if (form%gradient == 0) then
-                resistance = apply_tensor(values%tensor/values%coefficient, state%fluxes(:, law))
+                resistance = 0.0_real64
+                ! A nodal law has its resistance at the vertices.
+                if (.not. form%nodal) resistance = apply_tensor(values%tensor/values%coefficient, state%fluxes(:, law))
             else
                 resistance = -values%driver
                 f0(form%gradient:form%gradient + PLANE_DIMENSION - 1) = &
@@ -347,7 +351,7 @@ contains
                                                                   *form%row_scale*state%lead/state%dt
                 end do
             end if
-            if (form%nodal .or. form%jump == JUMP_TWO_POINT) then
+            if ((form%nodal .and. form%flux == 0) .or. form%jump == JUMP_TWO_POINT) then
                 if (form%gradient == 0) return
                 do d = 1, PLANE_DIMENSION
                     g0(form%gradient + d - 1, form%gradient + d - 1) = form%gradient_scale/form%potential_scale
@@ -374,32 +378,33 @@ contains
         real(real64), intent(inout) :: g1(:, :, :)
         real(real64), intent(inout) :: g2(:, :, :)
 
-        ! What the coefficient's slopes multiply, in the rows they enter.
+        ! What the coefficient's slopes multiply, in the gradient rows.
         real(real64) :: response(PLANE_DIMENSION)
-        integer(int32) :: w, c, d, j, row
+        integer(int32) :: w, d, j
 
         associate (form => self%forms(law))
             if (form%gradient == 0) then
-                row = form%flux
-                response = -apply_tensor(values%tensor/values%coefficient, state%fluxes(:, law))/form%potential_scale
+                ! A nodal law has its resistance at the vertices.
+                if (.not. form%nodal) call add_resistance_slopes(self, law, state, values, g0)
             else
-                row = form%gradient
                 response = values%coefficient*apply_tensor(values%tensor, values%driver)/form%flux_scale
+                do w = 1, size(self%forms, kind=int32)
+                    j = self%forms(w)%potential
+                    if (j == 0) cycle
+                    g0(form%gradient:form%gradient + PLANE_DIMENSION - 1, j) = &
+                        values%coefficient_slopes(w)*self%forms(w)%potential_scale*response
+                end do
             end if
             do w = 1, size(self%forms, kind=int32)
                 j = self%forms(w)%potential
                 if (j == 0) cycle
-                do c = 1, PLANE_DIMENSION
-                    g0(row + c - 1, j) = values%coefficient_slopes(w)*self%forms(w)%potential_scale*response(c)
-                    g2(c, form%flux + c - 1, j) = -values%potential_slopes(w)*self%forms(w)%potential_scale/form%potential_scale
+                do d = 1, PLANE_DIMENSION
+                    g2(d, form%flux + d - 1, j) = -values%potential_slopes(w)*self%forms(w)%potential_scale/form%potential_scale
                 end do
             end do
             do d = 1, PLANE_DIMENSION
                 g1(d, form%potential, form%flux + d - 1) = form%flux_scale*form%row_scale
-                if (form%gradient == 0) then
-                    g0(form%flux:form%flux + PLANE_DIMENSION - 1, form%flux + d - 1) = &
-                        values%tensor(:, d)/values%coefficient*form%flux_scale/form%potential_scale
-                else
+                if (form%gradient > 0) then
                     g0(form%flux + d - 1, form%gradient + d - 1) = -form%gradient_scale/form%potential_scale
                     g0(form%gradient + d - 1, form%flux + d - 1) = 1.0_real64
                     g0(form%gradient:form%gradient + PLANE_DIMENSION - 1, form%gradient + d - 1) = &

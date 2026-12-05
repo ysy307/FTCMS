@@ -1,7 +1,9 @@
-!> The volume integrands of one quadrature point.
+!> The volume integrands of one quadrature point, and of one vertex of a cell.
 !>
 !> The assembly asks for every row of a point at once, and the point holds what
 !> was evaluated there, so a Jacobian adds the slopes to its residual's values.
+!> A vertex is a point of the cell's vertex quadrature, where a nodal flux has its
+!> resistance and nothing else.
 submodule(physics_governing_weak_form) weak_form_point
     implicit none (type, external)
 
@@ -203,6 +205,121 @@ contains
         if (layout%enriched) call unfold_slopes(layout%forms, 1_int32, g0, g1, g2)
     end subroutine compute_point_jacobian
 
+    ! ---- The vertices of a nodal flux ----
+
+    pure module subroutine compute_weak_form_vertex_residual(self, cell, point, x, u, u_x, a, f0, f1, ok)
+        implicit none (type, external)
+        class(type_weak_form), intent(inout) :: self
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: f0(:)
+        real(real64), intent(inout) :: f1(:, :)
+        logical, intent(inout) :: ok
+
+        call INTEGRANDS%compute_vertex_residual(self%layout, self%evaluator, cell, point, x, u, u_x, a, f0, f1, ok)
+    end subroutine compute_weak_form_vertex_residual
+
+    pure module subroutine compute_weak_form_vertex_jacobian(self, cell, point, x, u, u_x, a, g0, g1, g2, g3, ok)
+        implicit none (type, external)
+        class(type_weak_form), intent(inout) :: self
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+        real(real64), intent(inout) :: g2(:, :, :)
+        real(real64), intent(inout) :: g3(:, :, :, :)
+        logical, intent(inout) :: ok
+
+        call INTEGRANDS%compute_vertex_jacobian(self%layout, self%evaluator, cell, point, x, u, u_x, a, g0, g1, g2, g3, ok)
+    end subroutine compute_weak_form_vertex_jacobian
+
+    pure module subroutine compute_vertex_residual(self, layout, evaluator, cell, point, x, u, u_x, a, f0, f1, ok)
+        implicit none (type, external)
+        class(type_integrands), intent(in) :: self
+        class(type_law_layout), intent(in) :: layout
+        class(type_closure_evaluator), intent(inout) :: evaluator
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: f0(:)
+        real(real64), intent(inout) :: f1(:, :)
+        logical, intent(inout) :: ok
+
+        type(type_point_state) :: state
+        type(type_point_law) :: water
+
+        call read_vertex(layout, evaluator, cell, point, x, u, u_x, a, .false., state, water, ok)
+        if (.not. ok) return
+        associate (form => layout%forms(tangent_pressure))
+            f0(form%flux:form%flux + PLANE_DIMENSION - 1) = apply_tensor(water%tensor/water%coefficient, &
+                                                                         state%fluxes(:, tangent_pressure))/form%potential_scale
+        end associate
+    end subroutine compute_vertex_residual
+
+    pure module subroutine compute_vertex_jacobian(self, layout, evaluator, cell, point, x, u, u_x, a, g0, g1, g2, g3, ok)
+        implicit none (type, external)
+        class(type_integrands), intent(in) :: self
+        class(type_law_layout), intent(in) :: layout
+        class(type_closure_evaluator), intent(inout) :: evaluator
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        real(real64), intent(inout) :: g0(:, :)
+        real(real64), intent(inout) :: g1(:, :, :)
+        real(real64), intent(inout) :: g2(:, :, :)
+        real(real64), intent(inout) :: g3(:, :, :, :)
+        logical, intent(inout) :: ok
+
+        type(type_point_state) :: state
+        type(type_point_law) :: water
+
+        call read_vertex(layout, evaluator, cell, point, x, u, u_x, a, .true., state, water, ok)
+        if (.not. ok) return
+        call add_resistance_slopes(layout, tangent_pressure, state, water, g0)
+        ! A temperature that is a sum has the slopes of its part in its number per cell too.
+        call unfold_slopes(layout%forms, 1_int32, g0, g1, g2)
+    end subroutine compute_vertex_jacobian
+
+    !> Read a vertex of a cell, its potentials whole, and what the water conducts with there.
+    pure subroutine read_vertex(layout, evaluator, cell, point, x, u, u_x, a, with_tangents, state, water, ok)
+        implicit none (type, external)
+        class(type_law_layout), intent(in) :: layout
+        class(type_closure_evaluator), intent(inout) :: evaluator
+        integer(int32), intent(in) :: cell
+        integer(int32), intent(in) :: point
+        real(real64), intent(in) :: x(:)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: u_x(:, :)
+        real(real64), intent(in) :: a(:)
+        logical, intent(in) :: with_tangents
+        type(type_point_state), intent(inout) :: state
+        type(type_point_law), intent(inout) :: water
+        logical, intent(inout) :: ok
+
+        real(real64) :: whole(size(u))
+
+        if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
+        whole = u
+        call fold_potentials(layout%forms, 1_int32, whole)
+        call layout%read_point(cell, point, whole, u_x, a, state)
+        call evaluator%evaluate_vertex(state, with_tangents, ok)
+        if (ok) call layout%compute_point_law(tangent_pressure, state, water)
+    end subroutine read_vertex
+
     ! ---- The evaluator at a cell point, here so the calls fold in ----
 
     pure module subroutine get_step(self, dt, lead)
@@ -231,6 +348,24 @@ contains
         end if
         call set_conducted_gradient(layout%forms(tangent_temperature), state)
     end subroutine evaluate_point
+
+    pure module subroutine evaluate_vertex(self, state, with_tangents, ok)
+        implicit none (type, external)
+        class(type_closure_evaluator), intent(inout) :: self
+        type(type_point_state), intent(inout) :: state
+        logical, intent(in) :: with_tangents
+        logical, intent(inout) :: ok
+
+        logical :: flow(CLOSURE_COUNT)
+
+        if (.not. allocated(self%points)) error stop "A point is evaluated before the points are allocated"
+        flow = NO_PARTS
+        flow(CLOSURE_CONDUCTIVITY) = .true.
+        ok = .false.
+        call self%closure%evaluate(self%points(state%point, state%cell), state%slot, state%temperature, state%pressure, &
+                                   flow, with_tangents, state%values, state%slopes, ok)
+        if (.not. ok) call self%fault%note(state%slot, state%temperature, state%pressure)
+    end subroutine evaluate_vertex
 
     pure module subroutine read_history(self, layout, state, ok)
         implicit none (type, external)
