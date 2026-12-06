@@ -149,17 +149,42 @@ static PetscErrorCode is_parallelogram(DM dm, PetscInt point, PetscBool *paralle
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+PetscErrorCode ftcms_coordinate_degree(DM dm, PetscInt *degree)
+{
+  DM          cdm;
+  PetscObject discretization;
+  PetscClassId id;
+  PetscInt    num_fields;
+
+  PetscFunctionBegin;
+  *degree = 1;
+  PetscCall(DMGetCoordinateDM(dm, &cdm));
+  PetscCall(DMGetNumFields(cdm, &num_fields));
+  if (!num_fields) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(DMGetField(cdm, 0, NULL, &discretization));
+  PetscCall(PetscObjectGetClassId(discretization, &id));
+  if (id == PETSCFE_CLASSID) {
+    PetscSpace space;
+
+    PetscCall(PetscFEGetBasisSpace((PetscFE)discretization, &space));
+    PetscCall(PetscSpaceGetDegree(space, degree, NULL));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /*
  * A simplex is affine; a product of simplices and segments is when every quadrilateral of its closure, itself in the
- * plane, is a parallelogram: the map's terms of more than one reference coordinate then vanish.
+ * plane, is a parallelogram: the map's terms of more than one reference coordinate then vanish. A curved cell is not.
  */
 PetscErrorCode ftcms_cell_is_affine(DM dm, PetscInt cell, PetscBool *affine)
 {
   DMPolytopeType shape;
-  PetscInt      *closure = NULL, size, n;
+  PetscInt      *closure = NULL, size, n, degree;
 
   PetscFunctionBegin;
-  *affine = PETSC_TRUE;
+  PetscCall(ftcms_coordinate_degree(dm, &degree));
+  *affine = degree == 1 ? PETSC_TRUE : PETSC_FALSE;
+  if (degree > 1) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(DMPlexGetCellType(dm, cell, &shape));
   if (DMPolytopeTypeGetNumVertices(shape) == DMPolytopeTypeGetDim(shape) + 1) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(DMPlexGetTransitiveClosure(dm, cell, PETSC_TRUE, &size, &closure));
@@ -1041,12 +1066,13 @@ static PetscErrorCode normal_weights(DM dm, PetscInt field, PetscInt face, Petsc
   PetscFE         fe;
   PetscDualSpace  dual;
   PetscSection    section;
+  DM              reference_cell;
   const PetscInt *support;
   PetscInt       *closure = NULL;
   PetscScalar    *values  = NULL;
   Vec             counter;
   PetscInt        cell, cdim, size, first = 0, offset, c, f, k, d, e, num_values, num_fields;
-  PetscReal       measure, centroid[3], face_centroid[3], normal[3], outward = 0.0;
+  PetscReal       origin[3], face_map[9], centroid[3];
 
   PetscFunctionBegin;
   PetscCall(DMGetCoordinateDim(dm, &cdim));
@@ -1056,11 +1082,8 @@ static PetscErrorCode normal_weights(DM dm, PetscInt field, PetscInt face, Petsc
   PetscCall(PetscDSGetNumFields(ds, &num_fields));
   PetscCall(PetscDSGetDiscretization(ds, field, (PetscObject *)&fe));
   PetscCall(PetscFEGetDualSpace(fe, &dual));
-  PetscCall(DMPlexComputeCellGeometryFVM(dm, cell, &measure, centroid, NULL));
-  PetscCall(DMPlexComputeCellGeometryFVM(dm, face, &measure, face_centroid, normal));
-  for (d = 0; d < cdim; ++d) outward += normal[d] * (face_centroid[d] - centroid[d]);
-  if (outward < 0.0)
-    for (d = 0; d < cdim; ++d) normal[d] = -normal[d];
+  PetscCall(PetscDualSpaceGetDM(dual, &reference_cell));
+  PetscCall(ftcms_reference_face(dm, face, cell, reference_cell, origin, face_map, centroid));
 
   /* Which functionals of the element are the face's, and where the vector keeps them. */
   PetscCall(DMGetLocalSection(dm, &section));
@@ -1094,18 +1117,23 @@ static PetscErrorCode normal_weights(DM dm, PetscInt field, PetscInt face, Petsc
     const PetscReal  mark = PetscRealPart(values[num_values + first + k]);
     const PetscInt   slot = (PetscInt)(PetscAbsReal(mark) + 0.5) - 1;
     PetscQuadrature  functional;
-    const PetscReal *covectors;
+    const PetscReal *covectors, *points;
     PetscReal       *x, *J, *invJ, *detJ, total = 0.0;
     PetscInt         num_points, num_components, q;
 
     PetscCheck(slot >= 0 && slot < num_dof, PETSC_COMM_SELF, PETSC_ERR_PLIB, "The closure of cell %" PetscInt_FMT " misses an unknown of face %" PetscInt_FMT, cell, face);
     PetscCall(PetscDualSpaceGetFunctional(dual, first + k, &functional));
-    PetscCall(PetscQuadratureGetData(functional, NULL, &num_components, &num_points, NULL, &covectors));
+    PetscCall(PetscQuadratureGetData(functional, NULL, &num_components, &num_points, &points, &covectors));
     PetscCall(PetscMalloc4(num_points * cdim, &x, num_points * cdim * cdim, &J, num_points * cdim * cdim, &invJ, num_points, &detJ));
     PetscCall(DMPlexComputeCellGeometryFEM(dm, cell, functional, x, J, invJ, detJ));
-    for (q = 0; q < num_points; ++q)
+    /* The unit outward normal where the functional looks, which turns along a curved face. */
+    for (q = 0; q < num_points; ++q) {
+      PetscReal length, normal[3];
+
+      ftcms_outward_frame(cdim, &J[q * cdim * cdim], face_map, &points[q * cdim], centroid, &length, normal);
       for (d = 0; d < num_components; ++d)
         for (e = 0; e < cdim; ++e) total += covectors[q * num_components + d] * detJ[q] * invJ[(q * cdim + d) * cdim + e] * normal[e];
+    }
     PetscCall(PetscFree4(x, J, invJ, detJ));
     weights[slot] = mark < 0.0 ? -total : total;
   }

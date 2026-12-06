@@ -121,6 +121,17 @@ module core_interop_petscfe_assembly
             integer(c_int) :: ierr
         end function ftcms_assembly_face_geometry
 
+        function ftcms_point_geometry(dm, point, measure, centroid, normal) bind(c, name="ftcms_point_geometry") result(ierr)
+            import :: c_double, c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: dm
+            integer(c_int), value :: point
+            real(c_double), intent(inout) :: measure
+            real(c_double), intent(inout) :: centroid(*)
+            real(c_double), intent(inout) :: normal(*)
+            integer(c_int) :: ierr
+        end function ftcms_point_geometry
+
         function ftcms_assembly_closure_map(dm, num_cells, cells, num_dofs, dofs, signs, rows) &
             bind(c, name="ftcms_assembly_closure_map") result(ierr)
             import :: c_double, c_int, c_ptr
@@ -301,6 +312,7 @@ module core_interop_petscfe_assembly
         procedure, public, pass(self) :: get_interior_faces
         procedure, public, pass(self) :: get_trace_basis
         procedure, public, pass(self) :: get_face_geometry
+        procedure, public, pass(self) :: get_point_geometry
         procedure, public, pass(self) :: get_face_fields
         procedure, public, pass(self) :: get_face_unknowns
     end type type_petscfe_assembly
@@ -748,6 +760,25 @@ contains
 
         ierr = ftcms_assembly_face_geometry(dm, face, size(cells, kind=c_int), cells, centers, extent)
     end subroutine get_face_geometry
+
+    !> The measure and the centroid of a cell or a face, and a unit normal of a face, its cells curved or not.
+    subroutine get_point_geometry(self, dm, point, measure, centroid, normal, ierr)
+        implicit none (type, external)
+        class(type_petscfe_assembly), intent(in) :: self
+        !> The DM, as its C handle.
+        type(c_ptr), intent(in) :: dm
+        !> PETSc point number of the cell or the face.
+        integer(c_int), intent(in) :: point
+        real(c_double), intent(inout) :: measure
+        !> One entry per coordinate of the mesh, at least.
+        real(c_double), intent(inout) :: centroid(:)
+        !> Out of the first cell of a face's support; unset for a cell.
+        real(c_double), intent(inout) :: normal(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_point_geometry(dm, point, measure, centroid, normal)
+    end subroutine get_point_geometry
 
     !> The number of the first field of unknowns on faces alone, and how many there are.
     subroutine get_face_fields(self, dm, first, count, ierr)

@@ -6,6 +6,7 @@ module core_interop_petscplex
 
     public :: create_plex_from_cells
     public :: refine_plex
+    public :: carry_plex_coordinates
     public :: couple_plex
 
     interface
@@ -30,6 +31,18 @@ module core_interop_petscplex
             type(c_ptr), intent(inout) :: dm
             integer(c_int) :: ierr
         end function ftcms_plex_refine
+
+        function ftcms_plex_carry_coordinates(source, target, numbers, num_axes, axes) &
+            bind(c, name="ftcms_plex_carry_coordinates") result(ierr)
+            import :: c_int, c_ptr
+            implicit none (type, external)
+            type(c_ptr), value :: source
+            type(c_ptr), value :: target
+            integer(c_int), intent(in) :: numbers(*)
+            integer(c_int), value :: num_axes
+            integer(c_int), intent(in) :: axes(*)
+            integer(c_int) :: ierr
+        end function ftcms_plex_carry_coordinates
 
         function ftcms_plex_couple(dm, coupled) bind(c, name="ftcms_plex_couple") result(ierr)
             import :: c_int, c_ptr
@@ -78,6 +91,28 @@ contains
 
         ierr = ftcms_plex_refine(dm)
     end subroutine refine_plex
+
+    !> Give `target` the curved map of `source`: Lagrange coordinates of its degree, shared by
+    !> neighbouring cells. Collective.
+    !>
+    !> The target is the source rebuilt from the same vertices in the same order, or the source
+    !> itself, whose coordinates of one cell each are then made continuous. Leaves straight cells,
+    !> and continuous ones in place, as they are.
+    subroutine carry_plex_coordinates(source, target, numbers, axes, ierr)
+        implicit none (type, external)
+        !> The mesh whose map is carried, as its C handle.
+        type(c_ptr), intent(in) :: source
+        !> The mesh given it, as its C handle.
+        type(c_ptr), intent(in) :: target
+        !> The target cell of each source cell, from zero; unread in place.
+        integer(c_int), intent(in), contiguous :: numbers(:)
+        !> The source coordinates the target keeps, from zero, one per target coordinate.
+        integer(c_int), intent(in), contiguous :: axes(:)
+        !> PETSc error code; zero on success.
+        integer(c_int), intent(inout) :: ierr
+
+        ierr = ftcms_plex_carry_coordinates(source, target, numbers, size(axes, kind=c_int), axes)
+    end subroutine carry_plex_coordinates
 
     !> A copy of a mesh on which unknowns may be coupled across faces. Collective.
     !>

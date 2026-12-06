@@ -301,8 +301,9 @@ contains
                                            transfer(self%auxiliary%v, c_null_ptr))
         if (cerr /= 0) error stop "PETSc could not integrate the fluxes of the faces"
         do cell = c_start, c_end - 1
-            call DMPlexComputeCellGeometryFVM(self%dm, cell, volume, centroid, normal, ierr)
-            if (ierr /= 0) error stop "PETSc could not measure a cell"
+            call PETSCFE_ASSEMBLY%get_point_geometry(transfer(self%dm%v, c_null_ptr), int(cell, c_int), volume, centroid, &
+                                                     normal, cerr)
+            if (cerr /= 0) error stop "PETSc could not measure a cell"
             self%cell_fluxes(:, cell - c_start + 1) = self%cell_fluxes(:, cell - c_start + 1)/volume
         end do
         if (.not. ok) self%cell_fluxes(:, :) = ieee_nan()

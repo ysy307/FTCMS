@@ -14,10 +14,10 @@ module domain_mesh_plex
             PETSC_COMM_WORLD, PETSC_FALSE, PETSC_NULL_CHARACTER, PETSC_NULL_DM, PETSC_NULL_OPTIONS, &
             PETSC_NULL_SF, PETSC_TRUE, PetscInitialize, PetscInitialized, PetscOptionsClearValue, PetscOptionsGetInt, &
             PetscOptionsHasName, PetscOptionsSetValue, PETSCPARTITIONERPARMETIS, PetscPartitionerSetFromOptions, &
-            PetscPartitionerSetType, PetscSectionGetDof, PetscSectionGetOffset, tDM, tPetscPartitioner, tPetscSection, tVec, &
+            PetscPartitionerSetType, PetscSectionGetOffset, tDM, tPetscPartitioner, tPetscSection, tVec, &
             VecGetArrayRead, VecRestoreArrayRead
     use :: core_parallel_mpi, only: type_communicator
-    use :: core_interop_petscplex, only: create_plex_from_cells, refine_plex
+    use :: core_interop_petscplex, only: carry_plex_coordinates, create_plex_from_cells, refine_plex
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
     private
@@ -51,7 +51,7 @@ contains
         integer(int32), intent(in) :: axes(:)
 
         PetscErrorCode :: ierr
-        PetscBool :: ready, spacedim_given
+        PetscBool :: ready, spacedim_given, order_given
         PetscInt :: raw_dimension, p_start, p_end
 
         call PetscInitialized(ready, ierr)
@@ -78,6 +78,15 @@ contains
             call check_status(ierr, "PETSc rejected the mesh reader options")
         end if
 
+        ! The cells keep the order the file gives them: false would straighten curved cells without a word,
+        ! true would make straight cells of two shapes curved ones, which PETSc refuses.
+        call PetscOptionsHasName(PETSC_NULL_OPTIONS, PETSC_NULL_CHARACTER, "-dm_plex_gmsh_highorder", order_given, ierr)
+        call check_status(ierr, "PETSc rejected the mesh reader options")
+        if (order_given .eqv. PETSC_TRUE) then
+            write (*, '(a)') "Not implemented: -dm_plex_gmsh_highorder; the cells keep the order the mesh file gives them"
+            error stop "A mesh reader option would change the cells of the mesh file"
+        end if
+
         ! interpolate = TRUE builds the faces the boundary labels hang off.
         call DMPlexCreateFromFile(PETSC_COMM_WORLD, trim(file_name), "mesh", PETSC_TRUE, self%dm, ierr)
         call check_status(ierr, "DMPlex could not read the mesh")
@@ -87,9 +96,7 @@ contains
             call check_status(ierr, "PETSc could not clear the mesh reader options")
         end if
 
-        ! A mesh whose coordinates PETSc can only hold one set per cell has no
-        ! shared node set to solve on, and is refused rather than bent into one.
-        call reject_unsupported_coordinates(self, file_name)
+        call share_coordinates(self)
 
         call convert_to_axes(self, axes)
         call refine_mesh(self)
@@ -188,7 +195,7 @@ contains
     !> vertical coordinate. The discretisation needs a mesh whose coordinate
     !> dimension is its dimension: this keeps the analysis' coordinates, orients
     !> every cell counterclockwise in a plane and along the axis on a line, and
-    !> carries "Cell Sets", "Face Sets" and "Vertex Sets" over. The mesh is still
+    !> carries "Cell Sets", "Face Sets" and "Vertex Sets" over, and a curved cell's map. The mesh is still
     !> serial here, before distribution, so the cell list is built on the rank
     !> that read the file.
     !>
@@ -230,6 +237,8 @@ contains
         call check_status(ierr, "PETSc could not report the vertices of the rebuilt mesh")
         if (new_v_end - new_v_start /= v_end - v_start) error stop "The rebuilt mesh does not have the file's vertices"
 
+        call carry_plex_coordinates(transfer(self%dm%v, c_null_ptr), rebuilt_handle, numbers, int(axes - 1, c_int), cerr)
+        call check_status(cerr, "PETSc could not carry the curved cells to the mesh in its own coordinates")
         call carry_labels(self%dm, rebuilt, dimension, numbers, new_v_start - v_start)
         call DMDestroy(self%dm, ierr)
         call check_status(ierr, "PETSc could not release the mesh as read")
@@ -550,64 +559,28 @@ contains
         end do
     end subroutine carry_vertex_label
 
-    !> Stop on a mesh whose coordinates PETSc cannot hold continuously.
+    !> Share the coordinates of a curved mesh between neighbouring cells.
     !>
-    !> PETSc reads a high-order simplex mesh with its coordinates held one set
-    !> per cell, because the permutation from its own closure ordering to the
-    !> Gmsh one is not implemented for simplices
-    !> (src/dm/impls/plex/plexgmsh.c: "XXX FIXME Requires
-    !> DMPlexSetClosurePermutationLexicographic()"). Tensor cells have that
-    !> permutation and are read continuously.
-    !>
-    !> Forcing continuity through
-    !> -dm_plex_gmsh_project_petscdualspace_lagrange_continuity overrides the
-    !> guard rather than supplying the permutation: the node count comes out
-    !> right but vertices and edges receive coefficients belonging to other
-    !> cells, so the elements are silently wrong. A mesh that cannot be read
-    !> correctly is refused here instead.
-    subroutine reject_unsupported_coordinates(self, file_name)
+    !> PETSc reads a curved simplex mesh with coordinates of one cell each, because the
+    !> ordering a shared set needs is not implemented for simplices
+    !> (src/dm/impls/plex/plexgmsh.c: "XXX FIXME Requires DMPlexSetClosurePermutationLexicographic()"),
+    !> and its own projection to a shared set misplaces the nodes of degree three. Each
+    !> cell's map is evaluated at the nodes of a shared set instead.
+    subroutine share_coordinates(self)
         implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
-        character(*), intent(in) :: file_name
 
+        PetscInt :: coordinate_dimension, k
         PetscErrorCode :: ierr
-        PetscSection :: section
-        PetscInt :: v_start, v_end, c_start, c_end, dof, coord_dim
-        integer(int32) :: nodes_on_cell
+        integer(c_int) :: cerr
+        type(c_ptr) :: handle
 
-        ! Every query is checked: a mesh this routine cannot inspect must not be
-        ! waved through, since being waved through is what lets a broken one run.
-        call DMGetCoordinateSection(self%dm, section, ierr)
-        call check_status(ierr, "PETSc could not report where the mesh keeps its coordinates")
-        call DMGetCoordinateDim(self%dm, coord_dim, ierr)
+        call DMGetCoordinateDim(self%dm, coordinate_dimension, ierr)
         call check_status(ierr, "PETSc could not report the coordinate dimension")
-        if (coord_dim <= 0) error stop "PETSc could not report the coordinate dimension"
-        call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
-        call check_status(ierr, "PETSc could not report the mesh vertices")
-        call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
-        call check_status(ierr, "PETSc could not report the mesh cells")
-        if (c_end <= c_start .or. v_end <= v_start) return
-
-        ! Coordinates on the vertices mean the set is continuous, which is what
-        ! every supported mesh gives.
-        call PetscSectionGetDof(section, v_start, dof, ierr)
-        call check_status(ierr, "PETSc could not report the coordinates held on a vertex")
-        if (dof > 0) return
-
-        call PetscSectionGetDof(section, c_start, dof, ierr)
-        call check_status(ierr, "PETSc could not report the coordinates held on a cell")
-        nodes_on_cell = dof/coord_dim
-
-        write (*, '(A)') "This mesh cannot be read with a continuous set of nodes:"
-        write (*, '(A,A)') "   file            : ", trim(file_name)
-        write (*, '(A,I0,A)') "   coordinates are held per cell, ", nodes_on_cell, " to a cell"
-        write (*, '(A)') "   PETSc reads a high-order simplex mesh this way because the"
-        write (*, '(A)') "   ordering it would need for a shared node set is not implemented"
-        write (*, '(A)') "   for simplices in this version; tensor cells are read continuously."
-        write (*, '(A)') "   Use a linear simplex mesh, or a quadrilateral or hexahedral mesh"
-        write (*, '(A)') "   of any order, or a PETSc that carries the simplex ordering."
-        error stop "Unsupported mesh: high-order simplex"
-    end subroutine reject_unsupported_coordinates
+        handle = transfer(self%dm%v, c_null_ptr)
+        call carry_plex_coordinates(handle, handle, [integer(c_int) ::], [(int(k, c_int), k=0, coordinate_dimension - 1)], cerr)
+        call check_status(cerr, "PETSc could not share the coordinates of the curved cells")
+    end subroutine share_coordinates
 
     subroutine destroy_mesh_plex(self)
         implicit none (type, external)

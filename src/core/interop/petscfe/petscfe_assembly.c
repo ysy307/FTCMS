@@ -521,6 +521,61 @@ PetscErrorCode ftcms_assembly_label_faces(DM dm, const char label_name[], PetscI
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+PetscErrorCode ftcms_reference_face(DM dm, PetscInt face, PetscInt cell, DM reference_cell, PetscReal origin[], PetscReal face_map[],
+                                    PetscReal centroid[])
+{
+  const PetscInt *cone, *reference_cone;
+  PetscReal       face_det, volume;
+  PetscInt        size, reference_size, local;
+
+  PetscFunctionBegin;
+  PetscCall(DMPlexGetConeSize(dm, cell, &size));
+  PetscCall(DMPlexGetCone(dm, cell, &cone));
+  for (local = 0; local < size; ++local)
+    if (cone[local] == face) break;
+  PetscCheck(local < size, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG,
+             "Point %" PetscInt_FMT " is not a face of cell %" PetscInt_FMT, face, cell);
+  PetscCall(DMPlexGetConeSize(reference_cell, 0, &reference_size));
+  PetscCheck(size == reference_size, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG,
+             "Cell %" PetscInt_FMT " has %" PetscInt_FMT " faces, its reference cell %" PetscInt_FMT, cell, size, reference_size);
+  PetscCall(DMPlexGetCone(reference_cell, 0, &reference_cone));
+  PetscCall(DMPlexComputeCellGeometryFEM(reference_cell, reference_cone[local], NULL, origin, face_map, NULL, &face_det));
+  PetscCall(DMPlexComputeCellGeometryFVM(reference_cell, 0, &volume, centroid, NULL));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+void ftcms_outward_frame(PetscInt dim, const PetscReal J[], const PetscReal face_map[], const PetscReal reference[],
+                         const PetscReal centroid[], PetscReal *length, PetscReal normal[])
+{
+  PetscReal along[2][3] = {{0.0}}, outward = 0.0;
+  PetscInt  d, e, f;
+
+  if (dim == 1) {
+    *length   = 1.0;
+    normal[0] = 1.0;
+  } else {
+    for (e = 0; e < dim - 1; ++e)
+      for (d = 0; d < dim; ++d)
+        for (f = 0; f < dim; ++f) along[e][d] += J[d * dim + f] * face_map[f * dim + e];
+    if (dim == 2) {
+      normal[0] = along[0][1];
+      normal[1] = -along[0][0];
+    } else {
+      normal[0] = along[0][1] * along[1][2] - along[0][2] * along[1][1];
+      normal[1] = along[0][2] * along[1][0] - along[0][0] * along[1][2];
+      normal[2] = along[0][0] * along[1][1] - along[0][1] * along[1][0];
+    }
+    *length = 0.0;
+    for (d = 0; d < dim; ++d) *length += PetscSqr(normal[d]);
+    *length = PetscSqrtReal(*length);
+    for (d = 0; d < dim; ++d) normal[d] /= *length;
+  }
+  for (d = 0; d < dim; ++d)
+    for (e = 0; e < dim; ++e) outward += normal[d] * J[d * dim + e] * (reference[e] - centroid[e]);
+  if (outward < 0.0)
+    for (d = 0; d < dim; ++d) normal[d] = -normal[d];
+}
+
 /*
  * The physical basis of every closure dof of a cell at the face quadrature
  * points of one of its faces.
@@ -545,11 +600,10 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
   PetscDualSpace   dual;
   DM               reference_cell;
   PetscQuadrature  face_quadrature;
-  const PetscInt  *cone, *reference_cone;
   const PetscReal *points, *weights;
   PetscReal       *J, *invJ, *detJ, *reference;
-  PetscReal        origin[3], face_map[9], face_det, volume, centroid[3];
-  PetscInt         dim, Nq, size, reference_size, local, q, d, e;
+  PetscReal        origin[3], face_map[9], centroid[3];
+  PetscInt         dim, Nq, q, d, e;
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
@@ -559,21 +613,9 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
   PetscCall(PetscQuadratureGetData(face_quadrature, NULL, NULL, &Nq, &points, &weights));
   PetscCheck(Nq == num_points, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ,
              "The face quadrature has %" PetscInt_FMT " points, not %" PetscInt_FMT, Nq, num_points);
-
-  /* The face of the reference cell that has the same number in its cone. */
-  PetscCall(DMPlexGetConeSize(dm, cell, &size));
-  PetscCall(DMPlexGetCone(dm, cell, &cone));
-  for (local = 0; local < size; ++local)
-    if (cone[local] == face) break;
-  PetscCheck(local < size, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG,
-             "Point %" PetscInt_FMT " is not a face of cell %" PetscInt_FMT, face, cell);
   PetscCall(PetscFEGetDualSpace(first, &dual));
   PetscCall(PetscDualSpaceGetDM(dual, &reference_cell));
-  PetscCall(DMPlexGetConeSize(reference_cell, 0, &reference_size));
-  PetscCheck(size == reference_size, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_WRONG,
-             "Cell %" PetscInt_FMT " has %" PetscInt_FMT " faces, its reference cell %" PetscInt_FMT, cell, size, reference_size);
-  PetscCall(DMPlexGetCone(reference_cell, 0, &reference_cone));
-  PetscCall(DMPlexComputeCellGeometryFEM(reference_cell, reference_cone[local], NULL, origin, face_map, NULL, &face_det));
+  PetscCall(ftcms_reference_face(dm, face, cell, reference_cell, origin, face_map, centroid));
 
   PetscCall(DMGetWorkArray(dm, Nq * dim * dim, MPIU_REAL, &J));
   PetscCall(DMGetWorkArray(dm, Nq * dim * dim, MPIU_REAL, &invJ));
@@ -586,47 +628,101 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
     }
   PetscCall(basis_at(dm, cell, Nq, reference, num_dofs, max_components, coordinates, J, invJ, detJ, values, gradients));
 
-  /*
-   * The tangent's length is the area element, and its rotation the normal, turned out of the cell. The face of a
-   * segment is a point: no area, and a normal along the line. The face of a solid has two tangents, whose cross
-   * product is the normal times the area element.
-   */
-  PetscCall(DMPlexComputeCellGeometryFVM(dm, cell, &volume, centroid, NULL));
   for (q = 0; q < Nq; ++q) {
-    PetscReal tangent[2] = {0.0, 0.0}, length, outward = 0.0;
+    PetscReal length;
 
-    if (dim == 1) {
-      measure[q] = weights[q];
-      normals[q] = 1.0;
-    } else if (dim == 3) {
-      PetscReal along[2][3] = {{0.0}}, normal[3];
-
-      for (e = 0; e < 2; ++e)
-        for (d = 0; d < dim; ++d)
-          for (PetscInt f = 0; f < dim; ++f) along[e][d] += J[(q * dim + d) * dim + f] * face_map[f * dim + e];
-      normal[0]  = along[0][1] * along[1][2] - along[0][2] * along[1][1];
-      normal[1]  = along[0][2] * along[1][0] - along[0][0] * along[1][2];
-      normal[2]  = along[0][0] * along[1][1] - along[0][1] * along[1][0];
-      length     = PetscSqrtReal(PetscSqr(normal[0]) + PetscSqr(normal[1]) + PetscSqr(normal[2]));
-      measure[q] = weights[q] * length;
-      for (d = 0; d < dim; ++d) normals[q * dim + d] = normal[d] / length;
-    } else {
-      for (d = 0; d < dim; ++d)
-        for (e = 0; e < dim; ++e) tangent[d] += J[(q * dim + d) * dim + e] * face_map[e * dim];
-      length               = PetscSqrtReal(PetscSqr(tangent[0]) + PetscSqr(tangent[1]));
-      measure[q]           = weights[q] * length;
-      normals[q * dim]     = tangent[1] / length;
-      normals[q * dim + 1] = -tangent[0] / length;
-    }
-    for (d = 0; d < dim; ++d) outward += normals[q * dim + d] * (coordinates[q * dim + d] - centroid[d]);
-    if (outward < 0.0)
-      for (d = 0; d < dim; ++d) normals[q * dim + d] = -normals[q * dim + d];
+    ftcms_outward_frame(dim, &J[q * dim * dim], face_map, &reference[q * dim], centroid, &length, &normals[q * dim]);
+    measure[q] = weights[q] * length;
   }
 
   PetscCall(DMRestoreWorkArray(dm, Nq * dim, MPIU_REAL, &reference));
   PetscCall(DMRestoreWorkArray(dm, Nq, MPIU_REAL, &detJ));
   PetscCall(DMRestoreWorkArray(dm, Nq * dim * dim, MPIU_REAL, &invJ));
   PetscCall(DMRestoreWorkArray(dm, Nq * dim * dim, MPIU_REAL, &J));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * The measure, the centroid and a unit normal of a face of a cell, or the measure and the centroid of a cell, as
+ * PETSc's finite-volume geometry gives them. That geometry reads only the vertices; on curved cells they are
+ * integrated by Gauss points exact for the map's degree k: the volume element and the coordinates multiply to degree 3k.
+ * A curved face's normal is its mean, out of the first cell of its support.
+ */
+PetscErrorCode ftcms_point_geometry(DM dm, PetscInt point, PetscReal *measure, PetscReal centroid[], PetscReal normal[])
+{
+  DM               reference_cell = NULL;
+  PetscQuadrature  quadrature = NULL, mapped;
+  DMPolytopeType   shape;
+  const PetscReal *points = NULL, *weights, one = 1.0;
+  PetscReal       *x, *J, *invJ, *detJ, *reference, *unit;
+  PetscReal        origin[3] = {0.0}, face_map[9] = {0.0}, inside[3] = {0.0}, length, sum[3] = {0.0};
+  PetscInt         degree, dim, height, cell = point, Nq, q, d, e;
+
+  PetscFunctionBegin;
+  PetscCall(ftcms_coordinate_degree(dm, &degree));
+  if (degree == 1) {
+    PetscCall(DMPlexComputeCellGeometryFVM(dm, point, measure, centroid, normal));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMPlexGetPointHeight(dm, point, &height));
+  if (height == 1) {
+    const PetscInt *support;
+
+    PetscCall(DMPlexGetSupport(dm, point, &support));
+    cell = support[0];
+  }
+  /* The face of a segment is a point, of one point and unit weight. */
+  PetscCall(DMPlexGetCellType(dm, point, &shape));
+  Nq      = 1;
+  weights = &one;
+  if (DMPolytopeTypeGetDim(shape) > 0) {
+    if (DMPolytopeTypeGetNumVertices(shape) == DMPolytopeTypeGetDim(shape) + 1)
+      PetscCall(PetscDTSimplexQuadrature(DMPolytopeTypeGetDim(shape), 3 * degree, PETSCDTSIMPLEXQUAD_DEFAULT, &quadrature));
+    else PetscCall(PetscDTGaussTensorQuadrature(DMPolytopeTypeGetDim(shape), 1, 3 * degree / 2 + 1, -1.0, 1.0, &quadrature));
+    PetscCall(PetscQuadratureGetData(quadrature, NULL, NULL, &Nq, &points, &weights));
+  }
+  PetscCall(PetscMalloc5(Nq * dim, &x, Nq * dim * dim, &J, Nq * dim * dim, &invJ, Nq, &detJ, Nq * dim, &unit));
+  /* The quadrature below takes the reference points as its own. */
+  PetscCall(PetscMalloc1(Nq * dim, &reference));
+  if (height == 1) {
+    DMPolytopeType cell_shape;
+
+    PetscCall(DMPlexGetCellType(dm, cell, &cell_shape));
+    PetscCall(DMPlexCreateReferenceCell(PETSC_COMM_SELF, cell_shape, &reference_cell));
+    PetscCall(ftcms_reference_face(dm, point, cell, reference_cell, origin, face_map, inside));
+    PetscCall(DMDestroy(&reference_cell));
+  }
+  for (q = 0; q < Nq; ++q)
+    for (d = 0; d < dim; ++d) {
+      reference[q * dim + d] = height == 1 ? origin[d] : points[q * dim + d];
+      for (e = 0; e < dim - 1 && height == 1; ++e) reference[q * dim + d] += face_map[d * dim + e] * (points[q * (dim - 1) + e] + 1.0);
+    }
+  PetscCall(PetscQuadratureCreate(PETSC_COMM_SELF, &mapped));
+  PetscCall(PetscQuadratureSetData(mapped, dim, 1, Nq, reference, NULL));
+  PetscCall(DMPlexComputeCellGeometryFEM(dm, cell, mapped, x, J, invJ, detJ));
+  *measure = 0.0;
+  for (d = 0; d < dim; ++d) centroid[d] = 0.0;
+  for (q = 0; q < Nq; ++q) {
+    PetscReal w;
+
+    if (height == 1) ftcms_outward_frame(dim, &J[q * dim * dim], face_map, &reference[q * dim], inside, &length, &unit[q * dim]);
+    w = weights[q] * (height == 1 ? length : detJ[q]);
+    *measure += w;
+    for (d = 0; d < dim; ++d) {
+      centroid[d] += w * x[q * dim + d];
+      if (height == 1) sum[d] += w * unit[q * dim + d];
+    }
+  }
+  for (d = 0; d < dim; ++d) centroid[d] /= *measure;
+  if (height == 1 && normal) {
+    length = 0.0;
+    for (d = 0; d < dim; ++d) length += PetscSqr(sum[d]);
+    for (d = 0; d < dim; ++d) normal[d] = sum[d] / PetscSqrtReal(length);
+  }
+  PetscCall(PetscQuadratureDestroy(&mapped));
+  PetscCall(PetscFree5(x, J, invJ, detJ, unit));
+  PetscCall(PetscQuadratureDestroy(&quadrature));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -786,11 +882,11 @@ PetscErrorCode ftcms_assembly_face_geometry(DM dm, PetscInt face, PetscInt num_c
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
   for (c = 0; c < num_cells; ++c) {
-    PetscCall(DMPlexComputeCellGeometryFVM(dm, cells[c], &measure, center, NULL));
+    PetscCall(ftcms_point_geometry(dm, cells[c], &measure, center, NULL));
     for (d = 0; d < dim; ++d) centers[c * dim + d] = center[d];
     total += measure;
   }
-  PetscCall(DMPlexComputeCellGeometryFVM(dm, face, &measure, center, normal));
+  PetscCall(ftcms_point_geometry(dm, face, &measure, center, normal));
   *extent = total / (num_cells * measure);
   PetscFunctionReturn(PETSC_SUCCESS);
 }

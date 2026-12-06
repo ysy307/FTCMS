@@ -518,6 +518,23 @@ set(FTCMS_VERIFICATION_CASES
     solid_radiating_flux_forms
     solid_radiating_cells
     solid_atmosphere_forms
+    curved_quadrilaterals_lagrange_1_1
+    curved_quadrilaterals_lagrange_2_2
+    curved_quadrilaterals_lagrange_3_3
+    curved_triangles_lagrange_2_2
+    curved_triangles_lagrange_3_3
+    curved_quadrilaterals_lagrange_2_1
+    curved_triangles_lagrange_3_1
+    curved_quadrilaterals_mixed_1_2
+    curved_triangles_mixed_1_2
+    curved_hexahedra_lagrange_2_2
+    curved_hexahedra_lagrange_2_1
+    curved_inflow_quadrilaterals_lagrange_2_2
+    curved_inflow_quadrilaterals_mixed_1_2
+    curved_inflow_triangles_mixed_1_2
+    refuse_curved_mixed
+    refuse_curved_straightened
+    refuse_curved_refinement
 )
 foreach(case IN LISTS FTCMS_VERIFICATION_CASES)
     add_test(NAME ftcms_${case}
@@ -553,7 +570,9 @@ if(ENABLE_MPI)
                           line_cells_hybridized_1 line_field_file_cells solid_cells_hybridized_1 solid_cells_mixed_1
                           solid_cells_discontinuous_2 solid_cells_volume solid_tetrahedra_mixed_1
                           solid_tetrahedra_crouzeix_raviart solid_field_file_points solid_field_file_cells
-                          solid_seepage_forms solid_exchanging_water_forms solid_nodal_mixed_hexahedra solid_front)
+                          solid_seepage_forms solid_exchanging_water_forms solid_nodal_mixed_hexahedra solid_front
+                          curved_triangles_lagrange_3_3 curved_inflow_quadrilaterals_mixed_1_2
+                          curved_hexahedra_lagrange_2_2)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

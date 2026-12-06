@@ -195,6 +195,100 @@ def solid(cells: str, row, nx: int, ny: int, nz: int, across, height) -> tuple[l
     return [f"{n} {x:.17g} {y:.17g} {z:.17g}" for n, (x, y, z) in points.items()], outer + elements
 
 
+INNER, OUTER, ARC_DEPTH = 0.1, 0.2, 0.02
+# Gmsh's element types of the cells of a curved mesh by shape and order, and of the lines and the quadrilaterals that
+# bound them; a line of order 3 lists its ends, then its inner nodes from the first end.
+ARC_TYPES = {("quadrilaterals", 1): 3, ("quadrilaterals", 2): 10, ("quadrilaterals", 3): 36, ("triangles", 1): 2,
+             ("triangles", 2): 9, ("triangles", 3): 21, ("hexahedra", 1): 5, ("hexahedra", 2): 12}
+LINE_TYPES, FACE_TYPES = {1: 1, 2: 8, 3: 26}, {1: 3, 2: 10}
+# Gmsh's edges and faces of a hexahedron, as positions of its corners, in the order of its nodes of order 2.
+HEXAHEDRON_EDGES = [(0, 1), (0, 3), (0, 4), (1, 2), (1, 5), (2, 3), (2, 6), (3, 7), (4, 5), (4, 7), (5, 6), (6, 7)]
+HEXAHEDRON_FACES = [(0, 3, 2, 1), (0, 1, 5, 4), (0, 4, 7, 3), (1, 2, 6, 5), (2, 3, 7, 6), (4, 5, 6, 7)]
+
+
+def write_annulus(path: Path, cells: str, order: int, level: int) -> None:
+    """A quarter of the ring between the radii INNER and OUTER in the x-z plane, centred at the origin, as a Gmsh 2.2
+    file of cells of `order`: 2 x 3 cells, radial by angular, halved `level` times, each of them two triangles if
+    `cells` says so, or moved along y over ARC_DEPTH as hexahedra. Its nodes lie on a lattice of polar coordinates
+    `order` times finer, so a cell of order 1 has straight sides between the points of the circles (`cells` mixed
+    splits every other angular row into triangles); the inner arc is 3,
+    the outer one 5, the sides 2 at z = 0 or y = 0 and 4 at the others."""
+    nr, nt, ny = 2 * 2 ** level, 3 * 2 ** level, 1 if cells == "hexahedra" else 0
+    lattice = (order * nr + 1, order * nt + 1, order * ny + 1)
+    node = {}
+    for k in range(lattice[2]):
+        for j in range(lattice[1]):
+            for i in range(lattice[0]):
+                radius, angle = INNER + (OUTER - INNER) * i / (lattice[0] - 1), math.pi / 2 * j / (lattice[1] - 1)
+                node[i, j, k] = (len(node) + 1, radius * math.cos(angle), ARC_DEPTH * k / max(1, lattice[2] - 1),
+                                 radius * math.sin(angle))
+
+    def number(*point) -> int:
+        return node[tuple(point) + (0,) * (3 - len(point))][0]
+
+    def along(a: tuple, b: tuple) -> list:
+        """The lattice points from a to b, ends first, then the inner ones from a."""
+        steps = [tuple(p + (q - p) * t // order for p, q in zip(a, b)) for t in range(order + 1)]
+        return [steps[0], steps[-1]] + steps[1:-1]
+
+    def polygon(corners: list) -> list:
+        """The nodes of a triangle or a quadrilateral of lattice corners: corners, the inner nodes of each side, then
+        the inside, which order 3 has as a quadrilateral of order 1 or the triangle's centre."""
+        nodes = list(corners) + [p for a, b in zip(corners, corners[1:] + corners[:1]) for p in along(a, b)[2:]]
+        if order == 2 and len(corners) == 4:
+            nodes.append(tuple(sum(c) // 4 for c in zip(*corners)))
+        elif order == 3 and len(corners) == 4:
+            nodes += [tuple((2 * a + b) // 3 for a, b in zip(corners[q], corners[(q + 2) % 4])) for q in range(4)]
+        elif order == 3:
+            nodes.append(tuple(sum(c) // 3 for c in zip(*corners)))
+        return nodes
+
+    elements = []
+    for k in range(max(1, ny)):
+        for j in range(nt):
+            for i in range(nr):
+                quad = [(order * (i + a), order * (j + b), order * k) for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))]
+                if cells == "hexahedra":
+                    # Radial by angular is clockwise seen along +y: the base reversed has the volume above it.
+                    corners = quad[::-1] + [(a, b, c + order) for a, b, c in quad[::-1]]
+                    middle = [tuple((p + q) // 2 for p, q in zip(corners[a], corners[b])) for a, b in HEXAHEDRON_EDGES]
+                    faces = [tuple(sum(corners[q][d] for q in face) // 4 for d in range(3)) for face in HEXAHEDRON_FACES]
+                    centre = tuple(sum(c[d] for c in corners) // 8 for d in range(3))
+                    elements.append((ARC_TYPES[cells, order], 1, corners + (middle + faces + [centre] if order == 2 else [])))
+                elif cells == "triangles" or cells == "mixed" and j % 2:
+                    kind = ARC_TYPES["triangles", order]
+                    elements += [(kind, 1, polygon([quad[0], quad[1], quad[2]])),
+                                 (kind, 1, polygon([quad[0], quad[2], quad[3]]))]
+                else:
+                    elements.append((ARC_TYPES["quadrilaterals", order], 1, polygon(quad)))
+    edges = []
+    for j in range(nt):
+        for i, group in ((0, 3), (nr, 5)):
+            a, b = (order * i, order * j, 0), (order * i, order * (j + 1), 0)
+            if ny:
+                edges.append((FACE_TYPES[order], group, polygon([a, b, b[:2] + (order,), a[:2] + (order,)])))
+            else:
+                edges.append((LINE_TYPES[order], group, along(a, b)))
+    for i in range(nr):
+        for j, group in ((0, 2), (nt, 4)):
+            a, b = (order * i, order * j, 0), (order * (i + 1), order * j, 0)
+            if ny:
+                edges.append((FACE_TYPES[order], group, polygon([a, b, b[:2] + (order,), a[:2] + (order,)])))
+            else:
+                edges.append((LINE_TYPES[order], group, along(a, b)))
+    for j in range(nt if ny else 0):
+        for i in range(nr):
+            for k in (0, order):
+                edges.append((FACE_TYPES[order], 2, polygon([(order * (i + a), order * (j + b), k)
+                                                             for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))])))
+    lines = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$Nodes", str(len(node))]
+    lines += [f"{n} {x:.17g} {y:.17g} {z:.17g}" for n, x, y, z in node.values()]
+    lines += ["$EndNodes", "$Elements", str(len(edges) + len(elements))]
+    lines += [f"{k} {kind} 2 {group} {group} " + " ".join(str(number(*p)) for p in nodes)
+              for k, (kind, group, nodes) in enumerate(edges + elements, 1)]
+    path.write_text("\n".join(lines + ["$EndElements", ""]))
+
+
 def isothermal(space: str, degree: int, evaluation: str, top: dict, days: float) -> dict:
     """A closed column of water at 6.7 C, with `top` as the condition at z = 0.2 m."""
     return {
@@ -355,6 +449,29 @@ def on_slab(case: dict) -> dict:
 def on_tetrahedra(case: dict) -> dict:
     """The same case on the slab of tetrahedra, its refinements split from finer boxes."""
     return on_solid(case, f"slab_tetrahedra_{case.get('refinements', 0)}") | {"refinements": 0}
+
+
+# Where the curved meshes are compared: a low-discrepancy set inside the ring, a tenth of its width off its circles, so
+# that the coarsest straight mesh, whose sides cut the circles, holds them too.
+ARC_PROBES = [(radius * math.cos(angle), radius * math.sin(angle))
+              for radius, angle in ((INNER + (OUTER - INNER) * (0.1 + 0.8 * ((0.5 + 0.7548776662466927 * k) % 1.0)),
+                                     math.pi / 2 * ((0.5 + 0.5698402909980532 * k) % 1.0)) for k in range(1, 41))]
+
+
+ARC_INFLOW = 50.0
+
+
+def on_arcs(case: dict, cells: str, order: int, inflow: bool = False) -> list[dict]:
+    """The steady conduction of a case between 2 C on the inner circle and 10 C on the outer one, or ARC_INFLOW W/m2
+    in through it, on the ring's mesh of cells of `order` halved none, one and two times, observed at ARC_PROBES."""
+    case = copy.deepcopy(case)
+    if inflow:
+        case["Conditions.json"]["boundary_conditions"][3] = condition(5, {"type": "flux", "value_type": "constant",
+                                                                          "values": [ARC_INFLOW]}, ZERO_FLUX)
+    case = steady(observed(case, ["temperature"] + ["thermal_conductivity"] * inflow, ARC_PROBES))
+    if cells == "hexahedra":
+        case = on_solid(case)
+    return [case | {"mesh": f"annulus_{cells}_{order}_{level}"} for level in range(3)]
 
 
 def mesh_of(form: str) -> tuple:
@@ -1169,6 +1286,28 @@ CASES |= {f"solid_{name}": on_solids(name) for name in (
     "atmosphere_forms")}
 
 
+# Curved cells (G8d): the rate of the errors of every degree on cells mapped by polynomials of their degree, the rate of
+# two of a straight mesh of the same points, and the refusal of PETSc's refinement, which straightens them.
+CASES |= {
+    **{f"curved_{cells}_{space}_{degree}_{order}": ("soil-column", on_arcs(heat(degree, space), cells, order), f"curved_{order}")
+       for cells, space, degree, order in (("quadrilaterals", "lagrange", 1, 1), ("quadrilaterals", "lagrange", 2, 2),
+                                           ("quadrilaterals", "lagrange", 3, 3), ("triangles", "lagrange", 2, 2),
+                                           ("triangles", "lagrange", 3, 3), ("quadrilaterals", "lagrange", 2, 1),
+                                           ("triangles", "lagrange", 3, 1), ("quadrilaterals", "mixed", 1, 2),
+                                           ("triangles", "mixed", 1, 2), ("hexahedra", "lagrange", 2, 2),
+                                           ("hexahedra", "lagrange", 2, 1))},
+    # The flux in through the outer circle: the face integrals of a space of values, the face values of a flux.
+    **{f"curved_inflow_{cells}_{space}_{degree}_{order}": ("soil-column", on_arcs(heat(degree, space), cells, order, True),
+                                                          f"curved_{order}")
+       for cells, space, degree, order in (("quadrilaterals", "lagrange", 2, 2), ("quadrilaterals", "mixed", 1, 2),
+                                           ("triangles", "mixed", 1, 2))},
+    "refuse_curved_mixed": ("soil-column", [on_arcs(heat(2), "mixed", 2)[0]], "refused"),
+    "refuse_curved_straightened": ("soil-column", [on_arcs(heat(2), "mixed", 2)[0] | {"options": "-dm_plex_gmsh_highorder 0"}],
+                                   "refused"),
+    "refuse_curved_refinement": ("soil-column", [refined(on_arcs(heat(2), "quadrilaterals", 2)[0], 1)], "refused"),
+}
+
+
 def set_path(document: dict, path: str, value) -> None:
     if path == "materials" and value is None:
         # Switch on segregation in every material of the project.
@@ -1186,7 +1325,7 @@ def prepare(project: str, changes: dict, directory: Path) -> Path:
         shutil.rmtree(directory)
     shutil.copytree(PROJECTS / project / "Input", directory / "Input")
     for file_name, edits in changes.items():
-        if file_name in ("refinements", "mesh"):
+        if file_name in ("refinements", "mesh", "options"):
             continue
         path = directory / "Input" / file_name
         document = json.loads(path.read_text())
@@ -1196,11 +1335,13 @@ def prepare(project: str, changes: dict, directory: Path) -> Path:
     return directory
 
 
-def run(directory: Path, arguments: argparse.Namespace, refinements: int = 0) -> subprocess.CompletedProcess:
+def run(directory: Path, arguments: argparse.Namespace, refinements: int = 0, options: str = "") -> subprocess.CompletedProcess:
     command = [arguments.mpirun, "-n", str(arguments.ranks), str(arguments.ftcms.resolve())]
     environment = dict(os.environ, FTCMS_PROJECT_PATH=str(directory))
     if refinements > 0:
-        environment["PETSC_OPTIONS"] = f"-ftcms_refine {refinements}"
+        options += f" -ftcms_refine {refinements}"
+    if options:
+        environment["PETSC_OPTIONS"] = options
     with open(directory / "run.log", "w") as log:
         return subprocess.run(command, cwd=directory, env=environment, stdout=log, stderr=subprocess.STDOUT)
 
@@ -1355,6 +1496,29 @@ def check_order(directories: list[Path], code: str) -> bool:
     return expect("least order", min(measured, order), order, 0.25) and ok
 
 
+def check_curved_order(directories: list[Path], order: int) -> bool:
+    """The errors of the three meshes towards T = 2 + 8 ln(r / INNER) / ln(OUTER / INNER), or 2 + q OUTER / k
+    ln(r / INNER) for the inflow q through the outer circle and the conductivity k observed, fall at the rate of the
+    smaller of the space's degree and the order of the cells' map, plus one: that of the space where the map is of its
+    degree at least, two where the straight sides of a mesh of order 1 cut the circles."""
+    rise = 8.0 / math.log(OUTER / INNER)
+    if (directories[0] / "Output" / "obsf_TC.dat").exists():
+        rise = ARC_INFLOW * OUTER / last_row(directories[-1], "TC")[1]
+    exact = [2.0 + rise * math.log(math.hypot(x, z) / INNER) for x, z in ARC_PROBES]
+    errors = []
+    for directory in directories:
+        actual = last_row(directory, "T")[1:]
+        errors.append(math.sqrt(sum((a - e) ** 2 for a, e in zip(actual, exact)) / len(exact)))
+    form = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["thermal"]
+    expected = min(form["degree"], order) + 1
+    measured = math.log2(errors[-2] / errors[-1])
+    print(f"{form['space']} of degree {form['degree']} on cells of order {order}: rms errors "
+          f"{' '.join(f'{e:.3e}' for e in errors)}, order {measured:.2f}")
+    if order >= form["degree"]:
+        return expect("least order", min(measured, expected), expected, 0.25)
+    return expect("order of the straight sides", measured, expected, 0.25)
+
+
 def check_agreement(directories: list[Path], tolerances: dict[str, float]) -> bool:
     """Every form gives the observations of the first one."""
     ok = True
@@ -1410,12 +1574,15 @@ def expect(name: str, actual: float, expected: float, tolerance: float) -> bool:
 
 
 def check(kind: str, directories: list[Path], results: list[subprocess.CompletedProcess], ftcms: Path) -> bool:
+    if kind.startswith("curved_"):
+        return check_curved_order(directories, int(kind.split("_")[1]))
     if kind == "refused_segregation":
         kind = "refused"
     if kind == "refused":
         log = (directories[0] / "run.log").read_text()
+        # PETSc's own refusals (PETSC_ERR_SUP) say "No support".
         ok = results[0].returncode != 0 and ("Not implemented" in log or "not implemented" in log
-                                             or "not solved" in log)
+                                             or "not solved" in log or "No support" in log)
         print(f"refusal: exit {results[0].returncode}, message {'found' if ok else 'missing'} -> "
               f"{'pass' if ok else 'FAIL'}")
         return ok
@@ -1607,7 +1774,11 @@ def main() -> int:
                             arguments.work.resolve() / f"{arguments.case}_np{arguments.ranks}_{index}")
         refinements = change.get("refinements", 0)
         name = change.get("mesh", mesh[0] if mesh else None)
-        if name:
+        if name and name.startswith("annulus_"):
+            _, cells, order, level = name.split("_")
+            settings = json.loads((directory / "Input" / "Basic.json").read_text())
+            write_annulus(directory / "Input" / settings["geometry_settings"]["mesh_file_name"], cells, int(order), int(level))
+        elif name:
             cells, distortion, more, *counts = MESHES[name]
             refinements += more
             settings = json.loads((directory / "Input" / "Basic.json").read_text())
@@ -1621,7 +1792,7 @@ def main() -> int:
                                                      if entry["id"] not in (2, 4)]
                 path.write_text(json.dumps(conditions, indent=4))
         directories.append(directory)
-        results.append(run(directory, arguments, refinements))
+        results.append(run(directory, arguments, refinements, change.get("options", "")))
     return 0 if check(kind, directories, results, arguments.ftcms) else 1
 
 

@@ -167,16 +167,20 @@ PetscErrorCode ftcms_petscfe_evaluate_cell_gradient(DM dm, Vec local_x, PetscInt
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Whether a point lies in the bounding box of a cell, a little enlarged. */
+/*
+ * Whether a point lies in the bounding box of a cell's nodes, a little enlarged: by a millionth, and on a curved cell,
+ * whose sides may bow out between its nodes, by a tenth.
+ */
 static PetscErrorCode point_is_near(DM dm, PetscInt cell, const PetscReal point[], PetscBool *near)
 {
   const PetscScalar *array;
   PetscScalar       *x = NULL;
   PetscBool          is_dg;
-  PetscInt           dim, size, i, d;
+  PetscInt           dim, size, i, d, degree;
 
   PetscFunctionBegin;
   PetscCall(DMGetCoordinateDim(dm, &dim));
+  PetscCall(ftcms_coordinate_degree(dm, &degree));
   PetscCall(DMPlexGetCellCoordinates(dm, cell, &is_dg, &size, &array, &x));
   *near = PETSC_TRUE;
   for (d = 0; d < dim; ++d) {
@@ -186,7 +190,7 @@ static PetscErrorCode point_is_near(DM dm, PetscInt cell, const PetscReal point[
       low  = PetscMin(low, PetscRealPart(x[i * dim + d]));
       high = PetscMax(high, PetscRealPart(x[i * dim + d]));
     }
-    slack = 1.0e-6 * (high - low);
+    slack = (degree > 1 ? 0.1 : 1.0e-6) * (high - low);
     if (point[d] < low - slack || point[d] > high + slack) *near = PETSC_FALSE;
   }
   PetscCall(DMPlexRestoreCellCoordinates(dm, cell, &is_dg, &size, &array, &x));
@@ -214,15 +218,16 @@ PetscErrorCode ftcms_petscfe_reference_coordinates(DM dm, PetscInt cell, PetscIn
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
   PetscCall(ftcms_cell_is_affine(dm, cell, &affine));
-  PetscCall(DMPlexComputeCellGeometryAffineFEM(dm, cell, v0, J, invJ, &detJ));
+  if (affine) PetscCall(DMPlexComputeCellGeometryAffineFEM(dm, cell, v0, J, invJ, &detJ));
   for (p = 0; p < num_points; ++p) {
-    for (i = 0; i < dim; ++i) {
-      PetscReal xi = -1.0;
+    if (affine) {
+      for (i = 0; i < dim; ++i) {
+        PetscReal xi = -1.0;
 
-      for (j = 0; j < dim; ++j) xi += invJ[i * dim + j] * (points[p * dim + j] - v0[j]);
-      ref_points[p * dim + i] = xi;
-    }
-    if (!affine) {
+        for (j = 0; j < dim; ++j) xi += invJ[i * dim + j] * (points[p * dim + j] - v0[j]);
+        ref_points[p * dim + i] = xi;
+      }
+    } else {
       PetscBool near;
 
       PetscCall(point_is_near(dm, cell, &points[p * dim], &near));

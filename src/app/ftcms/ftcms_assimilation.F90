@@ -9,11 +9,12 @@
 !> the conditions on that boundary, which the boundary kernels evaluate at the
 !> next solve.
 submodule(app_ftcms) ftcms_assimilation
-    use, intrinsic :: iso_c_binding, only: c_int, c_double, c_ptr, c_int32_t
+    use, intrinsic :: iso_c_binding, only: c_int, c_double, c_null_ptr, c_ptr, c_int32_t
     use :: stdlib_logger, only:global_logger
     use :: governing_atmosphere, only:type_da_config
     use :: module_input, only: type_assimilation_settings
     use :: core_interop_petscfe, only: type_petscfe_probe
+    use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
     use :: core_constants_ids, only: PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
@@ -141,13 +142,13 @@ contains
         real(real64), intent(inout) :: sums(3)
 
         PetscReal :: area, centroid(3), normal(3)
-        PetscErrorCode :: ierr
         real(c_double) :: plane(self%dimension, 1), reference(self%dimension, 1), values(self%dimension, 1)
         real(c_double) :: divergence(1)
         integer(c_int) :: cerr
 
-        call DMPlexComputeCellGeometryFVM(self%dm, facet, area, centroid, normal, ierr)
-        call check_status(ierr, "PETSc could not measure a surface facet")
+        call PETSCFE_ASSEMBLY%get_point_geometry(transfer(self%dm%v, c_null_ptr), int(facet, c_int), area, centroid, normal, &
+                                                 cerr)
+        call check_status(cerr, "PETSc could not measure a surface facet")
         plane(:, 1) = real(centroid(1:self%dimension), c_double)
         call probe%compute_reference_coordinates(int(cell, c_int), plane, reference, cerr)
         call check_status(cerr, "PETSc could not locate a surface facet in its cell")
