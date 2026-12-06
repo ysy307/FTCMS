@@ -33,18 +33,18 @@ module constitutive_models_manager
         procedure, public :: project_ice_content
         procedure, public :: calc_conserved_target
         procedure, public :: solve_local_conserved_equilibrium
-        procedure, public :: calc_Kflh
-        procedure, public :: calc_KlT
-        procedure, public :: calc_cryo_head_dT
+        procedure, public :: calc_kflh
+        procedure, public :: calc_klt
+        procedure, public :: calc_cryo_head_dt
         procedure, public :: calc_freezing_level_set
-        procedure, public :: calc_Kvh
-        procedure, public :: calc_KvT
+        procedure, public :: calc_kvh
+        procedure, public :: calc_kvt
         procedure, public :: calc_latent_heat_fusion
         procedure, public :: calc_latent_heat_vaporization
         procedure, public :: calc_saturation_pressure
         procedure, public :: hold_unfrozen_saturation
         procedure, public :: calc_pressure_ice_water_derivative
-        procedure, public :: calc_cryo_suction_deriv_T
+        procedure, public :: calc_cryo_suction_deriv_t
         procedure, public :: calc_lscheme_capacity
         procedure, public :: calc_suction_weights
         procedure, public :: calc_segregation_sink
@@ -134,7 +134,7 @@ contains
         call self%phase_manager%solve_local_conserved_equilibrium(state, target_total_water, new_pressure, new_ice, converged)
     end subroutine solve_local_conserved_equilibrium
 
-    pure subroutine calc_Kflh(self, state, Kflh, log_tangent)
+    pure subroutine calc_kflh(self, state, Kflh, log_tangent)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -142,32 +142,32 @@ contains
         !> \((\partial\ln K/\partial p_w,\partial\ln K/\partial T)\); overwritten on exit when present
         real(real64), intent(inout), optional :: log_tangent(2)
 
-        call self%hcf%calc_Kflh(state, Kflh, log_tangent)
-    end subroutine calc_Kflh
+        call self%hcf%calc_kflh(state, Kflh, log_tangent)
+    end subroutine calc_kflh
 
     !> Thermal liquid conductivity from the surface-tension relation.
-    subroutine calc_KlT(self, state, KlT)
+    subroutine calc_klt(self, state, KlT)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KlT
 
-        call self%hcf%calc_KlT(state, KlT)
-    end subroutine calc_KlT
+        call self%hcf%calc_klt(state, KlT)
+    end subroutine calc_klt
 
     !> dh/dT [m/K] of the generalized head h = -psi_eff/(rho_std g): the
     !> temperature sensitivity of the total-potential head that drives the
     !> liquid flux. Used to assemble the consistent K_HT coupling tangent so
     !> the pressure solve accounts for the cryosuction flux's dependence on
     !> the freezing-front temperature.
-    subroutine calc_cryo_head_dT(self, state, dh_dT)
+    subroutine calc_cryo_head_dt(self, state, dh_dT)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dh_dT
 
-        call self%phase_manager%calc_cryo_head_dT(state, dh_dT)
-    end subroutine calc_cryo_head_dT
+        call self%phase_manager%calc_cryo_head_dt(state, dh_dT)
+    end subroutine calc_cryo_head_dt
 
     !> Freezing-interface level set consistent with calc_phase_split's own
     !> switch; see type_fusion%calc_freezing_level_set for the definition.
@@ -180,23 +180,23 @@ contains
         call self%phase_manager%calc_freezing_level_set(state, phi)
     end subroutine calc_freezing_level_set
 
-    subroutine calc_Kvh(self, state, Kvh)
+    subroutine calc_kvh(self, state, Kvh)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kvh
 
-        call self%hcf%calc_Kvh(state, Kvh)
-    end subroutine calc_Kvh
+        call self%hcf%calc_kvh(state, Kvh)
+    end subroutine calc_kvh
 
-    subroutine calc_KvT(self, state, KvT)
+    subroutine calc_kvt(self, state, KvT)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KvT
 
-        call self%hcf%calc_KvT(state, KvT)
-    end subroutine calc_KvT
+        call self%hcf%calc_kvt(state, KvT)
+    end subroutine calc_kvt
 
     pure subroutine calc_latent_heat_fusion(self, state, L_fusion)
         implicit none (type, external)
@@ -248,14 +248,14 @@ contains
         call self%phase_manager%deriv_pressure_ice_water(state, deriv)
     end subroutine calc_pressure_ice_water_derivative
 
-    subroutine calc_cryo_suction_deriv_T(self, state, deriv)
+    subroutine calc_cryo_suction_deriv_t(self, state, deriv)
         implicit none (type, external)
         class(type_models_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv
 
         call self%gcc%deriv_temperature(state, deriv)
-    end subroutine calc_cryo_suction_deriv_T
+    end subroutine calc_cryo_suction_deriv_t
 
     subroutine calc_lscheme_capacity(self, capacity)
         implicit none (type, external)

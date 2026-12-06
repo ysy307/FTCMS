@@ -33,7 +33,7 @@ module models_phase_change_fusion
         procedure, pass(self), public :: calc_ice_content_derivatives
         procedure, pass(self), public :: calc_water_content
         procedure, pass(self), public :: calc_water_content_derivatives
-        procedure, pass(self), public :: calc_cryo_head_dT
+        procedure, pass(self), public :: calc_cryo_head_dt
         procedure, pass(self), public :: calc_effective_suction
         procedure, pass(self), public :: calc_freezing_level_set
         procedure, pass(self), public :: deriv_pressure_ice_water
@@ -222,10 +222,10 @@ contains
         dalpha_dT = 0.0_real64
         if (rho_w_pk > tiny(1.0_real64)) then
             alpha_pk = rho_i_pk / rho_w_pk
-            call self%calc_drho_water_dP(state, drw_dP)
-            call self%calc_drho_water_dT(state, drw_dT)
-            call self%calc_drho_ice_dP(state, dri_dP)
-            call self%calc_drho_ice_dT(state, dri_dT)
+            call self%calc_drho_water_dp(state, drw_dP)
+            call self%calc_drho_water_dt(state, drw_dT)
+            call self%calc_drho_ice_dp(state, dri_dP)
+            call self%calc_drho_ice_dt(state, dri_dT)
             dalpha_dP = dri_dP / rho_w_pk - rho_i_pk * drw_dP / rho_w_pk**2
             dalpha_dT = dri_dT / rho_w_pk - rho_i_pk * drw_dT / rho_w_pk**2
         end if
@@ -320,10 +320,10 @@ contains
         dratio_dP = 0.0_real64
         dratio_dT = 0.0_real64
         if (.not. (rho_i > tiny(1.0_real64))) return
-        call self%calc_drho_water_dP(state, drho_w_dP)
-        call self%calc_drho_water_dT(state, drho_w_dT)
-        call self%calc_drho_ice_dP(state, drho_i_dP)
-        call self%calc_drho_ice_dT(state, drho_i_dT)
+        call self%calc_drho_water_dp(state, drho_w_dP)
+        call self%calc_drho_water_dt(state, drho_w_dT)
+        call self%calc_drho_ice_dp(state, drho_i_dP)
+        call self%calc_drho_ice_dt(state, drho_i_dT)
         dratio_dP = drho_w_dP / rho_i - rho_w * drho_i_dP / rho_i**2
         dratio_dT = drho_w_dT / rho_i - rho_w * drho_i_dT / rho_i**2
     end subroutine calc_ratio_slopes
@@ -412,10 +412,10 @@ contains
         dratio_dP = 0.0_real64
         dratio_dT = 0.0_real64
         if (rho_i > tiny(1.0_real64)) then
-            call fusion%calc_drho_water_dP(state, drho_w_dP)
-            call fusion%calc_drho_water_dT(state, drho_w_dT)
-            call fusion%calc_drho_ice_dP(state, drho_i_dP)
-            call fusion%calc_drho_ice_dT(state, drho_i_dT)
+            call fusion%calc_drho_water_dp(state, drho_w_dP)
+            call fusion%calc_drho_water_dt(state, drho_w_dT)
+            call fusion%calc_drho_ice_dp(state, drho_i_dP)
+            call fusion%calc_drho_ice_dt(state, drho_i_dT)
             dratio_dP = drho_w_dP / rho_i - rho_w * drho_i_dP / rho_i**2
             dratio_dT = drho_w_dT / rho_i - rho_w * drho_i_dT / rho_i**2
         end if
@@ -606,7 +606,7 @@ contains
     !>    \psi^* & \text{pore full (calc_limited_cryo_suction's root)}
     !>    \end{cases}, \qquad s_{eff} = \max(s_m,\psi_c) \]
     !>
-    !> This is the ONE routine calc_phase_split, calc_cryo_head_dT, and
+    !> This is the ONE routine calc_phase_split, calc_cryo_head_dt, and
     !> calc_effective_suction all go through, so their composition cannot
     !> diverge from each other.
     !>
@@ -1326,7 +1326,7 @@ contains
     !> feedback that stops the freezing front from pulling in more water once
     !> the pore is full. This tangent feeds K_TT/K_HT
     !> (ftcms_assemble.F90's transform_to_total_potential).
-    subroutine calc_cryo_head_dT(self, state, dh_dT)
+    subroutine calc_cryo_head_dt(self, state, dh_dT)
         implicit none (type, external)
         class(type_fusion), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -1348,7 +1348,7 @@ contains
                                           suction_effective, dsuction_eff_dP, dsuction_eff_dT)
 
         dh_dT = -dsuction_eff_dT / (rho_std * g)
-    end subroutine calc_cryo_head_dT
+    end subroutine calc_cryo_head_dt
 
     !>
     !> @brief Generalized suction \(\max(\psi_{cap}, \psi_{cryo})\) [Pa].
@@ -1358,7 +1358,7 @@ contains
     !> calc_phase_split, so the assembly reads the published state value.
     !>
     !> Published through the SAME compute_pore_limited_effective_suction as
-    !> calc_phase_split and calc_cryo_head_dT, so the reported suction cannot
+    !> calc_phase_split and calc_cryo_head_dt, so the reported suction cannot
     !> diverge from what those routines actually used.
     subroutine calc_effective_suction(self, state, psi_eff)
         implicit none (type, external)

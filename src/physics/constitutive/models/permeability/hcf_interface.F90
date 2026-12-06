@@ -25,10 +25,10 @@ module models_hcf
         class(abst_hcf), allocatable :: p
     contains
         procedure, public, pass(self) :: initialize => initialize_holder_hcfs
-        procedure, public, pass(self) :: calc_Kflh => calc_Kflh_holder_hcfs
-        procedure, public, pass(self) :: calc_KlT => calc_KlT_holder_hcfs
-        procedure, public, pass(self) :: calc_Kvh => calc_Kvh_holder_hcfs
-        procedure, public, pass(self) :: calc_KvT => calc_KvT_holder_hcfs
+        procedure, public, pass(self) :: calc_kflh => calc_kflh_holder_hcfs
+        procedure, public, pass(self) :: calc_klt => calc_klt_holder_hcfs
+        procedure, public, pass(self) :: calc_kvh => calc_kvh_holder_hcfs
+        procedure, public, pass(self) :: calc_kvt => calc_kvt_holder_hcfs
         procedure, public, pass(self) :: is_set => is_set_holder_hcfs
     end type holder_hcfs
 
@@ -74,8 +74,8 @@ module models_hcf
         procedure, pass(self), private :: calc_diffusivity => calc_diffusivity_vapor_in_air
         procedure, pass(self), private :: calc_tortuosity_factor => calc_tortuosity_factor_vapor
         procedure, pass(self), private :: calc_enhancement_factor => calc_enhancement_factor_vapor
-        procedure, pass(self), public :: calc_Kvh => calc_Kvh_vapor
-        procedure, pass(self), public :: calc_KvT => calc_KvT_vapor
+        procedure, pass(self), public :: calc_kvh => calc_kvh_vapor
+        procedure, pass(self), public :: calc_kvt => calc_kvt_vapor
     end type type_hcf_vapor
 
     interface
@@ -106,21 +106,21 @@ module models_hcf
 
         end subroutine calc_enhancement_factor_vapor
 
-        module subroutine calc_Kvh_vapor(self, state, Kvh)
+        module subroutine calc_kvh_vapor(self, state, Kvh)
             implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kvh
 
-        end subroutine calc_Kvh_vapor
+        end subroutine calc_kvh_vapor
 
-        module subroutine calc_KvT_vapor(self, state, KvT)
+        module subroutine calc_kvt_vapor(self, state, KvT)
             implicit none (type, external)
             class(type_hcf_vapor), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: KvT
 
-        end subroutine calc_KvT_vapor
+        end subroutine calc_kvt_vapor
     end interface
 
     type, extends(abst_constitutive), abstract :: abst_hcf
@@ -133,10 +133,10 @@ module models_hcf
         type(type_hcf_vapor) :: vapor
     contains
         procedure, pass(self), public :: initialize => initialize_abst_hcf
-        procedure(abst_calc_Kflh), pass(self), public, deferred :: calc_Kflh
-        procedure, pass(self), public :: calc_KlT => calc_KlT_hcf
-        procedure, pass(self), public :: calc_Kvh => calc_Kvh_hcf
-        procedure, pass(self), public :: calc_KvT => calc_KvT_hcf
+        procedure(abst_calc_kflh), pass(self), public, deferred :: calc_kflh
+        procedure, pass(self), public :: calc_klt => calc_klt_hcf
+        procedure, pass(self), public :: calc_kvh => calc_kvh_hcf
+        procedure, pass(self), public :: calc_kvt => calc_kvt_hcf
         procedure, pass(self), public :: calc_head => calc_head_hcf
         procedure, pass(self), private :: apply_base_factor => apply_base_factor_hcf
         procedure, pass(self), private :: apply_impedance_factor => apply_impedance_factor_hcf
@@ -153,29 +153,29 @@ module models_hcf
 
         end subroutine initialize_abst_hcf
 
-        module subroutine calc_KlT_hcf(self, state, KlT)
+        module subroutine calc_klt_hcf(self, state, KlT)
             implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: KlT
 
-        end subroutine calc_KlT_hcf
+        end subroutine calc_klt_hcf
 
-        module subroutine calc_Kvh_hcf(self, state, Kvh)
+        module subroutine calc_kvh_hcf(self, state, Kvh)
             implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kvh
 
-        end subroutine calc_Kvh_hcf
+        end subroutine calc_kvh_hcf
 
-        module subroutine calc_KvT_hcf(self, state, KvT)
+        module subroutine calc_kvt_hcf(self, state, KvT)
             implicit none (type, external)
             class(abst_hcf), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: KvT
 
-        end subroutine calc_KvT_hcf
+        end subroutine calc_kvt_hcf
 
         pure module subroutine calc_head_hcf(self, state, head, tangent)
             implicit none (type, external)
@@ -224,7 +224,7 @@ module models_hcf
     abstract interface
         !> Liquid hydraulic conductivity \(K\) of a state, m/s, and optionally
         !> \(\mathrm{d}\ln K\) in \((p_w,T)\) through the factors the mode applies.
-        pure subroutine abst_calc_Kflh(self, state, Kflh, log_tangent)
+        pure subroutine abst_calc_kflh(self, state, Kflh, log_tangent)
             import :: abst_hcf, type_state, real64
             implicit none (type, external)
             class(abst_hcf), intent(in) :: self
@@ -232,100 +232,100 @@ module models_hcf
             real(real64), intent(inout) :: Kflh
             !> \((\partial\ln K/\partial p_w,\partial\ln K/\partial T)\); overwritten on exit when present
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine abst_calc_Kflh
+        end subroutine abst_calc_kflh
     end interface
 
     type, extends(abst_hcf) :: type_hcf_base
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_base
+        procedure, public :: calc_kflh => calc_kflh_base
     end type type_hcf_base
 
     type, extends(abst_hcf) :: type_hcf_impedance
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_impedance
+        procedure, public :: calc_kflh => calc_kflh_impedance
     end type type_hcf_impedance
 
     type, extends(abst_hcf) :: type_hcf_viscosity
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_viscosity
+        procedure, public :: calc_kflh => calc_kflh_viscosity
     end type type_hcf_viscosity
 
     type, extends(abst_hcf) :: type_hcf_base_impedance
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_base_impedance
+        procedure, public :: calc_kflh => calc_kflh_base_impedance
     end type type_hcf_base_impedance
 
     type, extends(abst_hcf) :: type_hcf_base_viscosity
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_base_viscosity
+        procedure, public :: calc_kflh => calc_kflh_base_viscosity
     end type type_hcf_base_viscosity
 
     type, extends(abst_hcf) :: type_hcf_impedance_viscosity
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_impedance_viscosity
+        procedure, public :: calc_kflh => calc_kflh_impedance_viscosity
     end type type_hcf_impedance_viscosity
 
     type, extends(abst_hcf) :: type_hcf_base_impedance_viscosity
     contains
-        procedure, public :: calc_Kflh => calc_Kflh_base_impedance_viscosity
+        procedure, public :: calc_kflh => calc_kflh_base_impedance_viscosity
     end type type_hcf_base_impedance_viscosity
 
     interface
-        pure module subroutine calc_Kflh_base(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_base(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_base), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_base
+        end subroutine calc_kflh_base
 
-        pure module subroutine calc_Kflh_impedance(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_impedance(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_impedance), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_impedance
+        end subroutine calc_kflh_impedance
 
-        pure module subroutine calc_Kflh_viscosity(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_viscosity(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_viscosity
+        end subroutine calc_kflh_viscosity
 
-        pure module subroutine calc_Kflh_base_impedance(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_base_impedance(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_base_impedance), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_base_impedance
+        end subroutine calc_kflh_base_impedance
 
-        pure module subroutine calc_Kflh_base_viscosity(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_base_viscosity(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_base_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_base_viscosity
+        end subroutine calc_kflh_base_viscosity
 
-        pure module subroutine calc_Kflh_impedance_viscosity(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_impedance_viscosity(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_impedance_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_impedance_viscosity
+        end subroutine calc_kflh_impedance_viscosity
 
-        pure module subroutine calc_Kflh_base_impedance_viscosity(self, state, Kflh, log_tangent)
+        pure module subroutine calc_kflh_base_impedance_viscosity(self, state, Kflh, log_tangent)
             implicit none (type, external)
             class(type_hcf_base_impedance_viscosity), intent(in) :: self
             type(type_state), intent(in) :: state
             real(real64), intent(inout) :: Kflh
             real(real64), intent(inout), optional :: log_tangent(2)
-        end subroutine calc_Kflh_base_impedance_viscosity
+        end subroutine calc_kflh_base_impedance_viscosity
 
     end interface
 
@@ -596,46 +596,46 @@ module models_hcf
 
 contains
 
-    !> `calc_Kflh` of the model this holder holds.
-    pure subroutine calc_Kflh_holder_hcfs(self, state, Kflh, log_tangent)
+    !> `calc_kflh` of the model this holder holds.
+    pure subroutine calc_kflh_holder_hcfs(self, state, Kflh, log_tangent)
         implicit none (type, external)
         class(holder_hcfs), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kflh
         real(real64), intent(inout), optional :: log_tangent(2)
 
-        call self%p%calc_Kflh(state, Kflh, log_tangent)
-    end subroutine calc_Kflh_holder_hcfs
+        call self%p%calc_kflh(state, Kflh, log_tangent)
+    end subroutine calc_kflh_holder_hcfs
 
-    !> `calc_KlT` of the model this holder holds.
-    subroutine calc_KlT_holder_hcfs(self, state, KlT)
+    !> `calc_klt` of the model this holder holds.
+    subroutine calc_klt_holder_hcfs(self, state, KlT)
         implicit none (type, external)
         class(holder_hcfs), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KlT
 
-        call self%p%calc_KlT(state, KlT)
-    end subroutine calc_KlT_holder_hcfs
+        call self%p%calc_klt(state, KlT)
+    end subroutine calc_klt_holder_hcfs
 
-    !> `calc_Kvh` of the model this holder holds.
-    subroutine calc_Kvh_holder_hcfs(self, state, Kvh)
+    !> `calc_kvh` of the model this holder holds.
+    subroutine calc_kvh_holder_hcfs(self, state, Kvh)
         implicit none (type, external)
         class(holder_hcfs), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kvh
 
-        call self%p%calc_Kvh(state, Kvh)
-    end subroutine calc_Kvh_holder_hcfs
+        call self%p%calc_kvh(state, Kvh)
+    end subroutine calc_kvh_holder_hcfs
 
-    !> `calc_KvT` of the model this holder holds.
-    subroutine calc_KvT_holder_hcfs(self, state, KvT)
+    !> `calc_kvt` of the model this holder holds.
+    subroutine calc_kvt_holder_hcfs(self, state, KvT)
         implicit none (type, external)
         class(holder_hcfs), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KvT
 
-        call self%p%calc_KvT(state, KvT)
-    end subroutine calc_KvT_holder_hcfs
+        call self%p%calc_kvt(state, KvT)
+    end subroutine calc_kvt_holder_hcfs
 
     !> Whether the holder holds a model.
     pure logical function is_set_holder_hcfs(self)

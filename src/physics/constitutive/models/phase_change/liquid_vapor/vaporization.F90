@@ -203,12 +203,12 @@ contains
 
         ! Saturation Density (only T dependent)
         call self%properties%calc_rho_vapor_saturation(state, rho_sat)
-        call self%properties%calc_drho_vapor_saturation_dT(state, drho_sat_dT)
+        call self%properties%calc_drho_vapor_saturation_dt(state, drho_sat_dT)
 
         ! Water Density (liquid)
         call self%properties%calc_rho_water(state, rho_w)
-        call self%properties%calc_drho_water_dT(state, drho_w_dT)
-        call self%properties%calc_drho_water_dP(state, drho_w_dP)
+        call self%properties%calc_drho_water_dt(state, drho_w_dT)
+        call self%properties%calc_drho_water_dp(state, drho_w_dP)
 
         ! 3. Vapor density ratio (Ratio = rho_sat * RH / rho_w) and its derivatives
 
@@ -266,10 +266,10 @@ contains
         end if
 
         call self%properties%calc_rho_vapor_saturation(state, rho_sat)
-        call self%properties%calc_drho_vapor_saturation_dT(state, drho_sat_dT)
+        call self%properties%calc_drho_vapor_saturation_dt(state, drho_sat_dT)
         call self%properties%calc_rho_water(state, rho_w)
-        call self%properties%calc_drho_water_dT(state, drho_w_dT)
-        call self%properties%calc_drho_water_dP(state, drho_w_dP)
+        call self%properties%calc_drho_water_dt(state, drho_w_dT)
+        call self%properties%calc_drho_water_dp(state, drho_w_dP)
 
         ratio = rho_sat * rh / rho_w
         dratio_dP = (rho_sat / rho_w) * drh_dP - &

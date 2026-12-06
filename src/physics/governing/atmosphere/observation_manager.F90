@@ -44,7 +44,7 @@ module physics_governing_atmosphere_observation
         procedure, public, pass(self) :: destroy       => destroy_obs_manager
         procedure, public, pass(self) :: read_csv      => read_csv_obs_manager
         procedure, public, pass(self) :: get_observation => get_observation_obs_manager
-        procedure, public, pass(self) :: build_H       => build_H_obs_manager
+        procedure, public, pass(self) :: build_h       => build_h_obs_manager
         procedure, public, pass(self) :: get_sigmas    => get_sigmas_obs_manager
         procedure, private, pass(self) :: parse_datetime_obs
         procedure, private, pass(self) :: elapsed_seconds_from_ref
@@ -200,7 +200,7 @@ contains
 
     !> Builds observation operator H(3, 3*n_nodes) using linear interpolation.
     !> State ordering: [T(1:n), q(1:n), U(1:n)].
-    subroutine build_H_obs_manager(self, mean_state, H_mat)
+    subroutine build_h_obs_manager(self, mean_state, H_mat)
         implicit none (type, external)
         class(type_observation_manager), intent(inout) :: self
         type(type_atmos_state), intent(in) :: mean_state
@@ -227,7 +227,7 @@ contains
             H_mat(3, 2*n + k_lo)   = 1.0_real64 - alpha_U
             H_mat(3, 2*n + k_hi)   = alpha_U
         end if
-    end subroutine build_H_obs_manager
+    end subroutine build_h_obs_manager
 
     subroutine find_interp_indices_atm(z, z_target, k_lo, k_hi, alpha)
         implicit none (type, external)

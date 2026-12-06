@@ -138,10 +138,10 @@ contains
         real(real64), intent(inout), optional :: dden_dP
 
         if (present(dden_dT)) then
-            call self%den%calc_drho_water_dT(state, dden_dT)
+            call self%den%calc_drho_water_dt(state, dden_dT)
         end if
         if (present(dden_dP)) then
-            call self%den%calc_drho_water_dP(state, dden_dP)
+            call self%den%calc_drho_water_dp(state, dden_dP)
         end if
 
     end subroutine calc_density_water_derivatives
@@ -154,10 +154,10 @@ contains
         real(real64), intent(inout), optional :: dden_dP
 
         if (present(dden_dT)) then
-            call self%den%calc_drho_ice_dT(state, dden_dT)
+            call self%den%calc_drho_ice_dt(state, dden_dT)
         end if
         if (present(dden_dP)) then
-            call self%den%calc_drho_ice_dP(state, dden_dP)
+            call self%den%calc_drho_ice_dp(state, dden_dP)
         end if
 
     end subroutine calc_density_ice_derivatives
@@ -170,10 +170,10 @@ contains
         real(real64), intent(inout), optional :: dden_dP
 
         if (present(dden_dT)) then
-            call self%den%calc_drho_vapor_dT(state, dden_dT)
+            call self%den%calc_drho_vapor_dt(state, dden_dT)
         end if
         if (present(dden_dP)) then
-            call self%den%calc_drho_vapor_dP(state, dden_dP)
+            call self%den%calc_drho_vapor_dp(state, dden_dP)
         end if
 
     end subroutine calc_density_vapor_derivatives

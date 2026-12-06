@@ -47,43 +47,43 @@ module physics_constitutive_base
         !> Calculate liquid water density
         procedure, pass(self), public :: calc_rho_water => calc_rho_water_abst_constitutive
         !> Calculate temperature derivative of water density
-        procedure, pass(self), public :: calc_drho_water_dT => calc_drho_water_dT_abst_constitutive
+        procedure, pass(self), public :: calc_drho_water_dt => calc_drho_water_dt_abst_constitutive
         !> Calculate pressure derivative of water density
-        procedure, pass(self), public :: calc_drho_water_dP => calc_drho_water_dP_abst_constitutive
+        procedure, pass(self), public :: calc_drho_water_dp => calc_drho_water_dp_abst_constitutive
         !> Calculate specific heat capacity of water
         procedure, pass(self), public :: calc_cp_water => calc_cp_water_abst_constitutive
-        procedure, pass(self), public :: calc_dcp_water_dT => calc_dcp_water_dT_abst_constitutive
-        procedure, pass(self), public :: calc_dcp_water_dP => calc_dcp_water_dP_abst_constitutive
+        procedure, pass(self), public :: calc_dcp_water_dt => calc_dcp_water_dt_abst_constitutive
+        procedure, pass(self), public :: calc_dcp_water_dp => calc_dcp_water_dp_abst_constitutive
         !> Calculate ice density
         procedure, pass(self), public :: calc_rho_ice => calc_rho_ice_abst_constitutive
         !> Calculate temperature derivative of ice density
-        procedure, pass(self), public :: calc_drho_ice_dT => calc_drho_ice_dT_abst_constitutive
+        procedure, pass(self), public :: calc_drho_ice_dt => calc_drho_ice_dt_abst_constitutive
         !> Calculate pressure derivative of ice density
-        procedure, pass(self), public :: calc_drho_ice_dP => calc_drho_ice_dP_abst_constitutive
+        procedure, pass(self), public :: calc_drho_ice_dp => calc_drho_ice_dp_abst_constitutive
         !> Calculate specific heat capacity of ice
         procedure, pass(self), public :: calc_cp_ice => calc_cp_ice_abst_constitutive
-        procedure, pass(self), public :: calc_dcp_ice_dT => calc_dcp_ice_dT_abst_constitutive
-        procedure, pass(self), public :: calc_dcp_ice_dP => calc_dcp_ice_dP_abst_constitutive
+        procedure, pass(self), public :: calc_dcp_ice_dt => calc_dcp_ice_dt_abst_constitutive
+        procedure, pass(self), public :: calc_dcp_ice_dp => calc_dcp_ice_dp_abst_constitutive
         !> Both derivatives of a heat capacity together
         procedure, pass(self), public :: calc_dcp_water => calc_dcp_water_abst_constitutive
         procedure, pass(self), public :: calc_dcp_ice => calc_dcp_ice_abst_constitutive
         !> Calculate vapor density based on relative humidity
         procedure, pass(self), public :: calc_rho_vapor => calc_rho_vapor_abst_constitutive
         !> Calculate temperature derivative of vapor density
-        procedure, pass(self), public :: calc_drho_vapor_dT => calc_drho_vapor_dT_abst_constitutive
+        procedure, pass(self), public :: calc_drho_vapor_dt => calc_drho_vapor_dt_abst_constitutive
         !> Calculate pressure derivative of vapor density
-        procedure, pass(self), public :: calc_drho_vapor_dP => calc_drho_vapor_dP_abst_constitutive
+        procedure, pass(self), public :: calc_drho_vapor_dp => calc_drho_vapor_dp_abst_constitutive
         !> Calculate saturation vapor density
         procedure, pass(self), public :: calc_rho_vapor_saturation => calc_rho_vapor_saturation_abst_constitutive
         !> Calculate temperature derivative of saturation vapor density
-        procedure, pass(self), public :: calc_drho_vapor_saturation_dT => calc_drho_vapor_saturation_dT_abst_constitutive
+        procedure, pass(self), public :: calc_drho_vapor_saturation_dt => calc_drho_vapor_saturation_dt_abst_constitutive
         !> Calculate pressure derivative of saturation vapor density
-        procedure, pass(self), public :: calc_drho_vapor_saturation_dP => calc_drho_vapor_saturation_dP_abst_constitutive
+        procedure, pass(self), public :: calc_drho_vapor_saturation_dp => calc_drho_vapor_saturation_dp_abst_constitutive
         !> Calculate specific heat capacity of vapor
         procedure, pass(self), public :: calc_cp_vapor => calc_cp_vapor_abst_constitutive
-        procedure, pass(self), public :: calc_dcp_vapor_dT => calc_dcp_vapor_dT_abst_constitutive
+        procedure, pass(self), public :: calc_dcp_vapor_dt => calc_dcp_vapor_dt_abst_constitutive
         procedure, pass(self), public :: calc_latent_heat_saturation => calc_latent_heat_saturation_abst_constitutive
-        procedure, pass(self), public :: calc_dlatent_heat_saturation_dT => calc_dlatent_heat_saturation_dT_abst_constitutive
+        procedure, pass(self), public :: calc_dlatent_heat_saturation_dt => calc_dlatent_heat_saturation_dt_abst_constitutive
         !> Latent heat of vaporization at a state's temperature
         procedure, pass(self), public :: calc_latent_heat => calc_latent_heat_abst_constitutive
 
@@ -104,9 +104,9 @@ module physics_constitutive_base
         procedure, pass(self), private :: phase_value
         procedure, pass(self), private :: saturation_value
         !> Retrieve absolute temperature and pressure from state
-        procedure, pass(self), private :: get_thermo_state_TP
+        procedure, pass(self), private :: get_thermo_state_tp
         !> Retrieve absolute temperature from state
-        procedure, pass(self), private :: get_thermo_state_T
+        procedure, pass(self), private :: get_thermo_state_t
 
     end type abst_constitutive
 
@@ -228,7 +228,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine get_thermo_state_TP(self, state, T_K, P_abs, held)
+    pure subroutine get_thermo_state_tp(self, state, T_K, P_abs, held)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -248,14 +248,14 @@ contains
 
         real(real64) :: press_g
 
-        call self%get_thermo_state_T(state, T_K)
+        call self%get_thermo_state_t(state, T_K)
         P_abs = P_atm
         held = .true.
         if (.not. state%has_pressure()) return
         call state%get(pressure=press_g)
         held = press_g < 0.0_real64
         call self%shift_pressure_absolute(press_g, P_abs)
-    end subroutine get_thermo_state_TP
+    end subroutine get_thermo_state_tp
 
     !> Get thermodynamic temperature
     !>
@@ -274,7 +274,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine get_thermo_state_T(self, state, T_K)
+    pure subroutine get_thermo_state_t(self, state, T_K)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -295,7 +295,7 @@ contains
         else
             T_K = 273.15_real64
         end if
-    end subroutine get_thermo_state_T
+    end subroutine get_thermo_state_t
 
     !> Calculate liquid water density
     !>
@@ -350,7 +350,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine calc_drho_water_dT_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_water_dt_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -362,7 +362,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = self%phase_value(state, WATER_DRHO_DT)
-    end subroutine calc_drho_water_dT_abst_constitutive
+    end subroutine calc_drho_water_dt_abst_constitutive
 
     !> Calculate pressure derivative of water density
     !>
@@ -383,7 +383,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine calc_drho_water_dP_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_water_dp_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -395,7 +395,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = self%phase_value(state, WATER_DRHO_DP)
-    end subroutine calc_drho_water_dP_abst_constitutive
+    end subroutine calc_drho_water_dp_abst_constitutive
 
     !> Calculate specific heat capacity of water
     !>
@@ -439,7 +439,7 @@ contains
     !> Numerical guarantees: defined by the IAPWS-97 Gibbs function.
     !> Computational complexity: \(O(1)\) memory and arithmetic.
     !> Failure behavior: returns without error.
-    subroutine calc_dcp_water_dT_abst_constitutive(self, state, deriv_cp)
+    subroutine calc_dcp_water_dt_abst_constitutive(self, state, deriv_cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -451,19 +451,19 @@ contains
         real(real64) :: unused
 
         call self%calc_dcp_water(state, deriv_cp, unused)
-    end subroutine calc_dcp_water_dT_abst_constitutive
+    end subroutine calc_dcp_water_dt_abst_constitutive
 
     !> Pore-pressure derivative of the specific heat of water.
     !>
     !> \[ \left(\frac{\partial c_p}{\partial p_w}\right)_T \]
     !>
-    !> Assumptions: as `calc_dcp_water_dT`; the property is evaluated at
+    !> Assumptions: as `calc_dcp_water_dt`; the property is evaluated at
     !> atmospheric pressure while the gauge pressure is negative (see
     !> `shift_pressure_absolute`), where the derivative is therefore zero.
     !> Numerical guarantees: defined by the IAPWS-97 Gibbs function.
     !> Computational complexity: \(O(1)\) memory and arithmetic.
     !> Failure behavior: returns without error.
-    subroutine calc_dcp_water_dP_abst_constitutive(self, state, deriv_cp)
+    subroutine calc_dcp_water_dp_abst_constitutive(self, state, deriv_cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -475,7 +475,7 @@ contains
         real(real64) :: unused
 
         call self%calc_dcp_water(state, unused, deriv_cp)
-    end subroutine calc_dcp_water_dP_abst_constitutive
+    end subroutine calc_dcp_water_dp_abst_constitutive
 
     !> Calculate ice density
     !>
@@ -525,7 +525,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine calc_drho_ice_dT_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_ice_dt_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -537,7 +537,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = self%phase_value(state, ICE_DRHO_DT)
-    end subroutine calc_drho_ice_dT_abst_constitutive
+    end subroutine calc_drho_ice_dt_abst_constitutive
 
     !> Calculate pressure derivative of ice density
     !>
@@ -556,7 +556,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine calc_drho_ice_dP_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_ice_dp_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -568,7 +568,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = self%phase_value(state, ICE_DRHO_DP)
-    end subroutine calc_drho_ice_dP_abst_constitutive
+    end subroutine calc_drho_ice_dp_abst_constitutive
 
     !> Calculate specific heat capacity of ice
     !>
@@ -609,7 +609,7 @@ contains
     !> Numerical guarantees: defined by the IAPWS-06 Gibbs function.
     !> Computational complexity: \(O(1)\) memory and arithmetic.
     !> Failure behavior: returns without error.
-    subroutine calc_dcp_ice_dT_abst_constitutive(self, state, deriv_cp)
+    subroutine calc_dcp_ice_dt_abst_constitutive(self, state, deriv_cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -621,7 +621,7 @@ contains
         real(real64) :: unused
 
         call self%calc_dcp_ice(state, deriv_cp, unused)
-    end subroutine calc_dcp_ice_dT_abst_constitutive
+    end subroutine calc_dcp_ice_dt_abst_constitutive
 
     !> Pore-pressure derivative of the specific heat of ice.
     !>
@@ -632,7 +632,7 @@ contains
     !> Numerical guarantees: defined by the IAPWS-06 Gibbs function.
     !> Computational complexity: \(O(1)\) memory and arithmetic.
     !> Failure behavior: returns without error.
-    subroutine calc_dcp_ice_dP_abst_constitutive(self, state, deriv_cp)
+    subroutine calc_dcp_ice_dp_abst_constitutive(self, state, deriv_cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -644,7 +644,7 @@ contains
         real(real64) :: unused
 
         call self%calc_dcp_ice(state, unused, deriv_cp)
-    end subroutine calc_dcp_ice_dP_abst_constitutive
+    end subroutine calc_dcp_ice_dp_abst_constitutive
 
     !> Calculate vapor density
     !>
@@ -697,7 +697,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_vapor_dT_abst_constitutive(self, state, deriv_density)
+    subroutine calc_drho_vapor_dt_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -712,7 +712,7 @@ contains
 
         call state%get(relative_humidity=relative_humidity)
         deriv_density = self%saturation_value(state, SATURATION_DRHO_DT) * relative_humidity
-    end subroutine calc_drho_vapor_dT_abst_constitutive
+    end subroutine calc_drho_vapor_dt_abst_constitutive
 
     !> Calculate pressure derivative of vapor density
     !>
@@ -731,7 +731,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_vapor_dP_abst_constitutive(self, state, deriv_density)
+    subroutine calc_drho_vapor_dp_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -743,7 +743,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = 0.0_real64
-    end subroutine calc_drho_vapor_dP_abst_constitutive
+    end subroutine calc_drho_vapor_dp_abst_constitutive
 
     !> Calculate saturation vapor density
     !>
@@ -796,7 +796,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    pure subroutine calc_drho_vapor_saturation_dT_abst_constitutive(self, state, deriv_density)
+    pure subroutine calc_drho_vapor_saturation_dt_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -808,7 +808,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = self%saturation_value(state, SATURATION_DENSITY_DT)
-    end subroutine calc_drho_vapor_saturation_dT_abst_constitutive
+    end subroutine calc_drho_vapor_saturation_dt_abst_constitutive
 
     !> Calculate pressure derivative of saturation vapor density
     !>
@@ -827,7 +827,7 @@ contains
     !>
     !> Failure behavior:
     !> - Returns without error
-    subroutine calc_drho_vapor_saturation_dP_abst_constitutive(self, state, deriv_density)
+    subroutine calc_drho_vapor_saturation_dp_abst_constitutive(self, state, deriv_density)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -839,7 +839,7 @@ contains
         real(real64), intent(inout) :: deriv_density
 
         deriv_density = self%saturation_value(state, SATURATION_DRHO_DP)
-    end subroutine calc_drho_vapor_saturation_dP_abst_constitutive
+    end subroutine calc_drho_vapor_saturation_dp_abst_constitutive
 
     !> Calculate specific heat capacity of vapor
     !>
@@ -884,7 +884,7 @@ contains
     !> Numerical guarantees: defined by IAPWS-97 regions 2 and 4.
     !> Computational complexity: \(O(1)\) memory and arithmetic.
     !> Failure behavior: returns without error.
-    pure subroutine calc_dcp_vapor_dT_abst_constitutive(self, state, deriv_cp)
+    pure subroutine calc_dcp_vapor_dt_abst_constitutive(self, state, deriv_cp)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -895,14 +895,14 @@ contains
 
         real(real64) :: T_K
 
-        call self%get_thermo_state_T(state, T_K)
+        call self%get_thermo_state_t(state, T_K)
         if (T_K < water_triple_point_temperature .or. T_K > water_critical_point_temperature) then
             deriv_cp = 0.0_real64
             return
         end if
         ! Third-order terms of the equation of state: evaluated only where a tangent asks.
         call self%water%calc_saturation_dcp_dT(T_K, dcp_dT_vap=deriv_cp)
-    end subroutine calc_dcp_vapor_dT_abst_constitutive
+    end subroutine calc_dcp_vapor_dt_abst_constitutive
 
     !> Latent heat of vaporization on the IAPWS-97 saturation line.
     !>
@@ -938,7 +938,7 @@ contains
     !> Numerical guarantees: that of IAPWS-97; no theoretical error bound available.
     !> Computational complexity: \(O(1)\) arithmetic and memory.
     !> Failure behavior: IAPWS returns NaN outside the saturation line.
-    subroutine calc_dlatent_heat_saturation_dT_abst_constitutive(self, T_K, deriv_latent_heat)
+    subroutine calc_dlatent_heat_saturation_dt_abst_constitutive(self, T_K, deriv_latent_heat)
         implicit none (type, external)
         !> Constitutive model object
         class(abst_constitutive), intent(in) :: self
@@ -951,7 +951,7 @@ contains
 
         call evaluate_saturation(self, T_K, values)
         deriv_latent_heat = values(SATURATION_DLATENT_HEAT_DT)
-    end subroutine calc_dlatent_heat_saturation_dT_abst_constitutive
+    end subroutine calc_dlatent_heat_saturation_dt_abst_constitutive
 
     !> Initialize the IAPWS wrapper
     !>
@@ -1067,7 +1067,7 @@ contains
         logical :: held, found
 
         found = .false.
-        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        call self%get_thermo_state_tp(state, T_K, P_abs, held)
         key = [T_K, P_abs, merge(1.0_real64, 0.0_real64, held)]
         call state%hold_phase_properties(key, found)
         if (.not. found) then
@@ -1096,7 +1096,7 @@ contains
         found = .false.
         call state%get_phase_property(index, value, found)
         if (found) return
-        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        call self%get_thermo_state_tp(state, T_K, P_abs, held)
         if (index <= WATER_CP) then
             call evaluate_water(self, T_K, P_abs, held, phases(WATER_RHO:WATER_CP))
         else
@@ -1119,7 +1119,7 @@ contains
         found = .false.
         call state%get_saturation_property(index, value, found)
         if (found) return
-        call self%get_thermo_state_T(state, T_K)
+        call self%get_thermo_state_t(state, T_K)
         call evaluate_saturation(self, T_K, saturation)
         value = saturation(index)
     end function saturation_value
@@ -1167,7 +1167,7 @@ contains
         real(real64) :: T_K, P_abs
         logical :: held
 
-        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        call self%get_thermo_state_tp(state, T_K, P_abs, held)
         dcp_dT = 0.0_real64
         dcp_dP = 0.0_real64
         if (.not. is_valid_iapws97_liquid_state(T_K, P_abs)) return
@@ -1185,7 +1185,7 @@ contains
         real(real64) :: T_K, P_abs
         logical :: held
 
-        call self%get_thermo_state_TP(state, T_K, P_abs, held)
+        call self%get_thermo_state_tp(state, T_K, P_abs, held)
         call self%ice%calc_dcp_dT(T_K, P_abs, dcp_dT)
         dcp_dP = 0.0_real64
         if (.not. held) call self%ice%calc_dcp_dP(T_K, P_abs, dcp_dP)

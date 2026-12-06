@@ -162,8 +162,8 @@ contains
         dsuction_dT = 0.0_real64
         call self%nonseg_state(state, temperature_K, rho_water, usable)
         if (.not. usable) return
-        call self%calc_drho_water_dP(state, drho_dP)
-        call self%calc_drho_water_dT(state, drho_dT)
+        call self%calc_drho_water_dp(state, drho_dP)
+        call self%calc_drho_water_dt(state, drho_dT)
         call FREEZING_SUCTION%evaluate(lf, Tf0_K, max(temperature_K, 1.0_real64), rho_water, suction)
         call FREEZING_SUCTION%evaluate_tangent(lf, Tf0_K, max(temperature_K, 1.0_real64), [0.0_real64, 1.0_real64], &
                                                rho_water, [drho_dP, drho_dT], same, slopes)
@@ -205,7 +205,7 @@ contains
         ! Below 1 K the suction is held at its 1 K value.
         if (temperature_K <= 1.0_real64) return
         ! The liquid density is a function of the temperature too.
-        call self%calc_drho_water_dT(state, drho_dT)
+        call self%calc_drho_water_dt(state, drho_dT)
         call FREEZING_SUCTION%evaluate_tangent(lf, Tf0_K, temperature_K, [1.0_real64], rho_water, [drho_dT], &
                                                suction, dsuction)
         suction_derivative = dsuction(1)
@@ -225,7 +225,7 @@ contains
         if (.not. usable) return
         ! The pressure reaches the suction only through the liquid density,
         ! which is held at atmospheric pressure for a negative gauge pressure.
-        call self%calc_drho_water_dP(state, drho_dP)
+        call self%calc_drho_water_dp(state, drho_dP)
         call FREEZING_SUCTION%evaluate_tangent(lf, Tf0_K, max(temperature_K, 1.0_real64), [0.0_real64], rho_water, [drho_dP], &
                                                suction, dsuction)
         suction_derivative = dsuction(1)
@@ -309,8 +309,8 @@ contains
         call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
         if (.not. usable) return
         if (temperature > Tf0 .or. temperature_K <= 1.0_real64) return
-        call self%calc_drho_water_dT(state, drho_water_dT)
-        call self%calc_drho_ice_dT(state, drho_ice_dT)
+        call self%calc_drho_water_dt(state, drho_water_dT)
+        call self%calc_drho_ice_dt(state, drho_ice_dT)
         call FREEZING_SUCTION_SEGREGATION%evaluate_tangent(lf, Tf0_K, pressure, [0.0_real64], temperature_K, [1.0_real64], &
                                                            rho_water, [drho_water_dT], rho_ice, [drho_ice_dT], &
                                                            suction, dsuction)
@@ -332,8 +332,8 @@ contains
         call self%seg_state(state, temperature, pressure, temperature_K, rho_water, rho_ice, usable)
         if (.not. usable) return
         if (temperature > Tf0) return
-        call self%calc_drho_water_dP(state, drho_water_dP)
-        call self%calc_drho_ice_dP(state, drho_ice_dP)
+        call self%calc_drho_water_dp(state, drho_water_dP)
+        call self%calc_drho_ice_dp(state, drho_ice_dP)
         call FREEZING_SUCTION_SEGREGATION%evaluate_tangent(lf, Tf0_K, pressure, [1.0_real64], max(temperature_K, 1.0_real64), &
                                                            [0.0_real64], rho_water, [drho_water_dP], rho_ice, [drho_ice_dP], &
                                                            suction, dsuction)

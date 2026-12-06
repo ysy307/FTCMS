@@ -552,7 +552,7 @@ contains
 
         call state%set(pressure=-rho_g)
         conductivity = 0.0_real64
-        call hcf%calc_Kflh(state, conductivity)
+        call hcf%calc_kflh(state, conductivity)
 
         effective_saturation = (1.0_real64 + ALPHA1**N1)**(-M1)
         zeta = effective_saturation**(1.0_real64 / M1)
@@ -563,7 +563,7 @@ contains
         expected_conductivity = K_SAT * effective_saturation**L * beta_value**2
 
         call checks%check_true("HCF VG incomplete beta converged through bound model", converged)
-        call checks%check_close("HCF VG polymorphic calc_Kflh dispatch", conductivity, expected_conductivity, 2.0e-14_real64)
+        call checks%check_close("HCF VG polymorphic calc_kflh dispatch", conductivity, expected_conductivity, 2.0e-14_real64)
     end subroutine test_hcf_vg_dispatch
 
     subroutine test_hcf_thermal_conductivity(self, checks)
@@ -604,8 +604,8 @@ contains
 
         conductivity = 0.0_real64
         thermal_conductivity = 0.0_real64
-        call hcf%calc_Kflh(state, conductivity)
-        call hcf%calc_KlT(state, thermal_conductivity)
+        call hcf%calc_kflh(state, conductivity)
+        call hcf%calc_klt(state, thermal_conductivity)
 
         dgamma_dT = -0.1425_real64 - 4.76e-4_real64 * temperature
         call config%get_hcf_values(gain_factor=gain_factor)
@@ -998,13 +998,13 @@ contains
 
             call wrapper%calc_rho_water(state, values(1))
             call wrapper%calc_cp_water(state, values(2))
-            call wrapper%calc_drho_water_dT(state, values(3))
+            call wrapper%calc_drho_water_dt(state, values(3))
             call wrapper%calc_rho_ice(state, values(4))
             call wrapper%calc_cp_ice(state, values(5))
             call wrapper%calc_rho_vapor_saturation(state, values(6))
             call wrapper%calc_latent_heat(state, values(7))
-            call wrapper%calc_dcp_water_dT(state, values(8))
-            call wrapper%calc_dcp_water_dP(state, values(9))
+            call wrapper%calc_dcp_water_dt(state, values(8))
+            call wrapper%calc_dcp_water_dp(state, values(9))
         end subroutine read_properties
     end subroutine test_iapws_memo
 
@@ -1539,7 +1539,7 @@ contains
         call system_clock(clock_start)
         do i = 1, hcf_evaluations
             value = 0.0_real64
-            call hcf_closed%calc_Kflh(state, value)
+            call hcf_closed%calc_kflh(state, value)
             checksum = checksum + value
         end do
         call system_clock(clock_end)
@@ -1550,7 +1550,7 @@ contains
         call system_clock(clock_start)
         do i = 1, hcf_evaluations
             value = 0.0_real64
-            call hcf_beta%calc_Kflh(state, value)
+            call hcf_beta%calc_kflh(state, value)
             checksum = checksum + value
         end do
         call system_clock(clock_end)

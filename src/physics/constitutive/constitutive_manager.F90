@@ -49,12 +49,12 @@ module physics_constitutive_manager
         procedure, public :: project_ice_content
         procedure, public :: calc_conserved_target
         procedure, public :: solve_local_conserved_equilibrium
-        procedure, public :: calc_Kflh
-        procedure, public :: calc_KlT
-        procedure, public :: calc_cryo_head_dT
+        procedure, public :: calc_kflh
+        procedure, public :: calc_klt
+        procedure, public :: calc_cryo_head_dt
         procedure, public :: calc_freezing_level_set
-        procedure, public :: calc_Kvh
-        procedure, public :: calc_KvT
+        procedure, public :: calc_kvh
+        procedure, public :: calc_kvt
         procedure, public :: calc_lscheme_capacity
 
     end type type_constitutive_manager
@@ -233,8 +233,8 @@ contains
 
         call self%iapws_wrapper%calc_rho_water(state, density_water)
         if (present(tangent)) then
-            call self%iapws_wrapper%calc_drho_water_dP(state, tangent(tangent_pressure))
-            call self%iapws_wrapper%calc_drho_water_dT(state, tangent(tangent_temperature))
+            call self%iapws_wrapper%calc_drho_water_dp(state, tangent(tangent_pressure))
+            call self%iapws_wrapper%calc_drho_water_dt(state, tangent(tangent_temperature))
         end if
 
     end subroutine calc_density_water
@@ -249,8 +249,8 @@ contains
 
         call self%iapws_wrapper%calc_rho_ice(state, density_ice)
         if (present(tangent)) then
-            call self%iapws_wrapper%calc_drho_ice_dP(state, tangent(tangent_pressure))
-            call self%iapws_wrapper%calc_drho_ice_dT(state, tangent(tangent_temperature))
+            call self%iapws_wrapper%calc_drho_ice_dp(state, tangent(tangent_pressure))
+            call self%iapws_wrapper%calc_drho_ice_dt(state, tangent(tangent_temperature))
         end if
 
     end subroutine calc_density_ice
@@ -306,7 +306,7 @@ contains
         call self%iapws_wrapper%calc_cp_vapor(state, specific_heat_vapor)
         if (present(tangent)) then
             tangent(tangent_pressure) = 0.0_real64
-            call self%iapws_wrapper%calc_dcp_vapor_dT(state, tangent(tangent_temperature))
+            call self%iapws_wrapper%calc_dcp_vapor_dt(state, tangent(tangent_temperature))
         end if
 
     end subroutine calc_specific_heat_vapor
@@ -415,7 +415,7 @@ contains
             state, target_total_water, new_pressure, new_ice, converged)
     end subroutine solve_local_conserved_equilibrium
 
-    pure subroutine calc_Kflh(self, material_id, state, Kflh, log_tangent)
+    pure subroutine calc_kflh(self, material_id, state, Kflh, log_tangent)
         implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
@@ -424,28 +424,28 @@ contains
         !> \((\partial\ln K/\partial p_w,\partial\ln K/\partial T)\); overwritten on exit when present
         real(real64), intent(inout), optional :: log_tangent(2)
 
-        call self%models(self%materials_id_map(material_id))%calc_Kflh(state, Kflh, log_tangent)
-    end subroutine calc_Kflh
+        call self%models(self%materials_id_map(material_id))%calc_kflh(state, Kflh, log_tangent)
+    end subroutine calc_kflh
 
-    subroutine calc_KlT(self, material_id, state, KlT)
+    subroutine calc_klt(self, material_id, state, KlT)
         implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KlT
 
-        call self%models(self%materials_id_map(material_id))%calc_KlT(state, KlT)
-    end subroutine calc_KlT
+        call self%models(self%materials_id_map(material_id))%calc_klt(state, KlT)
+    end subroutine calc_klt
 
-    subroutine calc_cryo_head_dT(self, material_id, state, dh_dT)
+    subroutine calc_cryo_head_dt(self, material_id, state, dh_dT)
         implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dh_dT
 
-        call self%models(self%materials_id_map(material_id))%calc_cryo_head_dT(state, dh_dT)
-    end subroutine calc_cryo_head_dT
+        call self%models(self%materials_id_map(material_id))%calc_cryo_head_dt(state, dh_dT)
+    end subroutine calc_cryo_head_dt
 
     !> Freezing-interface level set consistent with calc_phase_split's own
     !> switch; see type_fusion%calc_freezing_level_set for the definition.
@@ -459,25 +459,25 @@ contains
         call self%models(self%materials_id_map(material_id))%calc_freezing_level_set(state, phi)
     end subroutine calc_freezing_level_set
 
-    subroutine calc_Kvh(self, material_id, state, Kvh)
+    subroutine calc_kvh(self, material_id, state, Kvh)
         implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kvh
 
-        call self%models(self%materials_id_map(material_id))%calc_Kvh(state, Kvh)
-    end subroutine calc_Kvh
+        call self%models(self%materials_id_map(material_id))%calc_kvh(state, Kvh)
+    end subroutine calc_kvh
 
-    subroutine calc_KvT(self, material_id, state, KvT)
+    subroutine calc_kvt(self, material_id, state, KvT)
         implicit none (type, external)
         class(type_constitutive_manager), intent(in) :: self
         integer(int32), intent(in) :: material_id
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KvT
 
-        call self%models(self%materials_id_map(material_id))%calc_KvT(state, KvT)
-    end subroutine calc_KvT
+        call self%models(self%materials_id_map(material_id))%calc_kvt(state, KvT)
+    end subroutine calc_kvt
 
     !> Keep the saturation pressure of a material's ice-free states of one porosity.
     subroutine hold_unfrozen_saturation(self, material_id, porosity)

@@ -35,7 +35,7 @@ module models_phase_change_manager
         procedure, public :: initialize
         procedure, public :: update_water_phases
         procedure, public :: project_ice_content
-        procedure, public :: calc_cryo_head_dT
+        procedure, public :: calc_cryo_head_dt
         procedure, public :: calc_freezing_level_set
         procedure, public :: calc_conserved_target
         procedure, public :: solve_local_conserved_equilibrium
@@ -205,14 +205,14 @@ contains
     !> Temperature sensitivity of the total-potential head, dh/dT [m/K],
     !> where h = -psi_eff/(rho_std g) drives the liquid Darcy flux. It is the
     !> consistent T-tangent of the cryosuction flux assembled into K_HT.
-    subroutine calc_cryo_head_dT(self, state, dh_dT)
+    subroutine calc_cryo_head_dt(self, state, dh_dT)
         implicit none (type, external)
         class(type_phase_manager), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: dh_dT
 
-        call self%fusion%calc_cryo_head_dT(state, dh_dT)
-    end subroutine calc_cryo_head_dT
+        call self%fusion%calc_cryo_head_dt(state, dh_dT)
+    end subroutine calc_cryo_head_dt
 
     !> Freezing-interface level set consistent with calc_phase_split's own
     !> switch; see type_fusion%calc_freezing_level_set for the definition.

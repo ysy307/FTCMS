@@ -24,7 +24,7 @@ contains
 
         integer(int32) :: i
 
-        call self%physics%calc_Kflh(material_id, state, K_flh, log_conductivity_tangent)
+        call self%physics%calc_kflh(material_id, state, K_flh, log_conductivity_tangent)
         call self%physics%calc_density_water(state, rho_w)
         coeff_D = K_flh / (rho_w * g)
 

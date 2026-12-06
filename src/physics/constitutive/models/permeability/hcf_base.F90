@@ -330,7 +330,7 @@ contains
 
     end subroutine calc_kflh_base_impedance_viscosity
 
-    module subroutine calc_klT_hcf(self, state, klT)
+    module subroutine calc_klt_hcf(self, state, klT)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
@@ -347,32 +347,32 @@ contains
         call self%calc_head(state, head)
 
         if (allocated(self%base)) then
-            call self%calc_Kflh(state, K_lh)
+            call self%calc_kflh(state, K_lh)
             dgamma_dT = -0.1425_real64 - 4.76e-4_real64 * temperature
             klT = K_lh * head * self%parameters%gain_factor * (dgamma_dT / gamma_0)
         else
             klT = 0.0_real64
         end if
 
-    end subroutine calc_klT_hcf
+    end subroutine calc_klt_hcf
 
-    module subroutine calc_Kvh_hcf(self, state, Kvh)
+    module subroutine calc_kvh_hcf(self, state, Kvh)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: Kvh
 
-        call self%vapor%calc_Kvh(state, Kvh)
+        call self%vapor%calc_kvh(state, Kvh)
 
-    end subroutine calc_Kvh_hcf
+    end subroutine calc_kvh_hcf
 
-    module subroutine calc_KvT_hcf(self, state, KvT)
+    module subroutine calc_kvt_hcf(self, state, KvT)
         implicit none (type, external)
         class(abst_hcf), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: KvT
 
-        call self%vapor%calc_KvT(state, KvT)
+        call self%vapor%calc_kvt(state, KvT)
 
-    end subroutine calc_KvT_hcf
+    end subroutine calc_kvt_hcf
 end submodule hcf_base

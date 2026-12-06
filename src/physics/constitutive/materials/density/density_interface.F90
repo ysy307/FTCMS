@@ -21,12 +21,12 @@ module materials_density
         procedure, public, pass(self) :: initialize => initialize_holder_dens
         procedure, public, pass(self) :: calc => calc_holder_dens
         procedure, public, pass(self) :: get_solid => get_solid_holder_dens
-        procedure, public, pass(self) :: calc_drho_water_dT => calc_drho_water_dT_holder_dens
-        procedure, public, pass(self) :: calc_drho_water_dP => calc_drho_water_dP_holder_dens
-        procedure, public, pass(self) :: calc_drho_ice_dT => calc_drho_ice_dT_holder_dens
-        procedure, public, pass(self) :: calc_drho_ice_dP => calc_drho_ice_dP_holder_dens
-        procedure, public, pass(self) :: calc_drho_vapor_dT => calc_drho_vapor_dT_holder_dens
-        procedure, public, pass(self) :: calc_drho_vapor_dP => calc_drho_vapor_dP_holder_dens
+        procedure, public, pass(self) :: calc_drho_water_dt => calc_drho_water_dt_holder_dens
+        procedure, public, pass(self) :: calc_drho_water_dp => calc_drho_water_dp_holder_dens
+        procedure, public, pass(self) :: calc_drho_ice_dt => calc_drho_ice_dt_holder_dens
+        procedure, public, pass(self) :: calc_drho_ice_dp => calc_drho_ice_dp_holder_dens
+        procedure, public, pass(self) :: calc_drho_vapor_dt => calc_drho_vapor_dt_holder_dens
+        procedure, public, pass(self) :: calc_drho_vapor_dp => calc_drho_vapor_dp_holder_dens
     end type holder_dens
 
     interface
@@ -180,64 +180,64 @@ contains
         call self%p%get_solid(solid)
     end subroutine get_solid_holder_dens
 
-    !> `calc_drho_water_dT` of the model this holder holds.
-    pure subroutine calc_drho_water_dT_holder_dens(self, state, deriv_density)
+    !> `calc_drho_water_dt` of the model this holder holds.
+    pure subroutine calc_drho_water_dt_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv_density
 
-        call self%p%calc_drho_water_dT(state, deriv_density)
-    end subroutine calc_drho_water_dT_holder_dens
+        call self%p%calc_drho_water_dt(state, deriv_density)
+    end subroutine calc_drho_water_dt_holder_dens
 
-    !> `calc_drho_water_dP` of the model this holder holds.
-    pure subroutine calc_drho_water_dP_holder_dens(self, state, deriv_density)
+    !> `calc_drho_water_dp` of the model this holder holds.
+    pure subroutine calc_drho_water_dp_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv_density
 
-        call self%p%calc_drho_water_dP(state, deriv_density)
-    end subroutine calc_drho_water_dP_holder_dens
+        call self%p%calc_drho_water_dp(state, deriv_density)
+    end subroutine calc_drho_water_dp_holder_dens
 
-    !> `calc_drho_ice_dT` of the model this holder holds.
-    pure subroutine calc_drho_ice_dT_holder_dens(self, state, deriv_density)
+    !> `calc_drho_ice_dt` of the model this holder holds.
+    pure subroutine calc_drho_ice_dt_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv_density
 
-        call self%p%calc_drho_ice_dT(state, deriv_density)
-    end subroutine calc_drho_ice_dT_holder_dens
+        call self%p%calc_drho_ice_dt(state, deriv_density)
+    end subroutine calc_drho_ice_dt_holder_dens
 
-    !> `calc_drho_ice_dP` of the model this holder holds.
-    pure subroutine calc_drho_ice_dP_holder_dens(self, state, deriv_density)
+    !> `calc_drho_ice_dp` of the model this holder holds.
+    pure subroutine calc_drho_ice_dp_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv_density
 
-        call self%p%calc_drho_ice_dP(state, deriv_density)
-    end subroutine calc_drho_ice_dP_holder_dens
+        call self%p%calc_drho_ice_dp(state, deriv_density)
+    end subroutine calc_drho_ice_dp_holder_dens
 
-    !> `calc_drho_vapor_dT` of the model this holder holds.
-    subroutine calc_drho_vapor_dT_holder_dens(self, state, deriv_density)
+    !> `calc_drho_vapor_dt` of the model this holder holds.
+    subroutine calc_drho_vapor_dt_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv_density
 
-        call self%p%calc_drho_vapor_dT(state, deriv_density)
-    end subroutine calc_drho_vapor_dT_holder_dens
+        call self%p%calc_drho_vapor_dt(state, deriv_density)
+    end subroutine calc_drho_vapor_dt_holder_dens
 
-    !> `calc_drho_vapor_dP` of the model this holder holds.
-    subroutine calc_drho_vapor_dP_holder_dens(self, state, deriv_density)
+    !> `calc_drho_vapor_dp` of the model this holder holds.
+    subroutine calc_drho_vapor_dp_holder_dens(self, state, deriv_density)
         implicit none (type, external)
         class(holder_dens), intent(in) :: self
         type(type_state), intent(in) :: state
         real(real64), intent(inout) :: deriv_density
 
-        call self%p%calc_drho_vapor_dP(state, deriv_density)
-    end subroutine calc_drho_vapor_dP_holder_dens
+        call self%p%calc_drho_vapor_dp(state, deriv_density)
+    end subroutine calc_drho_vapor_dp_holder_dens
 
 end module materials_density

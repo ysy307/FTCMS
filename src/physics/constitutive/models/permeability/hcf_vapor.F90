@@ -71,7 +71,7 @@ contains
 
     end subroutine calc_enhancement_factor_vapor
 
-    module subroutine calc_Kvh_vapor(self, state, Kvh)
+    module subroutine calc_kvh_vapor(self, state, Kvh)
         implicit none (type, external)
         class(type_hcf_vapor), intent(in) :: self
         !> `Temperature`, `Pressure`, `Air_content`, `Porosity`, `Relative_humidity`
@@ -102,9 +102,9 @@ contains
         Dv = Da * tau
         Kvh = Dv * rho_vapor_sat * Mw * g * rh / (Rg * (TtoK + temperature) * rho_water)
 
-    end subroutine calc_Kvh_vapor
+    end subroutine calc_kvh_vapor
 
-    module subroutine calc_KvT_vapor(self, state, KvT)
+    module subroutine calc_kvt_vapor(self, state, KvT)
         implicit none (type, external)
         class(type_hcf_vapor), intent(in) :: self
         !> `Temperature`, `Pressure`, `Air_content`, `Porosity`, `Water_content`, `Relative_humidity`, `Mass_fraction_clay`
@@ -134,11 +134,11 @@ contains
         call self%calc_enhancement_factor(water_content, porosity, &
                                           mass_fraction_clay, eta)
         call self%calc_rho_water(state, rho_water)
-        call self%calc_drho_vapor_saturation_dT(state, drho_vapor_sat_dT)
+        call self%calc_drho_vapor_saturation_dt(state, drho_vapor_sat_dT)
 
         Dv = Da * tau * eta
         KvT = Dv * rh * drho_vapor_sat_dT / rho_water
 
-    end subroutine calc_KvT_vapor
+    end subroutine calc_kvt_vapor
 
 end submodule hcf_vapor

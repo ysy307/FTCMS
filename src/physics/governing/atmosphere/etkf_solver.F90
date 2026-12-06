@@ -114,7 +114,7 @@ contains
         call ensemble%compute_anomalies(mean_state, Af)
 
         ! Observation operator H (n_obs x n_state)
-        call obs_manager%build_H(mean_state, H_mat)
+        call obs_manager%build_h(mean_state, H_mat)
 
         ! Af_Y = H * Af  (n_obs x n_ens)
         allocate (Af_Y(n_obs_loc, n_ens))
