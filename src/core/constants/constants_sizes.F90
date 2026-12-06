@@ -4,8 +4,9 @@ module core_constants_sizes
     implicit none (type, external)
     private
 
-    !> The weak form is solved in the two intrinsic coordinates of the analysis plane.
-    integer(int32), parameter, public :: PLANE_DIMENSION = 2
+    !> Components of a vector or tensor shared between layers; those past the dimension
+    !> of the cells are zero.
+    integer(int32), parameter, public :: MAX_DIMENSION = 3
     !> How many numbers one boundary condition's data carries at one time.
     integer(int32), parameter, public :: BC_DATA_SIZE = 5
     !> How many (equation, boundary) pairs one run may register.

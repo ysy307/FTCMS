@@ -18,8 +18,6 @@ module domain_mesh_plex
             VecGetArrayRead, VecRestoreArrayRead
     use :: core_parallel_mpi, only: type_communicator
     use :: core_interop_petscplex, only: create_plex_from_cells, refine_plex
-    use :: module_core, only:COMP_TYPES
-    use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XZ_2D
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
     private
@@ -45,13 +43,12 @@ contains
 
     !> Read a Gmsh file and distribute it. PETSc chooses the partition and keeps
     !> the physical groups as the "Cell Sets" and "Face Sets" labels.
-    subroutine load_mesh_plex(self, file_name, computation_type)
+    subroutine load_mesh_plex(self, file_name, axes)
         implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
         character(*), intent(in) :: file_name
-        !> `COMP_TYPES` id of the analysis; a 2D analysis gets its plane's two
-        !> coordinates as an intrinsic two-dimensional mesh.
-        integer(int32), intent(in) :: computation_type
+        !> Which of the file's x, y and z the analysis is in, one per dimension of its cells.
+        integer(int32), intent(in) :: axes(:)
 
         PetscErrorCode :: ierr
         PetscBool :: ready, spacedim_given
@@ -94,7 +91,7 @@ contains
         ! shared node set to solve on, and is refused rather than bent into one.
         call reject_unsupported_coordinates(self, file_name)
 
-        call convert_to_plane(self, computation_type)
+        call convert_to_axes(self, axes)
         call refine_mesh(self)
         call distribute_mesh(self)
 
@@ -184,87 +181,73 @@ contains
         call check_status(ierr, "PETSc rejected the partitioner options")
     end subroutine choose_partitioner
 
-    !> Rebuild a surface mesh read in three coordinates as an intrinsic 2D mesh.
+    !> Rebuild a surface or a line read in three coordinates as a mesh in its own coordinates.
     !>
-    !> A 2D analysis is meshed in its own plane (x-y or x-z) and read with all
-    !> three coordinates, so that an x-z mesh keeps its vertical coordinate. The
-    !> discretisation needs a mesh whose coordinate dimension is its dimension:
-    !> this keeps the plane's two coordinates, orients every cell
-    !> counterclockwise in them, and carries "Cell Sets", "Face Sets" and
-    !> "Vertex Sets" over. The mesh is still serial here, before distribution,
-    !> so the cell list is built on the rank that read the file.
+    !> A 2D analysis is meshed in its own plane (x-y or x-z), a 1D one along one
+    !> axis, and read with all three coordinates, so that an x-z mesh keeps its
+    !> vertical coordinate. The discretisation needs a mesh whose coordinate
+    !> dimension is its dimension: this keeps the analysis' coordinates, orients
+    !> every cell counterclockwise in a plane and along the axis on a line, and
+    !> carries "Cell Sets", "Face Sets" and "Vertex Sets" over. The mesh is still
+    !> serial here, before distribution, so the cell list is built on the rank
+    !> that read the file.
     !>
-    !> Leaves a 3D analysis and an already planar mesh untouched. Fails by
-    !> `error stop` on vertices off the plane, a cell that is neither a triangle nor
-    !> a quadrilateral, a cell of no area, or a failing PETSc call.
-    subroutine convert_to_plane(self, computation_type)
+    !> Leaves a 3D analysis and a mesh already in its own coordinates untouched.
+    !> Fails by `error stop` on a mesh of another dimension than its analysis,
+    !> vertices off its plane or axis, a cell that is neither a segment, a
+    !> triangle nor a quadrilateral, a cell of no size, or a failing PETSc call.
+    subroutine convert_to_axes(self, axes)
         implicit none (type, external)
         class(type_mesh_plex), intent(inout) :: self
-        integer(int32), intent(in) :: computation_type
+        !> Which of the file's x, y and z the analysis is in
+        integer(int32), intent(in) :: axes(:)
 
-        DM :: plane
+        DM :: rebuilt
         PetscInt, allocatable :: cell_vertices(:), corners(:), numbers(:)
-        PetscReal, allocatable :: points(:)
+        PetscReal, allocatable :: xyz(:, :), points(:)
         PetscInt :: dimension, coordinate_dimension, v_start, v_end, new_v_start, new_v_end
         PetscErrorCode :: ierr
-        integer(int32) :: axes(2), dropped
-        type(c_ptr) :: plane_handle
+        type(c_ptr) :: rebuilt_handle
         integer(c_int) :: cerr
 
         call DMGetDimension(self%dm, dimension, ierr)
         call check_status(ierr, "PETSc could not report the mesh dimension")
         call DMGetCoordinateDim(self%dm, coordinate_dimension, ierr)
         call check_status(ierr, "PETSc could not report the coordinate dimension")
-        if (dimension /= 2 .or. coordinate_dimension /= 3) return
+        if (dimension /= size(axes)) error stop "The mesh is not of the dimension of its analysis"
+        if (coordinate_dimension == dimension) return
 
-        select case (computation_type)
-        case (COMP_TYPES_XY_2D)
-            axes = [1, 2]
-            dropped = 3
-        case (COMP_TYPES_XZ_2D)
-            axes = [1, 3]
-            dropped = 2
-        case default
-            error stop "A surface mesh needs a two-dimensional computation type"
-        end select
-
-        call read_plane_points(self%dm, axes, dropped, points)
+        call read_coordinates(self%dm, xyz)
+        call keep_axes(xyz, axes, points)
         call list_cells(self%dm, points, corners, cell_vertices, numbers)
         call DMPlexGetDepthStratum(self%dm, 0, v_start, v_end, ierr)
         call check_status(ierr, "PETSc could not report the mesh vertices")
-        call create_plex_from_cells(2_c_int, corners, cell_vertices(:sum(corners)), 2_c_int, int(v_end - v_start, c_int), &
-                                    points, plane_handle, cerr)
-        call check_status(cerr, "PETSc could not rebuild the mesh in its plane")
-        plane%v = transfer(plane_handle, plane%v)
-        call DMPlexGetDepthStratum(plane, 0, new_v_start, new_v_end, ierr)
+        call create_plex_from_cells(dimension, corners, cell_vertices(:sum(corners)), dimension, v_end - v_start, points, &
+                                    rebuilt_handle, cerr)
+        call check_status(cerr, "PETSc could not rebuild the mesh in its own coordinates")
+        rebuilt%v = transfer(rebuilt_handle, rebuilt%v)
+        call DMPlexGetDepthStratum(rebuilt, 0, new_v_start, new_v_end, ierr)
         call check_status(ierr, "PETSc could not report the vertices of the rebuilt mesh")
         if (new_v_end - new_v_start /= v_end - v_start) error stop "The rebuilt mesh does not have the file's vertices"
 
-        call carry_labels(self%dm, plane, numbers, new_v_start - v_start)
+        call carry_labels(self%dm, rebuilt, dimension, numbers, new_v_start - v_start)
         call DMDestroy(self%dm, ierr)
         call check_status(ierr, "PETSc could not release the mesh as read")
-        self%dm = plane
-    end subroutine convert_to_plane
+        self%dm = rebuilt
+    end subroutine convert_to_axes
 
-    !> The plane's two coordinates of every vertex, once the dropped coordinate
-    !> is found to be the same on all of them.
-    subroutine read_plane_points(dm, axes, dropped, points)
+    !> The three coordinates of every vertex.
+    subroutine read_coordinates(dm, xyz)
         implicit none (type, external)
         DM, intent(in) :: dm
-        !> The plane's coordinates among the three read
-        integer(int32), intent(in) :: axes(2)
-        !> The coordinate that must not vary
-        integer(int32), intent(in) :: dropped
-        !> The two coordinates of vertex k, counted from 0, at 2k+1 and 2k+2
-        PetscReal, allocatable, intent(inout) :: points(:)
+        !> The coordinates of vertex k, counted from 0, at (:, k + 1)
+        PetscReal, allocatable, intent(inout) :: xyz(:, :)
 
         Vec :: coordinates
         PetscSection :: coordinate_section
-        PetscScalar, pointer :: xyz(:)
+        PetscScalar, pointer :: values(:)
         PetscInt :: v_start, v_end, point, offset
         PetscErrorCode :: ierr
-        integer(int32) :: k
-        real(real64) :: reference, extent
 
         call DMPlexGetDepthStratum(dm, 0, v_start, v_end, ierr)
         call check_status(ierr, "PETSc could not report the mesh vertices")
@@ -273,37 +256,49 @@ contains
         call DMGetCoordinateSection(dm, coordinate_section, ierr)
         call check_status(ierr, "PETSc could not report where the mesh keeps its coordinates")
 
-        allocate (points(max(1, 2*(v_end - v_start))))
-        reference = 0.0_real64
-        extent = 0.0_real64
-        call VecGetArrayRead(coordinates, xyz, ierr)
+        allocate (xyz(3, v_end - v_start))
+        call VecGetArrayRead(coordinates, values, ierr)
         if (ierr /= 0) error stop "PETSc could not read the mesh coordinates"
         do point = v_start, v_end - 1
             call PetscSectionGetOffset(coordinate_section, point, offset, ierr)
             call check_status(ierr, "PETSc could not locate a vertex coordinate")
-            k = point - v_start
-            points(2*k + 1) = xyz(offset + axes(1))
-            points(2*k + 2) = xyz(offset + axes(2))
-            if (point == v_start) reference = xyz(offset + dropped)
-            extent = max(extent, abs(xyz(offset + axes(1))), abs(xyz(offset + axes(2))))
+            xyz(:, point - v_start + 1) = values(offset + 1:offset + 3)
         end do
-        do point = v_start, v_end - 1
-            call PetscSectionGetOffset(coordinate_section, point, offset, ierr)
-            call check_status(ierr, "PETSc could not locate a vertex coordinate")
-            if (abs(xyz(offset + dropped) - reference) > 1.0e-9_real64*max(extent, 1.0_real64)) then
-                error stop "The mesh has vertices off the plane of its computation type"
+        call VecRestoreArrayRead(coordinates, values, ierr)
+        call check_status(ierr, "PETSc could not release the mesh coordinates")
+    end subroutine read_coordinates
+
+    !> The coordinates of the vertices along `axes`, once every other one is
+    !> found to be the same on all of them.
+    subroutine keep_axes(xyz, axes, points)
+        implicit none (type, external)
+        !> The three coordinates of each vertex, as `read_coordinates` gives them
+        PetscReal, intent(in) :: xyz(:, :)
+        !> The coordinates kept among the three read
+        integer(int32), intent(in) :: axes(:)
+        !> The kept coordinates of vertex k, counted from 0, from size(axes)*k + 1 on
+        PetscReal, allocatable, intent(inout) :: points(:)
+
+        integer(int32) :: k
+        real(real64) :: extent
+
+        extent = max(maxval(abs(xyz(axes, :))), 1.0_real64)
+        do k = 1, size(xyz, 1, kind=int32)
+            if (any(axes == k) .or. size(xyz, 2) == 0) cycle
+            if (any(abs(xyz(k, :) - xyz(k, 1)) > 1.0e-9_real64*extent)) then
+                error stop "The mesh has vertices off the plane or axis of its analysis"
             end if
         end do
-        call VecRestoreArrayRead(coordinates, xyz, ierr)
-        call check_status(ierr, "PETSc could not release the mesh coordinates")
-    end subroutine read_plane_points
+        allocate (points, source=[xyz(axes, :)])
+    end subroutine keep_axes
 
-    !> The cells as lists of their vertices, counterclockwise in the plane:
-    !> the triangles, then the quadrilaterals, each in the file's order.
+    !> The cells as lists of their vertices, along the axis or counterclockwise in
+    !> the plane: the segments, the triangles, then the quadrilaterals, each in the
+    !> file's order.
     subroutine list_cells(dm, points, corners, cell_vertices, numbers)
         implicit none (type, external)
         DM, intent(in) :: dm
-        !> The plane's coordinates of the vertices, as `read_plane_points` gives them
+        !> The kept coordinates of the vertices, as `keep_axes` gives them
         PetscReal, intent(in) :: points(:)
         !> Number of vertices of each listed cell
         PetscInt, allocatable, intent(inout) :: corners(:)
@@ -324,11 +319,13 @@ contains
         filled = 0
         placed = 0
         ! Cells of one shape follow each other, in the file's order.
-        do sides = 3, 4
+        do sides = 2, 4
             do point = c_start, c_end - 1
                 call DMPlexGetConeSize(dm, point, cone_size, ierr)
                 call check_status(ierr, "PETSc could not read a cell cone")
-                if (cone_size /= 3 .and. cone_size /= 4) error stop "The mesh has cells of neither three nor four edges"
+                if (cone_size < 2 .or. cone_size > 4) then
+                    error stop "The mesh has cells other than segments, triangles and quadrilaterals"
+                end if
                 if (cone_size /= sides) cycle
                 call order_cell_vertices(dm, point, v_start, points, listed(1:cone_size))
                 numbers(point) = placed
@@ -340,10 +337,11 @@ contains
         end do
     end subroutine list_cells
 
-    !> The vertices of one cell, counted from the first vertex of the mesh, in
-    !> cyclic order and counterclockwise in the plane.
+    !> The vertices of one cell, counted from the first vertex of the mesh: those
+    !> of a segment along the axis, those of a polygon in cyclic order and
+    !> counterclockwise in the plane.
     !>
-    !> Chains the cell's edges through their shared vertices, so the vertices
+    !> Chains a polygon's edges through their shared vertices, so the vertices
     !> come out in cyclic order without relying on how the closure or the edge
     !> orientations are ordered.
     subroutine order_cell_vertices(dm, cell, v_start, points, listed)
@@ -352,7 +350,7 @@ contains
         PetscInt, intent(in) :: cell
         !> The first vertex of the mesh
         PetscInt, intent(in) :: v_start
-        !> The plane's coordinates of the vertices, as `read_plane_points` gives them
+        !> The kept coordinates of the vertices, as `keep_axes` gives them
         PetscReal, intent(in) :: points(:)
         !> One entry for each edge of the cell
         integer(int32), intent(inout) :: listed(:)
@@ -365,6 +363,15 @@ contains
         found = size(listed)
         call DMPlexGetCone(dm, cell, cone, ierr)
         if (ierr /= 0) error stop "PETSc could not read a cell cone"
+        if (found == 2) then
+            ! A segment's cone is its two vertices.
+            listed = cone(1:2) - v_start
+            call DMPlexRestoreCone(dm, cell, cone, ierr)
+            call check_status(ierr, "PETSc could not release a cell cone")
+            if (points(listed(1) + 1) == points(listed(2) + 1)) error stop "The mesh has a cell of no length on its axis"
+            if (points(listed(1) + 1) > points(listed(2) + 1)) listed = listed(2:1:-1)
+            return
+        end if
         do k = 1, found
             call DMPlexGetCone(dm, cone(k), edge, ierr)
             if (ierr /= 0) error stop "PETSc could not read an edge of a cell"
@@ -420,12 +427,14 @@ contains
     !>
     !> Only the rank that read the file has labels; the others must still agree
     !> on which exist.
-    subroutine carry_labels(dm, plane, numbers, vertex_shift)
+    subroutine carry_labels(dm, plane, dimension, numbers, vertex_shift)
         implicit none (type, external)
         !> The mesh as read
         DM, intent(in) :: dm
         !> The rebuilt mesh
         DM, intent(inout) :: plane
+        !> Of the cells: the faces of a line are its vertices
+        PetscInt, intent(in) :: dimension
         !> Where each cell of the mesh as read is in the rebuilt one
         PetscInt, allocatable, intent(in) :: numbers(:)
         !> How far the rebuilt mesh moves the vertex numbers
@@ -452,7 +461,11 @@ contains
             case (1)
                 call carry_cell_label(dm, plane, trim(LABELS(l)), numbers)
             case (2)
-                call carry_face_label(dm, plane, trim(LABELS(l)), vertex_shift)
+                if (dimension == 1) then
+                    call carry_vertex_label(dm, plane, trim(LABELS(l)), vertex_shift)
+                else
+                    call carry_face_label(dm, plane, trim(LABELS(l)), vertex_shift)
+                end if
             case (3)
                 call carry_vertex_label(dm, plane, trim(LABELS(l)), vertex_shift)
             end select

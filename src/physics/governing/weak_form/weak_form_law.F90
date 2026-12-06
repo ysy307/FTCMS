@@ -39,12 +39,11 @@ contains
     end procedure set_jump
 
     module procedure set_layout
-        integer(int32), parameter :: COMPONENTS(MAX_LAW_FIELDS) = [1_int32, PLANE_DIMENSION, PLANE_DIMENSION, 1_int32, &
-                                                                   1_int32, 1_int32, PLANE_DIMENSION, PLANE_DIMENSION, &
-                                                                   1_int32, 1_int32]
-        integer(int32) :: fields(MAX_LAW_FIELDS), first(MAX_LAW_FIELDS), k, offset
+        integer(int32) :: components(MAX_LAW_FIELDS), fields(MAX_LAW_FIELDS), first(MAX_LAW_FIELDS), k, offset
         logical :: carried
 
+        self%dimension = dimension
+        components = [1_int32, dimension, dimension, 1_int32, 1_int32, 1_int32, dimension, dimension, 1_int32, 1_int32]
         ! The components of a point are numbered field by field in the section's order.
         fields = [heat_fields, water_fields]
         first = 0
@@ -53,7 +52,7 @@ contains
             if (count(fields == k) > 1) error stop "Two fields of the layout share a number"
             if (.not. any(fields == k)) cycle
             first(findloc(fields, k, dim=1)) = offset
-            offset = offset + COMPONENTS(findloc(fields, k, dim=1))
+            offset = offset + components(findloc(fields, k, dim=1))
         end do
         if (any(fields >= 0 .and. first == 0)) error stop "The fields of the layout are not numbered from zero"
         self%field_offset(:) = 0
@@ -151,12 +150,13 @@ contains
         real(real64), intent(in) :: a(:)
         type(type_point_state), intent(inout) :: state
 
-        integer(int32) :: law, d
+        integer(int32) :: law, d, n
 
+        n = self%dimension
         state%cell = cell
         state%point = point
         state%slot = nint(a(A_MATERIAL), int32)
-        state%inverse_mobility = a(A_INVERSE_MOBILITY:A_INVERSE_MOBILITY + PLANE_DIMENSION*PLANE_DIMENSION - 1)
+        state%inverse_mobility = a(A_INVERSE_MOBILITY:A_MATERIAL - 1)
         state%source = a(A_SOURCE)
         state%temperature = self%fixed_temperature
         state%pressure = self%fixed_pressure
@@ -178,19 +178,19 @@ contains
             associate (form => self%forms(law))
                 if (form%potential == 0) cycle
                 if (form%flux == 0) then
-                    state%gradients(:, law) = form%potential_scale*u_x(:, form%potential)
+                    state%gradients(:n, law) = form%potential_scale*u_x(:, form%potential)
                     ! Cell values have no gradient of their own: one that is an unknown reconstructs their faces.
                     if (form%gradient > 0) then
-                        state%drivers(:, law) = form%gradient_scale*u(form%gradient:form%gradient + PLANE_DIMENSION - 1)
+                        state%drivers(:n, law) = form%gradient_scale*u(form%gradient:form%gradient + n - 1)
                     end if
                     cycle
                 end if
-                state%fluxes(:, law) = form%flux_scale*u(form%flux:form%flux + PLANE_DIMENSION - 1)
-                do d = 1, PLANE_DIMENSION
+                state%fluxes(:n, law) = form%flux_scale*u(form%flux:form%flux + n - 1)
+                do d = 1, n
                     state%divergences(law) = state%divergences(law) + form%flux_scale*u_x(d, form%flux + d - 1)
                 end do
                 if (form%gradient == 0) cycle
-                state%drivers(:, law) = form%gradient_scale*u(form%gradient:form%gradient + PLANE_DIMENSION - 1)
+                state%drivers(:n, law) = form%gradient_scale*u(form%gradient:form%gradient + n - 1)
                 if (law == tangent_temperature) state%gradients(:, law) = state%drivers(:, law)
             end associate
         end do
@@ -227,7 +227,7 @@ contains
                 values%potential_slopes(tangent_temperature) = 1.0_real64
                 values%coefficient_slopes = state%slopes(:, CLOSURE_THERMAL)/values%coefficient
                 values%tensor = 0.0_real64
-                do d = 1, PLANE_DIMENSION
+                do d = 1, self%dimension
                     values%tensor(d, d) = 1.0_real64
                 end do
                 values%body = 0.0_real64
@@ -238,16 +238,16 @@ contains
                 values%coefficient_slopes = state%slopes(:, CLOSURE_CONDUCTIVITY)
                 if (form%flux > 0 .and. form%gradient == 0) then
                     ! Row major, and symmetric.
-                    values%tensor = reshape(state%inverse_mobility, [PLANE_DIMENSION, PLANE_DIMENSION])
+                    values%tensor = reshape(state%inverse_mobility, [MAX_DIMENSION, MAX_DIMENSION])
                 else
-                    values%tensor = mobility_of(state%inverse_mobility)
+                    values%tensor = mobility_of(state%inverse_mobility, self%dimension)
                 end if
                 values%body = self%density*self%gravity
             end if
             if (form%gradient > 0) then
                 values%driver = state%drivers(:, law)
             else
-                values%driver = apply_tensor(state%gradients, values%potential_slopes) - values%body
+                values%driver = matmul(state%gradients, values%potential_slopes) - values%body
             end if
         end associate
     end subroutine compute_point_law
@@ -297,22 +297,22 @@ contains
         real(real64), intent(inout) :: f1(:, :)
 
         type(type_point_law) :: values
-        real(real64) :: resistance(PLANE_DIMENSION)
+        real(real64) :: resistance(MAX_DIMENSION), conducted(MAX_DIMENSION)
         integer(int32) :: c
 
-        associate (form => self%forms(law))
+        associate (form => self%forms(law), n => self%dimension)
             f0(form%potential) = f0(form%potential) + (read_rate(law, state, rate) + state%divergences(law))*form%row_scale
             if ((form%nodal .and. form%flux == 0) .or. form%jump == JUMP_TWO_POINT) then
                 ! The gradient of cell values: its mass here, what its faces give it in `weak_form_jump`.
                 if (form%gradient > 0) then
-                    f0(form%gradient:form%gradient + PLANE_DIMENSION - 1) = state%drivers(:, law)/form%potential_scale
+                    f0(form%gradient:form%gradient + n - 1) = state%drivers(:n, law)/form%potential_scale
                 end if
                 return
             end if
             call self%compute_point_law(law, state, values)
             if (form%flux == 0) then
-                f1(:, form%potential) = f1(:, form%potential) &
-                                        + values%coefficient*form%row_scale*apply_tensor(values%tensor, values%driver)
+                conducted = apply_tensor(values%tensor, values%driver)
+                f1(:, form%potential) = f1(:, form%potential) + values%coefficient*form%row_scale*conducted(:n)
                 return
             end if
             if (form%gradient == 0) then
@@ -321,10 +321,11 @@ contains
                 if (.not. form%nodal) resistance = apply_tensor(values%tensor/values%coefficient, state%fluxes(:, law))
             else
                 resistance = -values%driver
-                f0(form%gradient:form%gradient + PLANE_DIMENSION - 1) = &
-                    (state%fluxes(:, law) + values%coefficient*apply_tensor(values%tensor, values%driver))/form%flux_scale
+                conducted = apply_tensor(values%tensor, values%driver)
+                f0(form%gradient:form%gradient + n - 1) = (state%fluxes(:n, law) + values%coefficient*conducted(:n)) &
+                                                          /form%flux_scale
             end if
-            do c = 1, PLANE_DIMENSION
+            do c = 1, n
                 f0(form%flux + c - 1) = (resistance(c) - values%body(c))/form%potential_scale
                 f1(c, form%flux + c - 1) = -values%potential/form%potential_scale
             end do
@@ -356,7 +357,7 @@ contains
             end if
             if ((form%nodal .and. form%flux == 0) .or. form%jump == JUMP_TWO_POINT) then
                 if (form%gradient == 0) return
-                do d = 1, PLANE_DIMENSION
+                do d = 1, self%dimension
                     g0(form%gradient + d - 1, form%gradient + d - 1) = form%gradient_scale/form%potential_scale
                 end do
                 return
@@ -382,10 +383,10 @@ contains
         real(real64), intent(inout) :: g2(:, :, :)
 
         ! What the coefficient's slopes multiply, in the gradient rows.
-        real(real64) :: response(PLANE_DIMENSION)
+        real(real64) :: response(MAX_DIMENSION)
         integer(int32) :: w, d, j
 
-        associate (form => self%forms(law))
+        associate (form => self%forms(law), n => self%dimension)
             if (form%gradient == 0) then
                 ! A nodal law has its resistance at the vertices.
                 if (.not. form%nodal) call add_resistance_slopes(self, law, state, values, g0)
@@ -394,24 +395,24 @@ contains
                 do w = 1, size(self%forms, kind=int32)
                     j = self%forms(w)%potential
                     if (j == 0) cycle
-                    g0(form%gradient:form%gradient + PLANE_DIMENSION - 1, j) = &
-                        values%coefficient_slopes(w)*self%forms(w)%potential_scale*response
+                    g0(form%gradient:form%gradient + n - 1, j) = &
+                        values%coefficient_slopes(w)*self%forms(w)%potential_scale*response(:n)
                 end do
             end if
             do w = 1, size(self%forms, kind=int32)
                 j = self%forms(w)%potential
                 if (j == 0) cycle
-                do d = 1, PLANE_DIMENSION
+                do d = 1, n
                     g2(d, form%flux + d - 1, j) = -values%potential_slopes(w)*self%forms(w)%potential_scale/form%potential_scale
                 end do
             end do
-            do d = 1, PLANE_DIMENSION
+            do d = 1, n
                 g1(d, form%potential, form%flux + d - 1) = form%flux_scale*form%row_scale
                 if (form%gradient > 0) then
                     g0(form%flux + d - 1, form%gradient + d - 1) = -form%gradient_scale/form%potential_scale
                     g0(form%gradient + d - 1, form%flux + d - 1) = 1.0_real64
-                    g0(form%gradient:form%gradient + PLANE_DIMENSION - 1, form%gradient + d - 1) = &
-                        values%tensor(:, d)*values%coefficient*form%gradient_scale/form%flux_scale
+                    g0(form%gradient:form%gradient + n - 1, form%gradient + d - 1) = &
+                        values%tensor(:n, d)*values%coefficient*form%gradient_scale/form%flux_scale
                 end if
             end do
         end associate
@@ -431,19 +432,20 @@ contains
         real(real64), intent(inout) :: g2(:, :, :)
         real(real64), intent(inout) :: g3(:, :, :, :)
 
-        real(real64) :: change(PLANE_DIMENSION), weight
+        real(real64) :: change(MAX_DIMENSION), weight
         integer(int32) :: w, j
 
-        associate (form => self%forms(law))
+        associate (form => self%forms(law), n => self%dimension)
             weight = values%coefficient*form%row_scale
             do w = 1, size(self%forms, kind=int32)
                 j = self%forms(w)%potential
                 if (j == 0) cycle
                 change = values%coefficient_slopes(w)*apply_tensor(values%tensor, values%driver)
                 if (law == tangent_pressure) change = change + apply_tensor(values%tensor, state%curvatures(:, w))
-                g2(:, form%potential, j) = g2(:, form%potential, j) + weight*self%forms(w)%potential_scale*change
+                g2(:, form%potential, j) = g2(:, form%potential, j) + weight*self%forms(w)%potential_scale*change(:n)
                 if (abs(values%potential_slopes(w)) <= 0.0_real64) cycle
-                call add_gradient_slope(self, w, state, weight*values%potential_slopes(w)*values%tensor, form%potential, g2, g3)
+                call add_gradient_slope(self, w, state, weight*values%potential_slopes(w)*values%tensor(:n, :n), form%potential, &
+                                        g2, g3)
             end do
         end associate
     end subroutine add_lagrange_row
@@ -455,7 +457,8 @@ contains
         !> The law whose potential is \(v\).
         integer(int32), intent(in) :: w
         type(type_point_state), intent(in) :: state
-        real(real64), intent(in) :: slope(PLANE_DIMENSION, PLANE_DIMENSION)
+        !> At (:, d) for \((\nabla v)_d\), as PETSc numbers the axes.
+        real(real64), intent(in) :: slope(:, :)
         integer(int32), intent(in) :: row
         real(real64), intent(inout) :: g2(:, :, :)
         real(real64), intent(inout) :: g3(:, :, :, :)
@@ -468,13 +471,13 @@ contains
             g3(:, :, row, gradient%component) = g3(:, :, row, gradient%component) + gradient%weight*slope
             return
         end if
-        do d = 1, PLANE_DIMENSION
+        do d = 1, self%dimension
             g2(:, row, gradient%component + d - 1) = g2(:, row, gradient%component + d - 1) + gradient%weight*slope(:, d)
         end do
         do x = 1, size(self%forms, kind=int32)
             if (self%forms(x)%potential == 0) cycle
             g2(:, row, self%forms(x)%potential) = g2(:, row, self%forms(x)%potential) &
-                                                  + apply_tensor(slope, gradient%values(:, x))
+                                                  + matmul(slope, gradient%values(:self%dimension, x))
         end do
     end subroutine add_gradient_slope
 

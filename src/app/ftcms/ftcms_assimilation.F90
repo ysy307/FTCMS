@@ -142,13 +142,13 @@ contains
 
         PetscReal :: area, centroid(3), normal(3)
         PetscErrorCode :: ierr
-        real(c_double) :: plane(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1), values(PLANE_DIMENSION, 1)
+        real(c_double) :: plane(self%dimension, 1), reference(self%dimension, 1), values(self%dimension, 1)
         real(c_double) :: divergence(1)
         integer(c_int) :: cerr
 
         call DMPlexComputeCellGeometryFVM(self%dm, facet, area, centroid, normal, ierr)
         call check_status(ierr, "PETSc could not measure a surface facet")
-        plane(:, 1) = real(centroid(1:PLANE_DIMENSION), c_double)
+        plane(:, 1) = real(centroid(1:self%dimension), c_double)
         call probe%compute_reference_coordinates(int(cell, c_int), plane, reference, cerr)
         call check_status(cerr, "PETSc could not locate a surface facet in its cell")
         call probe%evaluate_cell(solution, int(self%temperature_field, c_int), int(cell, c_int), &

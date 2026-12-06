@@ -251,7 +251,7 @@ module core_interop_petscfe_assembly
             integer(c_int) :: ierr
         end function ftcms_assembly_face_fields
 
-        function ftcms_assembly_face_unknowns(dm, face, field, count, positions, rows, ends) &
+        function ftcms_assembly_face_unknowns(dm, face, field, count, positions, rows, num_corners, corners) &
             bind(c, name="ftcms_assembly_face_unknowns") result(ierr)
             import :: c_double, c_int, c_ptr
             implicit none (type, external)
@@ -261,7 +261,8 @@ module core_interop_petscfe_assembly
             integer(c_int), intent(inout) :: count
             integer(c_int), intent(inout) :: positions(*)
             integer(c_int), intent(inout) :: rows(*)
-            real(c_double), intent(inout) :: ends(*)
+            integer(c_int), intent(inout) :: num_corners
+            real(c_double), intent(inout) :: corners(*)
             integer(c_int) :: ierr
         end function ftcms_assembly_face_unknowns
 
@@ -764,8 +765,8 @@ contains
     end subroutine get_face_fields
 
     !> The unknowns of one face field on one face, values at points spaced evenly
-    !> from the first end to the second, and the ends.
-    subroutine get_face_unknowns(self, dm, face, field, count, positions, rows, ends, ierr)
+    !> on it, and its corners.
+    subroutine get_face_unknowns(self, dm, face, field, count, positions, rows, num_corners, corners, ierr)
         implicit none (type, external)
         class(type_petscfe_assembly), intent(in) :: self
         !> The DM, as its C handle.
@@ -778,13 +779,14 @@ contains
         integer(c_int), intent(inout) :: count
         !> Positions in a local vector, from one, and matrix rows; as long as the most a face may have.
         integer(c_int), intent(inout), contiguous :: positions(:), rows(:)
-        !> The first and the second vertex of the face at (d, end).
-        real(c_double), intent(inout) :: ends(:, :)
+        !> The vertices of the face's closure, one to four, at (d, corner); room for four.
+        integer(c_int), intent(inout) :: num_corners
+        real(c_double), intent(inout) :: corners(:, :)
         !> PETSc error code; zero on success.
         integer(c_int), intent(inout) :: ierr
 
         count = size(positions, kind=c_int)
-        ierr = ftcms_assembly_face_unknowns(dm, face, field, count, positions, rows, ends)
+        ierr = ftcms_assembly_face_unknowns(dm, face, field, count, positions, rows, num_corners, corners)
     end subroutine get_face_unknowns
 
 end module core_interop_petscfe_assembly

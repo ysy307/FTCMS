@@ -457,7 +457,7 @@ contains
         logical, intent(in) :: with_tangents
         logical, intent(inout) :: ok
 
-        real(real64) :: tensor(2, 2), density, value, tangent(2)
+        real(real64) :: tensor(3, 3), density, value, tangent(2)
 
         tensor(:, :) = 0.0_real64
         tangent(:) = 0.0_real64
@@ -490,17 +490,18 @@ contains
         logical, intent(in) :: with_tangents
         logical, intent(inout) :: ok
 
-        real(real64) :: tensor(2, 2), scale, tangent(2)
+        real(real64) :: tensor(3, 3), diagonal(3), scale, tangent(2)
 
         if (.not. point%has_value(CLOSURE_THERMAL)) then
             ok = .false.
             tensor(:, :) = 0.0_real64
             call self%thermal%compute_diffusion_term(self%material_ids(point%slot), point%state, tensor)
-            scale = max(abs(tensor(1, 1)), abs(tensor(2, 2)))
+            diagonal = [tensor(1, 1), tensor(2, 2), tensor(3, 3)]
+            scale = maxval(abs(diagonal))
             if (.not. ieee_is_finite(scale)) return
             if (scale <= 0.0_real64) return
-            if (abs(tensor(1, 1) - tensor(2, 2)) > ISOTROPY_TOLERANCE*scale) return
-            if (max(abs(tensor(1, 2)), abs(tensor(2, 1))) > ISOTROPY_TOLERANCE*scale) return
+            if (any(abs(diagonal - tensor(1, 1)) > ISOTROPY_TOLERANCE*scale)) return
+            if (maxval(abs([tensor(1, 2), tensor(1, 3), tensor(2, 3)])) > ISOTROPY_TOLERANCE*scale) return
             point%values(CLOSURE_THERMAL) = tensor(1, 1)
             point%has_value(CLOSURE_THERMAL) = .true.
         end if

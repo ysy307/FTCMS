@@ -57,7 +57,7 @@ contains
 
     module subroutine display_analysis_controls(self)
         implicit none (type, external)
-        class(type_analysis_controls) :: self
+        class(type_analysis_controls), intent(in) :: self
 
         write (*, '(a)') "Calculate Thermal: "//to_string(self%is_active(PHYSICS_TYPES_THERMAL))
         write (*, '(a)') "Calculate Hydraulic: "//to_string(self%is_active(PHYSICS_TYPES_HYDRAULIC))

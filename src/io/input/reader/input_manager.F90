@@ -44,6 +44,8 @@ module io_input
         character(:), allocatable :: title
         integer(int32) :: calculate_type
         integer(int32) :: calculate_dimension
+        !> Which of the mesh file's x, y and z the analysis is in, one per dimension.
+        integer(int32), allocatable :: axes(:)
     contains
         procedure, public, pass(self) :: display => display_simulation_settings
     end type type_simulation_settings
@@ -51,7 +53,7 @@ module io_input
     interface
         module subroutine display_simulation_settings(self)
             implicit none (type, external)
-            class(type_simulation_settings) :: self
+            class(type_simulation_settings), intent(in) :: self
         end subroutine display_simulation_settings
     end interface
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -69,7 +71,7 @@ module io_input
     interface
         module subroutine display_analysis_controls(self)
             implicit none (type, external)
-            class(type_analysis_controls) :: self
+            class(type_analysis_controls), intent(in) :: self
         end subroutine display_analysis_controls
     end interface
     !!------------------------------------------------------------------------------------------------------------------------------
@@ -86,7 +88,7 @@ module io_input
     interface
         module subroutine display_geometry_settings(self)
             implicit none (type, external)
-            class(type_geometry_settings) :: self
+            class(type_geometry_settings), intent(in) :: self
 
         end subroutine display_geometry_settings
     end interface
@@ -360,6 +362,7 @@ module io_input
         procedure, public, pass(self) :: is_segregating => is_segregating_basic
         procedure, public, pass(self) :: get_computation_type => get_computation_type_basic
         procedure, public, pass(self) :: get_computation_dimension => get_computation_dimension_basic
+        procedure, public, pass(self) :: get_computation_axes => get_computation_axes_basic
         procedure, public, pass(self) :: get_discretization => get_discretization_basic
         procedure, public, pass(self) :: get_face_terms => get_face_terms_basic
         procedure, public, pass(self) :: get_solver_options => get_solver_options_basic
@@ -819,6 +822,7 @@ module io_input
         procedure, pass(self), public :: get_specific_storage => get_specific_storage_input
         procedure, pass(self), public :: get_computation_type => get_computation_type_input
         procedure, pass(self), public :: get_computation_dimension => get_computation_dimension_input
+        procedure, pass(self), public :: get_computation_axes => get_computation_axes_input
         procedure, pass(self), public :: get_discretization => get_discretization_input
         procedure, pass(self), public :: get_face_terms => get_face_terms_input
         procedure, pass(self), public :: get_mesh_handle => get_mesh_handle_input
@@ -1293,7 +1297,7 @@ contains
         get_specific_storage_input = self%basic%get_specific_storage(index)
     end function get_specific_storage_input
 
-    !> The `COMP_TYPES` id of the analysis.
+    !> The `COMP_TYPES` id of the analysis, which is its dimension.
     pure integer(int32) function get_computation_type_input(self)
         implicit none (type, external)
         class(type_input), intent(in) :: self
@@ -1308,6 +1312,15 @@ contains
 
         get_computation_dimension_input = self%basic%get_computation_dimension()
     end function get_computation_dimension_input
+
+    !> Which of the mesh file's x, y and z the analysis is in, one per dimension.
+    pure function get_computation_axes_input(self) result(axes)
+        implicit none (type, external)
+        class(type_input), intent(in) :: self
+        integer(int32), allocatable :: axes(:)
+
+        allocate (axes, source=self%basic%get_computation_axes())
+    end function get_computation_axes_input
 
     !> Whether Basic.json lets the liquid carry heat.
     pure logical function is_heat_advection_enabled_input(self)
@@ -1618,6 +1631,14 @@ contains
 
         get_computation_dimension_basic = self%simulation_settings%calculate_dimension
     end function get_computation_dimension_basic
+
+    pure function get_computation_axes_basic(self) result(axes)
+        implicit none (type, external)
+        class(type_input_basic), intent(in) :: self
+        integer(int32), allocatable :: axes(:)
+
+        allocate (axes, source=self%simulation_settings%axes)
+    end function get_computation_axes_basic
 
     pure subroutine get_discretization_basic(self, space, degree, evaluation, flux_space, nodes, is_given)
         implicit none (type, external)

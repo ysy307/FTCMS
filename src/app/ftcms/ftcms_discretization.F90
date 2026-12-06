@@ -21,7 +21,6 @@ contains
         integer(int32) :: id
         logical :: is_given
 
-        self%computation_type = self%input%get_computation_type()
         do id = 1, PHYSICS_TYPES_COUNT
             self%is_active(id) = self%input%is_active(id)
         end do
@@ -266,11 +265,11 @@ contains
                 element = scalar_element(self%degree(id), continuous=.false., tensor=full)
             end select
         else if (any(self%space(id) == [FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_FINITE_VOLUME])) then
-            element = scalar_element(self%degree(id), components=PLANE_DIMENSION, continuous=.false., tensor=full)
+            element = scalar_element(self%degree(id), components=self%dimension, continuous=.false., tensor=full)
         else if (self%flux_space(id) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) then
-            element = vector_element(ELEMENT_FLUX, self%degree(id) + 1_int32, PLANE_DIMENSION, trimmed=.false., continuous=shared)
+            element = vector_element(ELEMENT_FLUX, self%degree(id) + 1_int32, self%dimension, trimmed=.false., continuous=shared)
         else
-            element = vector_element(ELEMENT_FLUX, self%degree(id), PLANE_DIMENSION, trimmed=.true., continuous=shared)
+            element = vector_element(ELEMENT_FLUX, self%degree(id), self%dimension, trimmed=.true., continuous=shared)
         end if
     end function element_of
 
@@ -304,17 +303,27 @@ contains
 
         ierr = 0
         call self%field_table%elements%initialize(transfer(self%dm%v, c_null_ptr), ierr)
-        if (ierr /= 0) error stop "The mesh has cells of more shapes than triangles and quadrilaterals"
-        ! On a quadrilateral PETSc's full vector space is [Q_k]^2, which is not BDM: its
-        ! divergence leaves the potential's space and the pair loses its accuracy. BDM_1 has its own.
-        if (any(self%flux_space == FLUX_SPACES_BREZZI_DOUGLAS_MARINI .and. self%degree > 0) .and. &
+        if (ierr /= 0) error stop "The mesh has cells of more than two shapes, or of a shape without elements"
+        ! On a segment BDM_k+1 is RT_k, and the values at the middle of the faces are those at the vertices.
+        if (self%dimension == 1 .and. any(self%is_active .and. self%flux_space == FLUX_SPACES_BREZZI_DOUGLAS_MARINI)) then
+            write (*, '(a)') "Not implemented: brezzi_douglas_marini on segments, where it is raviart_thomas"
+            error stop "The flux space has no element of its own on a segment"
+        end if
+        if (self%dimension == 1 .and. any(self%is_active .and. self%space == FE_SPACES_CROUZEIX_RAVIART)) then
+            write (*, '(a)') "Not implemented: crouzeix_raviart on segments, where it is lagrange"
+            error stop "The space has no element of its own on a segment"
+        end if
+        ! On a tensor cell PETSc's full vector space is [Q_k]^d, which is not BDM: its divergence
+        ! leaves the potential's space and the pair loses its accuracy. BDM_1 of a quadrilateral has its own.
+        if (any(self%flux_space == FLUX_SPACES_BREZZI_DOUGLAS_MARINI .and. (self%degree > 0 .or. self%dimension == 3)) .and. &
             self%field_table%elements%has_tensor_cells()) then
-            write (*, '(a)') "Not implemented: brezzi_douglas_marini of degree 1 and more on quadrilaterals; use raviart_thomas"
+            write (*, '(a)') "Not implemented: brezzi_douglas_marini on hexahedra, and of degree 1 and more on "// &
+                "quadrilaterals; use raviart_thomas"
             error stop "The flux space has no element on a cell shape of the mesh"
         end if
         if (any(self%is_active .and. self%space == FE_SPACES_CROUZEIX_RAVIART) .and. &
             self%field_table%elements%has_tensor_cells()) then
-            write (*, '(a)') "Not implemented: crouzeix_raviart on quadrilaterals"
+            write (*, '(a)') "Not implemented: crouzeix_raviart on quadrilaterals and hexahedra"
             error stop "The space has no element on a cell shape of the mesh"
         end if
         if (any(self%basis == POTENTIAL_BASES_REDUCED)) then
@@ -348,7 +357,7 @@ contains
     module procedure set_physics_layout
         integer(int32) :: id
 
-        call self%physics%set_layout(self%field_numbers(:, PHYSICS_TYPES_THERMAL), &
+        call self%physics%set_layout(self%dimension, self%field_numbers(:, PHYSICS_TYPES_THERMAL), &
                                      self%field_numbers(:, PHYSICS_TYPES_HYDRAULIC), &
                                      self%input%is_heat_advection_enabled(), self%nodal_flux)
         do id = 1, PHYSICS_TYPES_COUNT

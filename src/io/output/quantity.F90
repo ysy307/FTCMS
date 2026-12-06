@@ -17,7 +17,7 @@ module io_output_quantity
     integer(int32), parameter :: FIRST_ENTRIES(NUM_QUANTITIES) = &
                                  [SAMPLE_TEMPERATURE, SAMPLE_PRESSURE, SAMPLE_WATER, SAMPLE_ICE, SAMPLE_VAPOR, &
                                   SAMPLE_THERMAL_CONDUCTIVITY, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_FLUX]
-    integer(int32), parameter :: WIDTHS(NUM_QUANTITIES) = [1, 1, 1, 1, 1, 1, 1, 1, 2]
+    integer(int32), parameter :: WIDTHS(NUM_QUANTITIES) = [1, 1, 1, 1, 1, 1, 1, 1, 3]
     ! The file code and the unit, as the post-processing names them.
     character(len=*), parameter :: CODES(NUM_QUANTITIES) = [character(len=8) :: &
                                                             "T", "P", "Qw", "Qi", "Qv", "TC", "C", "K", "Flux"]

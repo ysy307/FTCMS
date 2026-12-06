@@ -45,8 +45,9 @@ submodule(physics_governing_weak_form) weak_form_jump
 
     !> Plus for the first cell of a face, whose normal points out of it, and minus for the second.
     real(real64), parameter :: OUTWARD(2) = [1.0_real64, -1.0_real64]
-    !> The direction that picks the side of a local face; no face of a structured mesh is along it.
-    real(real64), parameter :: SWITCH(PLANE_DIMENSION) = [0.8191520442889918_real64, 0.5735764363510460_real64]
+    !> The direction that picks the side of a local face; no face of a structured mesh, plane or solid, is along it.
+    real(real64), parameter :: SWITCH(MAX_DIMENSION) = [0.8191520442889918_real64, 0.5735764363510460_real64, &
+                                                        0.3090169943749474_real64]
 
 contains
 
@@ -215,9 +216,9 @@ contains
         end do
         sides%num_sides = 2
         sides%stride = n
-        sides%x = x
-        sides%normal = normal
-        sides%centers = centers
+        sides%x(:size(x)) = x
+        sides%normal(:size(normal)) = normal
+        sides%centers(:size(centers, 1), :) = centers
         sides%extent = extent
         do side = 1, 2
             call layout%read_point(face, point, whole((side - 1)*n + 1:side*n), u_x(:, (side - 1)*n + 1:side*n), &
@@ -403,9 +404,9 @@ contains
         integer(int32) :: law
 
         sides%num_sides = 1
-        sides%x = x
-        sides%normal = normal
-        sides%centers(:, 1) = center
+        sides%x(:size(x)) = x
+        sides%normal(:size(normal)) = normal
+        sides%centers(:size(center), 1) = center
         sides%extent = extent
         call layout%read_point(1_int32, 1_int32, u, u_x, a, sides%states(1))
         ! A face holds the face unknowns only where a face field has unknowns on it.
@@ -482,7 +483,7 @@ contains
         associate (form => layout%forms(law))
             f0(form%potential) = f0(form%potential) + row &
                                  - dot_product(sides%states(1)%fluxes(:, law), sides%normal)*form%row_scale
-            do d = 1, PLANE_DIMENSION
+            do d = 1, layout%dimension
                 f0(form%flux + d - 1) = f0(form%flux + d - 1) &
                                         + sides%laws(law, 1)%potential*sides%normal(d)/form%potential_scale
             end do
@@ -509,7 +510,7 @@ contains
             call add_value_slopes(layout, sides, own, law, form%potential, form%row_scale, g0, g1)
             own = type_face_value()
             own%states(:, 1) = sides%laws(law, 1)%potential_slopes
-            do d = 1, PLANE_DIMENSION
+            do d = 1, layout%dimension
                 call add_value_slopes(layout, sides, own, law, form%flux + d - 1, sides%normal(d)/form%potential_scale, g0, g1)
             end do
         end associate
@@ -526,7 +527,7 @@ contains
         real(real64), intent(inout) :: f1(:, :)
 
         type(type_face_value) :: flux, potential
-        real(real64) :: strength, shares(2), directions(PLANE_DIMENSION, 2), own
+        real(real64) :: strength, shares(2), directions(MAX_DIMENSION, 2), own
         integer(int32) :: side, shift, d
 
         flux = face_flux(layout, law, sides)
@@ -542,7 +543,7 @@ contains
                 potential = face_potential(law, sides)
                 do side = 1, sides%num_sides
                     shift = form%flux - 1 + (side - 1)*sides%stride
-                    do d = 1, PLANE_DIMENSION
+                    do d = 1, layout%dimension
                         f0(shift + d) = f0(shift + d) + OUTWARD(side)*sides%normal(d)*potential%value/form%potential_scale
                     end do
                 end do
@@ -551,7 +552,7 @@ contains
                 do side = 1, sides%num_sides
                     shift = (side - 1)*sides%stride
                     f1(:, form%potential + shift) = f1(:, form%potential + shift) - form%symmetry*form%row_scale*strength &
-                                                    *potential_jump(law, sides)*directions(:, side)
+                                                    *potential_jump(law, sides)*directions(:layout%dimension, side)
                 end do
             end if
         end associate
@@ -582,7 +583,7 @@ contains
                 potential = face_potential(law, sides)
                 do side = 1, sides%num_sides
                     shift = form%flux - 1 + (side - 1)*sides%stride
-                    do d = 1, PLANE_DIMENSION
+                    do d = 1, layout%dimension
                         call add_value_slopes(layout, sides, potential, law, shift + d, &
                                               OUTWARD(side)*sides%normal(d)/form%potential_scale, g0, g1)
                     end do
@@ -602,7 +603,7 @@ contains
         real(real64), intent(inout) :: g2(:, :, :)
 
         type(type_face_value) :: jump
-        real(real64) :: strength, shares(2), directions(PLANE_DIMENSION, 2)
+        real(real64) :: strength, shares(2), directions(MAX_DIMENSION, 2)
         integer(int32) :: side, other, n, w, row, column
 
         n = sides%stride
@@ -615,12 +616,13 @@ contains
                     do w = 1, size(layout%forms, kind=int32)
                         if (layout%forms(w)%potential == 0) cycle
                         column = layout%forms(w)%potential + (other - 1)*n
-                        g2(:, row, column) = g2(:, row, column) &
-                                             + jump%states(w, other)*layout%forms(w)%potential_scale*directions(:, side)
+                        g2(:, row, column) = g2(:, row, column) + jump%states(w, other)*layout%forms(w)%potential_scale &
+                                             *directions(:layout%dimension, side)
                     end do
                 end do
                 if (form%face > 0 .and. abs(jump%face) > 0.0_real64) then
-                    g2(:, row, form%face) = g2(:, row, form%face) + jump%face*form%potential_scale*directions(:, side)
+                    g2(:, row, form%face) = g2(:, row, form%face) &
+                                            + jump%face*form%potential_scale*directions(:layout%dimension, side)
                 end if
             end do
         end associate
@@ -653,8 +655,8 @@ contains
             end do
             if (layout%forms(flux_law)%flux == 0) cycle
             j = layout%forms(flux_law)%flux + shift
-            g0(row, j:j + PLANE_DIMENSION - 1) = g0(row, j:j + PLANE_DIMENSION - 1) &
-                                                 + weight*layout%forms(flux_law)%flux_scale*value%fluxes(:, side)
+            g0(row, j:j + layout%dimension - 1) = g0(row, j:j + layout%dimension - 1) &
+                                                  + weight*layout%forms(flux_law)%flux_scale*value%fluxes(:layout%dimension, side)
         end do
         associate (form => layout%forms(flux_law))
             if (form%face > 0 .and. abs(value%face) > 0.0_real64) then
@@ -671,7 +673,7 @@ contains
         !> The law whose potential is \(v\).
         integer(int32), intent(in) :: w
         type(type_point_state), intent(in) :: state
-        real(real64), intent(in) :: slope(PLANE_DIMENSION)
+        real(real64), intent(in) :: slope(MAX_DIMENSION)
         integer(int32), intent(in) :: row
         !> Components before those of the side.
         integer(int32), intent(in) :: shift
@@ -679,15 +681,16 @@ contains
         real(real64), intent(inout) :: g1(:, :, :)
 
         type(type_gradient_slopes) :: gradient
-        integer(int32) :: first, x, j
+        integer(int32) :: first, last, x, j
 
         call layout%compute_point_gradient_slopes(w, state, gradient)
         first = gradient%component + shift
+        last = first + layout%dimension - 1
         if (gradient%by_gradient) then
-            g1(:, row, first) = g1(:, row, first) + gradient%weight*slope
+            g1(:, row, first) = g1(:, row, first) + gradient%weight*slope(:layout%dimension)
             return
         end if
-        g0(row, first:first + PLANE_DIMENSION - 1) = g0(row, first:first + PLANE_DIMENSION - 1) + gradient%weight*slope
+        g0(row, first:last) = g0(row, first:last) + gradient%weight*slope(:layout%dimension)
         do x = 1, size(layout%forms, kind=int32)
             if (layout%forms(x)%potential == 0) cycle
             j = layout%forms(x)%potential + shift
@@ -706,7 +709,7 @@ contains
         type(type_face_sides), intent(in) :: sides
         real(real64), intent(inout) :: f0(:)
 
-        real(real64) :: rows(size(f0) - sides%stride), unused(PLANE_DIMENSION, size(f0) - sides%stride)
+        real(real64) :: rows(size(f0) - sides%stride), unused(layout%dimension, size(f0) - sides%stride)
         type(type_face_sides) :: view
         type(type_face_value) :: out
         integer(int32) :: side, map(size(f0) - sides%stride)
@@ -734,8 +737,8 @@ contains
         real(real64), intent(inout) :: g1(:, :, :)
 
         real(real64) :: slopes(size(g0, 1) - sides%stride, size(g0, 1) - sides%stride)
-        real(real64) :: gradient_slopes(PLANE_DIMENSION, size(slopes, 1), size(slopes, 1))
-        real(real64) :: unused(PLANE_DIMENSION, size(slopes, 1), size(slopes, 1))
+        real(real64) :: gradient_slopes(layout%dimension, size(slopes, 1), size(slopes, 1))
+        real(real64) :: unused(layout%dimension, size(slopes, 1), size(slopes, 1))
         type(type_face_sides) :: view
         integer(int32) :: side, map(size(slopes, 1))
 
@@ -830,7 +833,7 @@ contains
         type(type_face_sides), intent(in) :: sides
         real(real64), intent(inout) :: strength
         real(real64), intent(inout) :: shares(2)
-        real(real64), intent(inout) :: directions(PLANE_DIMENSION, 2)
+        real(real64), intent(inout) :: directions(MAX_DIMENSION, 2)
 
         real(real64) :: conductance(2), reach(2), along
         integer(int32) :: side
@@ -929,7 +932,7 @@ contains
         type(type_face_sides), intent(in) :: sides
         type(type_face_value) :: flux
 
-        real(real64) :: strength, shares(2), directions(PLANE_DIMENSION, 2), penalty, line(PLANE_DIMENSION)
+        real(real64) :: strength, shares(2), directions(MAX_DIMENSION, 2), penalty, line(MAX_DIMENSION)
         integer(int32) :: side, w
 
         call weigh_sides(layout, law, sides, strength, shares, directions)
@@ -1098,8 +1101,8 @@ contains
             rise = outer_excess(1_int32, sides)/heat%potential_scale
             do side = 1, sides%num_sides
                 row = heat%gradient + (side - 1)*sides%stride
-                f0(row:row + PLANE_DIMENSION - 1) = f0(row:row + PLANE_DIMENSION - 1) &
-                                                    - crossing_shares(sides, side)*rise*sides%normal
+                f0(row:row + layout%dimension - 1) = f0(row:row + layout%dimension - 1) &
+                                                     - crossing_shares(sides, side)*rise*sides%normal(:layout%dimension)
             end do
         end associate
     end subroutine add_gradient_rows
@@ -1112,20 +1115,20 @@ contains
         real(real64), intent(inout) :: g0(:, :)
 
         real(real64) :: share
-        integer(int32) :: side, last, second
+        integer(int32) :: side, first, second
 
-        associate (heat => layout%forms(tangent_temperature))
+        associate (heat => layout%forms(tangent_temperature), normal => sides%normal(:layout%dimension))
             second = heat%potential + sides%stride
             do side = 1, sides%num_sides
-                last = heat%gradient + (side - 1)*sides%stride + PLANE_DIMENSION - 1
-                associate (rows => g0(last - PLANE_DIMENSION + 1:last, :))
+                first = heat%gradient + (side - 1)*sides%stride
+                associate (rows => g0(first:first + layout%dimension - 1, :))
                     share = crossing_shares(sides, side)
-                    rows(:, heat%potential) = rows(:, heat%potential) + share*sides%normal
+                    rows(:, heat%potential) = rows(:, heat%potential) + share*normal
                     if (sides%num_sides == 2) then
-                        rows(:, second) = rows(:, second) - share*sides%normal
+                        rows(:, second) = rows(:, second) - share*normal
                     else if (sides%face_slope > 0.0_real64) then
                         ! The face's own temperature is its face unknown.
-                        rows(:, heat%face) = rows(:, heat%face) - share*sides%face_slope*sides%normal
+                        rows(:, heat%face) = rows(:, heat%face) - share*sides%face_slope*normal
                     end if
                 end associate
             end do
@@ -1155,7 +1158,7 @@ contains
         type(type_face_value), intent(in) :: carried
         real(real64), intent(inout) :: f0(:)
 
-        real(real64) :: excess, by_temperature(2), by_gradient(PLANE_DIMENSION)
+        real(real64) :: excess, by_temperature(2), by_gradient(MAX_DIMENSION)
         integer(int32) :: side, row
 
         call compute_limited_excess(layout, sides, upwind_side(carried), excess, by_temperature, by_gradient)
@@ -1178,7 +1181,7 @@ contains
         real(real64), intent(inout) :: g0(:, :)
         real(real64), intent(inout) :: g1(:, :, :)
 
-        real(real64) :: excess, by_temperature(2), by_gradient(PLANE_DIMENSION), capacity
+        real(real64) :: excess, by_temperature(2), by_gradient(MAX_DIMENSION), capacity
         integer(int32) :: side, other, row, upwind, column
 
         upwind = upwind_side(carried)
@@ -1193,8 +1196,8 @@ contains
                     g0(row, heat%potential + (other - 1)*sides%stride) = g0(row, heat%potential + (other - 1)*sides%stride) &
                         + capacity*carried%value*by_temperature(other)*heat%potential_scale
                 end do
-                g0(row, column:column + PLANE_DIMENSION - 1) = g0(row, column:column + PLANE_DIMENSION - 1) &
-                                                               + capacity*carried%value*by_gradient*heat%gradient_scale
+                g0(row, column:column + layout%dimension - 1) = g0(row, column:column + layout%dimension - 1) &
+                    + capacity*carried%value*by_gradient(:layout%dimension)*heat%gradient_scale
             end do
         end associate
     end subroutine add_limited_slopes
@@ -1220,9 +1223,9 @@ contains
         integer(int32), intent(in) :: upwind
         real(real64), intent(inout) :: excess
         real(real64), intent(inout) :: by_temperature(2)
-        real(real64), intent(inout) :: by_gradient(PLANE_DIMENSION)
+        real(real64), intent(inout) :: by_gradient(MAX_DIMENSION)
 
-        real(real64) :: line(PLANE_DIMENSION), reach(PLANE_DIMENSION), span, ratio, weight, slope, along
+        real(real64) :: line(MAX_DIMENSION), reach(MAX_DIMENSION), span, ratio, weight, slope, along
         integer(int32) :: downwind
 
         downwind = 3_int32 - upwind
@@ -1362,7 +1365,7 @@ contains
         type(type_face_sides), intent(in) :: sides
         type(type_face_value), intent(inout) :: flux
 
-        real(real64) :: weight, along(PLANE_DIMENSION), part
+        real(real64) :: weight, along(MAX_DIMENSION), part
         integer(int32) :: side, w
 
         weight = 1.0_real64/real(sides%num_sides, real64)

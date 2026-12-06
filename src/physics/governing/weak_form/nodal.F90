@@ -44,7 +44,6 @@ module physics_governing_weak_form_nodal
     use :: physics_governing_weak_form_closure, only: type_closure, type_closure_fault, type_closure_point
     use :: core_constants_ids, only: CLOSURE_CONDUCTIVITY, CLOSURE_COUNT, CLOSURE_LIQUID_PRESSURE, &
             tangent_pressure, tangent_temperature
-    use :: core_constants_sizes, only: PLANE_DIMENSION
     implicit none (type, external)
     private
 
@@ -63,9 +62,9 @@ module physics_governing_weak_form_nodal
         !> \(K_{ji}\) at (j, i, cell) and \(b_j\) at (j, cell).
         real(real64), allocatable :: matrix(:, :, :)
         real(real64), allocatable :: load(:, :)
-        !> \(\mathbf M\) at (:, :, cell), and \(\rho_l\mathbf g\).
+        !> \(\mathbf M\) at (:, :, cell), and \(\rho_l\mathbf g\), in the dimension of the cells.
         real(real64), allocatable :: mobility(:, :, :)
-        real(real64) :: body_force(PLANE_DIMENSION) = 0.0_real64
+        real(real64), allocatable :: body_force(:)
         !> The closure at every (material slot, vertex) a cell holds.
         type(type_closure_point), allocatable :: nodes(:)
     contains
@@ -85,9 +84,11 @@ module physics_governing_weak_form_nodal
 contains
 
     !> Size the term to the mesh, with nothing integrated. \(O(N_K n_K^2)\) memory.
-    subroutine initialize_nodal_flux(self, num_cells, num_nodes, max_cell_nodes)
+    subroutine initialize_nodal_flux(self, dimension, num_cells, num_nodes, max_cell_nodes)
         implicit none (type, external)
         class(type_nodal_flux), intent(inout) :: self
+        !> Of the cells.
+        integer(int32), intent(in) :: dimension
         !> Local cells.
         integer(int32), intent(in) :: num_cells
         !> How many (material slot, node) pairs the local cells hold.
@@ -101,7 +102,8 @@ contains
         allocate (self%weight(max_cell_nodes, num_cells), source=0.0_real64)
         allocate (self%matrix(max_cell_nodes, max_cell_nodes, num_cells), source=0.0_real64)
         allocate (self%load(max_cell_nodes, num_cells), source=0.0_real64)
-        allocate (self%mobility(PLANE_DIMENSION, PLANE_DIMENSION, num_cells), source=0.0_real64)
+        allocate (self%mobility(dimension, dimension, num_cells), source=0.0_real64)
+        allocate (self%body_force(dimension), source=0.0_real64)
         allocate (self%nodes(num_nodes))
     end subroutine initialize_nodal_flux
 
@@ -119,14 +121,14 @@ contains
         integer(int32), intent(in) :: nodes(:)
         !> \(\int_{\hat K}\hat\phi_i\) of each node, in any unit.
         real(real64), intent(in) :: weights(:)
-        !> \(\mathbf M\), and \(\rho_l\mathbf g\).
-        real(real64), intent(in) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
-        real(real64), intent(in) :: body_force(PLANE_DIMENSION)
+        !> \(\mathbf M\), and \(\rho_l\mathbf g\), in the dimension of the cells.
+        real(real64), intent(in) :: mobility(:, :)
+        real(real64), intent(in) :: body_force(:)
         !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
         real(real64), intent(in) :: measures(:)
         real(real64), intent(in) :: gradients(:, :, :)
 
-        real(real64) :: driven(PLANE_DIMENSION)
+        real(real64) :: driven(size(body_force))
         integer(int32) :: i, j, n, q
 
         n = size(nodes, kind=int32)
@@ -137,7 +139,7 @@ contains
         self%node(:n, cell) = nodes
         self%weight(:n, cell) = weights/maxval(weights)
         self%mobility(:, :, cell) = mobility
-        self%body_force = body_force
+        self%body_force(:) = body_force
         do q = 1, size(measures, kind=int32)
             do i = 1, n
                 driven = measures(q)*matmul(mobility, gradients(:, i, q))
@@ -221,7 +223,7 @@ contains
         real(real64), intent(in) :: liquid(:)
         !> \(\partial\phi_i/\partial x_d\) at (d, i), at the point.
         real(real64), intent(in) :: gradients(:, :)
-        real(real64) :: flux(PLANE_DIMENSION)
+        real(real64) :: flux(size(gradients, 1))
 
         flux = -conductivity*matmul(self%mobility(:, :, cell), matmul(gradients, liquid) - self%body_force)
     end function compute_flux
@@ -235,12 +237,12 @@ contains
         integer(int32), intent(in) :: cell
         !> \(\bar k_r^K\) and \(\mathbf q_l^K\) at the point.
         real(real64), intent(in) :: conductivity
-        real(real64), intent(in) :: flux(PLANE_DIMENSION)
+        real(real64), intent(in) :: flux(:)
         !> The closure's slopes at each node.
         real(real64), intent(in) :: slopes(:, :, :)
         !> \(\partial\phi_i/\partial x_d\) at (d, i), at the point.
         real(real64), intent(in) :: gradients(:, :)
-        real(real64) :: flux_slopes(PLANE_DIMENSION, size(gradients, 2), 2)
+        real(real64) :: flux_slopes(size(gradients, 1), size(gradients, 2), 2)
 
         real(real64) :: total
         integer(int32) :: i, t

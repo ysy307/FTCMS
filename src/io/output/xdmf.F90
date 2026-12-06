@@ -22,6 +22,8 @@ module io_output_xdmf
         character(len=:), allocatable :: data_file
         !> Where the next step goes: over the footer.
         integer(int64) :: next = 1_int64
+        !> The coordinates of a point: two, or three for a solid.
+        integer(int32) :: width = 2
     contains
         ! ---- Lifecycle ----
         procedure, public, pass(self) :: initialize => initialize_xdmf_file
@@ -33,17 +35,20 @@ module io_output_xdmf
 contains
 
     !> Choose the files; nothing is written before the first step.
-    subroutine initialize_xdmf_file(self, directory, stem)
+    subroutine initialize_xdmf_file(self, directory, stem, dimension)
         implicit none (type, external)
         class(type_xdmf_file), intent(inout) :: self
         !> Where both files are, with a trailing slash.
         character(len=*), intent(in) :: directory
         !> The name of both, without the extension.
         character(len=*), intent(in) :: stem
+        !> Of the cells; XDMF has no geometry of one coordinate.
+        integer(int32), intent(in) :: dimension
 
         call allocate_array(self%path, directory//stem//".xdmf")
         call allocate_array(self%data_file, stem//".h5")
         self%next = 1_int64
+        self%width = max(dimension, 2_int32)
     end subroutine initialize_xdmf_file
 
     !> Describe one step of the HDF5 file. Costs the same however many were added before.
@@ -84,12 +89,13 @@ contains
             '        <Topology TopologyType="Mixed" NumberOfElements="'//to_string(num_cells)//'">'//LINE// &
             self%describe_data("mesh/cells", to_string(length), 'NumberType="Int" Precision="4"')// &
             '        </Topology>'//LINE// &
-            '        <Geometry GeometryType="XY">'//LINE// &
-            self%describe_data("mesh/points", to_string(num_points)//" 2", 'NumberType="Float" Precision="8"')// &
+            '        <Geometry GeometryType="'//"XYZ"(:self%width)//'">'//LINE// &
+            self%describe_data("mesh/points", to_string(num_points)//" "//to_string(self%width), &
+                               'NumberType="Float" Precision="8"')// &
             '        </Geometry>'//LINE
         if (status /= 0) error stop FAILED
         do k = 1, size(quantities, kind=int32)
-            ! A vector of the plane is written with a zero third component.
+            ! A vector has three components, a zero third one in the plane.
             write (unit, iostat=status) '        <Attribute Name="'//quantities(k)%get_name()//'" AttributeType="'// &
                 trim(merge("Vector", "Scalar", quantities(k)%get_width() > 1))//'" Center="'// &
                 merge("Node", "Cell", on_points(k))//'">'//LINE// &

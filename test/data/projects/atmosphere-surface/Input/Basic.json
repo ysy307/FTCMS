@@ -1,7 +1,8 @@
 {
     "simulation_settings": {
         "title": "Atmosphere-coupled surface: ETKF, atmospheric heat exchange, seepage",
-        "calculate_type": 2
+        "calculate_type": 2,
+        "axes": "xz"
     },
     "analysis_controls": {
         "calculate_thermal": true,

@@ -553,7 +553,6 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
-  PetscCheck(dim == 2, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "The face assembly is two-dimensional, not %" PetscInt_FMT "-dimensional", dim);
   PetscCall(ftcms_cell_ds(dm, cell, &ds));
   PetscCall(PetscDSGetDiscretization(ds, 0, (PetscObject *)&first));
   PetscCall(PetscFEGetFaceQuadrature(first, &face_quadrature));
@@ -587,17 +586,38 @@ PetscErrorCode ftcms_assembly_face_basis(DM dm, PetscInt face, PetscInt cell, Pe
     }
   PetscCall(basis_at(dm, cell, Nq, reference, num_dofs, max_components, coordinates, J, invJ, detJ, values, gradients));
 
-  /* The tangent's length is the area element, and its rotation the normal, turned out of the cell. */
+  /*
+   * The tangent's length is the area element, and its rotation the normal, turned out of the cell. The face of a
+   * segment is a point: no area, and a normal along the line. The face of a solid has two tangents, whose cross
+   * product is the normal times the area element.
+   */
   PetscCall(DMPlexComputeCellGeometryFVM(dm, cell, &volume, centroid, NULL));
   for (q = 0; q < Nq; ++q) {
     PetscReal tangent[2] = {0.0, 0.0}, length, outward = 0.0;
 
-    for (d = 0; d < dim; ++d)
-      for (e = 0; e < dim; ++e) tangent[d] += J[(q * dim + d) * dim + e] * face_map[e * dim];
-    length                 = PetscSqrtReal(PetscSqr(tangent[0]) + PetscSqr(tangent[1]));
-    measure[q]             = weights[q] * length;
-    normals[q * dim]       = tangent[1] / length;
-    normals[q * dim + 1]   = -tangent[0] / length;
+    if (dim == 1) {
+      measure[q] = weights[q];
+      normals[q] = 1.0;
+    } else if (dim == 3) {
+      PetscReal along[2][3] = {{0.0}}, normal[3];
+
+      for (e = 0; e < 2; ++e)
+        for (d = 0; d < dim; ++d)
+          for (PetscInt f = 0; f < dim; ++f) along[e][d] += J[(q * dim + d) * dim + f] * face_map[f * dim + e];
+      normal[0]  = along[0][1] * along[1][2] - along[0][2] * along[1][1];
+      normal[1]  = along[0][2] * along[1][0] - along[0][0] * along[1][2];
+      normal[2]  = along[0][0] * along[1][1] - along[0][1] * along[1][0];
+      length     = PetscSqrtReal(PetscSqr(normal[0]) + PetscSqr(normal[1]) + PetscSqr(normal[2]));
+      measure[q] = weights[q] * length;
+      for (d = 0; d < dim; ++d) normals[q * dim + d] = normal[d] / length;
+    } else {
+      for (d = 0; d < dim; ++d)
+        for (e = 0; e < dim; ++e) tangent[d] += J[(q * dim + d) * dim + e] * face_map[e * dim];
+      length               = PetscSqrtReal(PetscSqr(tangent[0]) + PetscSqr(tangent[1]));
+      measure[q]           = weights[q] * length;
+      normals[q * dim]     = tangent[1] / length;
+      normals[q * dim + 1] = -tangent[0] / length;
+    }
     for (d = 0; d < dim; ++d) outward += normals[q * dim + d] * (coordinates[q * dim + d] - centroid[d]);
     if (outward < 0.0)
       for (d = 0; d < dim; ++d) normals[q * dim + d] = -normals[q * dim + d];
@@ -700,26 +720,27 @@ PetscErrorCode ftcms_assembly_face_fields(DM dm, PetscInt *first, PetscInt *coun
 }
 
 /*
- * The unknowns one face field has on one face, and the ends of the face.
+ * The unknowns one face field has on one face, and the corners of the face.
  *
- *   positions : count, position in a local vector, from one
- *   rows      : count, row of a matrix from DMCreateMatrix
- *   ends      : 2 * dim, the first and the second vertex of the face's cone  [end][d]
+ *   positions   : count, position in a local vector, from one
+ *   rows        : count, row of a matrix from DMCreateMatrix
+ *   num_corners : the vertices of the face's closure: one for the point a face of a segment is, two for an edge,
+ *                 three or four for a face of a solid
+ *   corners     : num_corners * dim, in the order of the closure, which goes round a face   [corner][d]
  *
- * The unknowns are the values at points spaced evenly from the first end to the
- * second, both included, or at the middle of a face of one unknown. On entry count
- * is the capacity of positions and rows; on return it is the number of unknowns,
- * zero where the field has none on the face.
+ * The unknowns are the values at points spaced evenly on the face, or at its middle
+ * for one unknown. On entry count is the capacity of positions and rows; on return
+ * it is the number of unknowns, zero where the field has none on the face.
  */
 PetscErrorCode ftcms_assembly_face_unknowns(DM dm, PetscInt face, PetscInt field, PetscInt *count, PetscInt positions[], PetscInt rows[],
-                                            PetscReal ends[])
+                                            PetscInt *num_corners, PetscReal corners[])
 {
   PetscSection           section, coordinate_section;
   ISLocalToGlobalMapping map;
   Vec                    coordinates;
   const PetscScalar     *raw;
-  const PetscInt        *cone;
-  PetscInt               dim, num_dof, offset, k, v, d, coordinate_offset, capacity = *count;
+  PetscInt              *closure = NULL;
+  PetscInt               dim, num_dof, offset, k, d, coordinate_offset, size, v_start, v_end, capacity = *count;
 
   PetscFunctionBegin;
   PetscCall(DMGetDimension(dm, &dim));
@@ -733,14 +754,20 @@ PetscErrorCode ftcms_assembly_face_unknowns(DM dm, PetscInt face, PetscInt field
   PetscCall(DMGetLocalToGlobalMapping(dm, &map));
   PetscCall(ISLocalToGlobalMappingApply(map, num_dof, positions, rows));
   for (k = 0; k < num_dof; ++k) positions[k] += 1;
-  PetscCall(DMPlexGetCone(dm, face, &cone));
+  PetscCall(DMPlexGetDepthStratum(dm, 0, &v_start, &v_end));
   PetscCall(DMGetCoordinatesLocal(dm, &coordinates));
   PetscCall(DMGetCoordinateSection(dm, &coordinate_section));
   PetscCall(VecGetArrayRead(coordinates, &raw));
-  for (v = 0; v < 2; ++v) {
-    PetscCall(PetscSectionGetOffset(coordinate_section, cone[v], &coordinate_offset));
-    for (d = 0; d < dim; ++d) ends[v * dim + d] = PetscRealPart(raw[coordinate_offset + d]);
+  PetscCall(DMPlexGetTransitiveClosure(dm, face, PETSC_TRUE, &size, &closure));
+  *num_corners = 0;
+  for (k = 0; k < 2 * size; k += 2) {
+    if (closure[k] < v_start || closure[k] >= v_end) continue;
+    PetscCheck(*num_corners < 4, PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP, "Face %" PetscInt_FMT " has more than four corners", face);
+    PetscCall(PetscSectionGetOffset(coordinate_section, closure[k], &coordinate_offset));
+    for (d = 0; d < dim; ++d) corners[*num_corners * dim + d] = PetscRealPart(raw[coordinate_offset + d]);
+    ++*num_corners;
   }
+  PetscCall(DMPlexRestoreTransitiveClosure(dm, face, PETSC_TRUE, &size, &closure));
   PetscCall(VecRestoreArrayRead(coordinates, &raw));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

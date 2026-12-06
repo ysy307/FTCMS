@@ -25,16 +25,17 @@ ALIASES = {
     "water_flux": "waterFlux",
 }
 
-#: `calculate_type` of Basic.json for an analysis in the x-z plane.
-XZ_PLANE = 2
 
+def computation_axes(path: Path) -> str | None:
+    """The coordinates of the mesh file the analysis of the project above `path` keeps, as "xz", if any.
 
-def computation_type(path: Path) -> int | None:
-    """`simulation_settings.calculate_type` of the project above `path`, if any."""
+    An input without `simulation_settings.axes` is of the earlier numbering, whose 1 and 2 were the planes x-y and x-z.
+    """
     for parent in [Path(path).resolve(), *Path(path).resolve().parents]:
         basic = parent / "Input" / "Basic.json"
         if basic.is_file():
-            return int(json.loads(basic.read_text())["simulation_settings"]["calculate_type"])
+            settings = json.loads(basic.read_text())["simulation_settings"]
+            return settings.get("axes", {1: "xy", 2: "xz", 3: "xyz"}[int(settings["calculate_type"])])
     return None
 
 
@@ -77,6 +78,14 @@ def _read_hdf5(path: Path, step: int) -> pv.UnstructuredGrid:
     return grid
 
 
+def _to_mesh_axes(values: np.ndarray, kept: list[int]) -> np.ndarray:
+    """Rows of the analysis' components first, in the columns `kept` of the mesh file's x, y, z, the others zero."""
+    placed = np.zeros((len(values), 3))
+    count = min(len(kept), values.shape[1])
+    placed[:, kept[:count]] = values[:, :count]
+    return placed
+
+
 def read_fields(path: Path, step: int | None = None) -> pv.DataSet:
     """The grid of one output time, in physical coordinates and with both names of every field.
 
@@ -86,11 +95,11 @@ def read_fields(path: Path, step: int | None = None) -> pv.DataSet:
         grid = _read_hdf5(path, hdf5_steps(path)[-1] if step is None else step)
     else:
         grid = pv.read(path)
-    planar = grid.bounds[5] - grid.bounds[4] == 0.0
-    in_xz = planar and computation_type(path) == XZ_PLANE
-    if in_xz:
-        points = np.asarray(grid.points)
-        grid.points = np.column_stack([points[:, 0], np.zeros(len(points)), points[:, 1]])
+    # The analysis writes its own coordinates first; those of a file already in the mesh's leave z.
+    kept = ["xyz".index(axis) for axis in computation_axes(path) or "xy"]
+    if grid.bounds[5] - grid.bounds[4] != 0.0:
+        kept = [0, 1, 2]
+    grid.points = _to_mesh_axes(np.asarray(grid.points), kept)
     for data in (grid.point_data, grid.cell_data):
         # PETSc names a one-component point field "<name>.0".
         for written in [key for key in data.keys() if key.endswith(".0") and key[:-2] in ALIASES]:
@@ -100,9 +109,7 @@ def read_fields(path: Path, step: int | None = None) -> pv.DataSet:
                 continue
             values = np.asarray(data[name])
             if values.ndim == 2 and values.shape[1] in (2, 3):
-                # A vector of the intrinsic plane: PETSc pads its two components with a zero.
-                zeros = np.zeros(len(values))
-                values = (np.column_stack([values[:, 0], zeros, values[:, 1]]) if in_xz
-                          else np.column_stack([values[:, 0], values[:, 1], zeros]))
+                # A vector of the analysis: PETSc pads its components with zeros.
+                values = _to_mesh_axes(values, kept)
             data[alias] = values
     return grid

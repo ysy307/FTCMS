@@ -21,8 +21,8 @@ module io_output_history
         integer(int32), allocatable :: units(:)
         !> The points, (x, y, z) at (:, k), m.
         real(real64), allocatable :: coordinates(:, :)
-        !> Which of x, y and z the two coordinates of the analysis plane are.
-        integer(int32) :: axes(2) = [1, 2]
+        !> Which of x, y and z the coordinates of the analysis are.
+        integer(int32), allocatable :: axes(:)
     contains
         ! ---- Lifecycle ----
         procedure, public, pass(self) :: initialize => initialize_history_writer
@@ -49,8 +49,8 @@ contains
         type(type_output_directory), intent(in) :: directory
         !> Which entries of a sample the run supplies.
         logical, intent(in) :: available(SAMPLE_COUNT)
-        !> Which of x, y and z the two coordinates of the analysis plane are.
-        integer(int32), intent(in) :: axes(2)
+        !> Which of x, y and z the coordinates of the analysis are.
+        integer(int32), intent(in) :: axes(:)
         !> The first output time, s.
         real(real64), intent(in) :: time
 
@@ -62,7 +62,7 @@ contains
         integer(int32) :: file_format, k
 
         call self%schedule%initialize(input, OUTPUT_TYPES_HISTORY, time, file_format)
-        self%axes = axes
+        allocate (self%axes, source=axes)
         allocate (self%quantities(0), self%units(0), self%coordinates(3, 0))
         if (.not. self%schedule%is_active()) return
 
@@ -97,7 +97,7 @@ contains
         do s = 1, size(self%units, kind=int32)
             close (self%units(s))
         end do
-        deallocate (self%quantities, self%units, self%coordinates)
+        deallocate (self%quantities, self%units, self%coordinates, self%axes)
     end subroutine destroy_history_writer
 
     !> Open one file per quantity and write its header.
@@ -174,7 +174,7 @@ contains
             first = self%quantities(s)%get_first()
             if (self%quantities(s)%get_width() > 1) then
                 vectors(:, :) = 0.0_real64
-                vectors(self%axes, :) = samples(first:first + 1, :)
+                vectors(self%axes, :) = samples(first:first + size(self%axes) - 1, :)
                 write (self%units(s), '(es24.15,*(es24.15))') self%schedule%get_output_time(time), vectors
             else
                 write (self%units(s), '(es24.15,*(es24.15))') self%schedule%get_output_time(time), samples(first, :)
@@ -183,7 +183,7 @@ contains
         end do
     end subroutine write_history_rows
 
-    !> The observation points in the analysis plane, at (:, k), m; none when nothing is observed.
+    !> The observation points in the coordinates of the analysis, at (:, k), m; none when nothing is observed.
     pure function get_history_points(self) result(points)
         implicit none (type, external)
         class(type_history_writer), intent(in) :: self

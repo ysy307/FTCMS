@@ -334,6 +334,190 @@ set(FTCMS_VERIFICATION_CASES
     jacobian_nodal_bdm_quadrilaterals
     carried_nodal
     jacobian_carried_nodal
+    refuse_nodal_bdm_distorted
+    line_conduction
+    line_hydrostatic_mixed
+    line_hydrostatic_lagrange
+    line_water_table_mixed
+    line_water_table_lagrange
+    line_layers_mixed
+    line_layers_lagrange
+    line_freezing_mixed
+    line_freezing_nodal
+    line_cells_lagrange
+    line_cells_lagrange_2
+    line_cells_mixed
+    line_cells_mixed_1
+    line_cells_expanded
+    line_cells_expanded_1
+    line_cells_discontinuous
+    line_cells_discontinuous_2
+    line_cells_enriched
+    line_cells_enriched_2
+    line_cells_local
+    line_cells_local_2
+    line_cells_volume
+    line_cells_hybridized
+    line_cells_hybridized_1
+    line_cells_hybridized_tau
+    line_order_heat_lagrange
+    line_order_heat_lagrange_2
+    line_order_heat_mixed
+    line_order_heat_mixed_1
+    line_order_heat_expanded
+    line_order_heat_expanded_1
+    line_order_heat_discontinuous
+    line_order_heat_discontinuous_2
+    line_order_heat_enriched
+    line_order_heat_enriched_2
+    line_order_heat_local
+    line_order_heat_local_2
+    line_order_heat_volume
+    line_order_heat_hybridized
+    line_order_heat_hybridized_1
+    line_order_heat_hybridized_tau
+    line_order_water_lagrange
+    line_order_water_lagrange_2
+    line_order_water_mixed
+    line_order_water_mixed_1
+    line_order_water_expanded
+    line_order_water_expanded_1
+    line_order_water_discontinuous
+    line_order_water_discontinuous_2
+    line_order_water_enriched
+    line_order_water_enriched_2
+    line_order_water_local
+    line_order_water_local_2
+    line_order_water_volume
+    line_order_water_hybridized
+    line_order_water_hybridized_1
+    line_order_water_hybridized_tau
+    line_jacobian_mixed
+    line_jacobian_lagrange
+    line_jacobian_nodal
+    line_jacobian_nodal_mixed
+    line_jacobian_lagrange_expanded
+    line_jacobian_mixed_mixed
+    line_jacobian_expanded_expanded
+    line_jacobian_discontinuous_discontinuous
+    line_jacobian_enriched_enriched
+    line_jacobian_local_local
+    line_jacobian_volume_volume
+    line_jacobian_hybridized_hybridized
+    line_jacobian_hybridized_tau_hybridized_tau
+    line_field_file_points
+    line_field_file_cells
+    refuse_line_bdm
+    refuse_line_crouzeix_raviart
+    line_seepage_mixed
+    line_seepage_lagrange
+    solid_conduction
+    solid_hydrostatic_mixed
+    solid_hydrostatic_lagrange
+    solid_water_table_mixed
+    solid_water_table_lagrange
+    solid_layers_mixed
+    solid_layers_lagrange
+    solid_freezing_mixed
+    solid_freezing_nodal
+    solid_seepage_mixed
+    solid_seepage_lagrange
+    solid_cells_lagrange
+    solid_cells_lagrange_2
+    solid_cells_mixed
+    solid_cells_mixed_1
+    solid_cells_expanded
+    solid_cells_expanded_1
+    solid_cells_discontinuous
+    solid_cells_discontinuous_2
+    solid_cells_enriched
+    solid_cells_enriched_2
+    solid_cells_local
+    solid_cells_local_2
+    solid_cells_volume
+    solid_cells_hybridized
+    solid_cells_hybridized_1
+    solid_cells_hybridized_tau
+    solid_tetrahedra_lagrange
+    solid_tetrahedra_lagrange_2
+    solid_tetrahedra_mixed
+    solid_tetrahedra_mixed_1
+    solid_tetrahedra_expanded
+    solid_tetrahedra_expanded_1
+    solid_tetrahedra_discontinuous
+    solid_tetrahedra_discontinuous_2
+    solid_tetrahedra_enriched
+    solid_tetrahedra_enriched_2
+    solid_tetrahedra_local
+    solid_tetrahedra_local_2
+    solid_tetrahedra_hybridized
+    solid_tetrahedra_hybridized_1
+    solid_tetrahedra_hybridized_tau
+    solid_tetrahedra_crouzeix_raviart
+    solid_order_heat_lagrange
+    solid_order_heat_lagrange_tetrahedra
+    solid_order_heat_lagrange_2
+    solid_order_heat_lagrange_2_tetrahedra
+    solid_order_heat_mixed
+    solid_order_heat_mixed_tetrahedra
+    solid_order_heat_mixed_1
+    solid_order_heat_mixed_1_tetrahedra
+    solid_order_heat_expanded
+    solid_order_heat_expanded_tetrahedra
+    solid_order_heat_expanded_1
+    solid_order_heat_expanded_1_tetrahedra
+    solid_order_water_lagrange
+    solid_order_water_lagrange_tetrahedra
+    solid_order_water_lagrange_2
+    solid_order_water_lagrange_2_tetrahedra
+    solid_order_water_mixed
+    solid_order_water_mixed_tetrahedra
+    solid_order_water_mixed_1
+    solid_order_water_mixed_1_tetrahedra
+    solid_order_water_expanded
+    solid_order_water_expanded_tetrahedra
+    solid_order_water_expanded_1
+    solid_order_water_expanded_1_tetrahedra
+    solid_jacobian_mixed
+    solid_jacobian_lagrange
+    solid_jacobian_nodal
+    solid_jacobian_nodal_mixed
+    solid_jacobian_lagrange_expanded
+    solid_jacobian_mixed_mixed
+    solid_jacobian_expanded_expanded
+    solid_jacobian_discontinuous_discontinuous
+    solid_jacobian_enriched_enriched
+    solid_jacobian_local_local
+    solid_jacobian_volume_volume
+    solid_jacobian_hybridized_hybridized
+    solid_jacobian_hybridized_tau_hybridized_tau
+    solid_jacobian_crouzeix_raviart_crouzeix_raviart
+    solid_nodal_exact_hexahedra_2
+    solid_nodal_exact_hexahedra_3
+    solid_nodal_exact_tetrahedra_1
+    refuse_solid_nodal_tetrahedra_3
+    solid_nodal_mixed_hexahedra
+    solid_nodal_mixed_tetrahedra
+    solid_nodal_bdm_tetrahedra
+    solid_front
+    solid_field_file_points
+    solid_field_file_cells
+    refuse_prisms
+    refuse_pyramids
+    refuse_solid_bdm
+    refuse_solid_crouzeix_raviart
+    solid_seepage_forms
+    solid_seepage_cells
+    solid_seepage_triangles
+    solid_seepage_table
+    solid_exchanging_water_forms
+    solid_exchanging_water_cells
+    solid_exchanging_water_triangles
+    solid_exchanging_heat_forms
+    solid_exchanging_heat_cells
+    solid_radiating_flux_forms
+    solid_radiating_cells
+    solid_atmosphere_forms
 )
 foreach(case IN LISTS FTCMS_VERIFICATION_CASES)
     add_test(NAME ftcms_${case}
@@ -347,7 +531,7 @@ endforeach()
 # The same statements on two ranks: distribution, reductions, ghost exchange.
 if(ENABLE_MPI)
     foreach(case IN ITEMS freezing_mixed freezing_nodal inflow_mixed_lagrange layers_mixed atmosphere_surface
-                         hybridized_frozen)
+                         hybridized_frozen line_freezing_mixed solid_freezing_mixed solid_layers_mixed)
         add_test(NAME ftcms_${case}_mpi_2
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>
@@ -365,7 +549,11 @@ if(ENABLE_MPI)
                           field_file_discontinuous unlisted_carried seepage_forms seepage_cells exchanging_water_forms
                           exchanging_heat_cells radiating_flux_forms cells_hybridized_1 cells_hybridized_tau
                           hybridized_layers hybridized_carried hybridized_seepage monotone_front
-                          nodal_exact_quadrilaterals_3 nodal_mixed_distorted cells_bdm_1)
+                          nodal_exact_quadrilaterals_3 nodal_mixed_distorted cells_bdm_1
+                          line_cells_hybridized_1 line_field_file_cells solid_cells_hybridized_1 solid_cells_mixed_1
+                          solid_cells_discontinuous_2 solid_cells_volume solid_tetrahedra_mixed_1
+                          solid_tetrahedra_crouzeix_raviart solid_field_file_points solid_field_file_cells
+                          solid_seepage_forms solid_exchanging_water_forms solid_nodal_mixed_hexahedra solid_front)
         add_test(NAME ftcms_${case}_mpi_3
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verification.py ${case}
                 --ftcms $<TARGET_FILE:FTCMS>

@@ -9,8 +9,8 @@
 submodule(app_ftcms) ftcms_output
     use, intrinsic :: iso_c_binding, only: c_bool, c_double, c_int, c_int32_t, c_null_ptr, c_ptr
     use :: module_core, only: TIME_UNITS
-    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, FE_SPACES_LAGRANGE, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
-            SAMPLE_COUNT, SAMPLE_FLUX, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_ICE, &
+    use :: core_constants_ids, only: FE_SPACES_LAGRANGE, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, &
+            SAMPLE_COUNT, SAMPLE_FLUX, SAMPLE_FLUX_THIRD, SAMPLE_HEAT_CAPACITY, SAMPLE_HYDRAULIC_CONDUCTIVITY, SAMPLE_ICE, &
             SAMPLE_PRESSURE, SAMPLE_TEMPERATURE, SAMPLE_THERMAL_CONDUCTIVITY, SAMPLE_VAPOR, SAMPLE_WATER
     use :: core_interop_petscfe, only: type_petscfe_probe
     use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
@@ -30,22 +30,17 @@ contains
         real(real64) :: progress_interval
         real(real64), allocatable :: points(:, :)
         character(len=:), allocatable :: progress_unit
-        integer(int32) :: axes(PLANE_DIMENSION), k
 
         available = .true.
         available(SAMPLE_FLUX:) = self%pressure_field >= 0
-        axes = [1, 2]
-        if (self%computation_type == COMP_TYPES_XZ_2D) axes = [1, 3]
 
         call self%writers%directory%initialize(self%comm)
         call self%writers%fields%initialize(self%input, self%writers%directory, available, self%time)
         if (self%writers%fields%is_active()) call build_output_dm(self)
-        call self%writers%history%initialize(self%input, self%writers%directory, available, axes, self%time)
+        call self%writers%history%initialize(self%input, self%writers%directory, available, &
+                                             self%input%get_computation_axes(), self%time)
         allocate (points, source=self%writers%history%get_points())
-        allocate (self%observation_cells(size(points, 2)))
-        do k = 1, size(points, 2, kind=int32)
-            self%observation_cells(k) = locate_cell(self, points(:, k))
-        end do
+        call locate_observations(self, points)
 
         call self%input%get_progress(print_progress, progress_interval, progress_unit)
         if (print_progress) self%progress_interval = progress_interval*TIME_UNITS%value(TIME_UNITS%to_id(progress_unit))
@@ -175,7 +170,7 @@ contains
 
         PetscInt :: cell, c_start, c_end, offset
         PetscErrorCode :: ierr
-        real(real64) :: sample(SAMPLE_COUNT), reference(PLANE_DIMENSION)
+        real(real64) :: sample(SAMPLE_COUNT), reference(self%dimension)
         integer(int32) :: v, first, width
         logical :: ok
 
@@ -239,31 +234,32 @@ contains
         value = ieee_value(1.0_real64, ieee_quiet_nan)
     end function ieee_nan
 
-    !> The centroid of the reference cell PETSc maps a cell from.
+    !> The centroid of the reference cell PETSc maps a cell from: \(-(d-1)/(d+1)\) in every coordinate of a simplex,
+    !> zero in a product of segments.
     function reference_centroid(self, cell) result(reference)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         PetscInt, intent(in) :: cell
-        real(real64) :: reference(PLANE_DIMENSION)
+        real(real64) :: reference(self%dimension)
 
         reference = 0.0_real64
-        if (is_triangle(self, cell)) reference = -1.0_real64/3.0_real64
+        if (is_simplex(self, cell)) reference = -real(self%dimension - 1, real64)/real(self%dimension + 1, real64)
     end function reference_centroid
 
-    !> Whether a cell has three sides; a plane cell has three or four.
-    function is_triangle(self, cell) result(triangle)
+    !> Whether a cell has one face more than its dimension; the others are products of segments.
+    function is_simplex(self, cell) result(simplex)
         implicit none (type, external)
         class(type_ftcms), intent(in) :: self
         PetscInt, intent(in) :: cell
-        logical :: triangle
+        logical :: simplex
 
-        PetscInt :: num_sides
+        PetscInt :: num_faces
         PetscErrorCode :: ierr
 
-        call DMPlexGetConeSize(self%dm, cell, num_sides, ierr)
+        call DMPlexGetConeSize(self%dm, cell, num_faces, ierr)
         if (ierr /= 0) error stop "PETSc could not read a cell"
-        triangle = num_sides == 3
-    end function is_triangle
+        simplex = num_faces == self%dimension + 1
+    end function is_simplex
 
     !> The accepted state as a local vector with its boundary values.
     subroutine refresh_local_solution(self)
@@ -296,7 +292,7 @@ contains
 
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         if (ierr /= 0) error stop "PETSc could not count the cells"
-        if (.not. allocated(self%cell_fluxes)) allocate (self%cell_fluxes(PLANE_DIMENSION, c_end - c_start))
+        if (.not. allocated(self%cell_fluxes)) allocate (self%cell_fluxes(self%dimension, c_end - c_start))
         self%cell_fluxes(:, :) = 0.0_real64
         ok = .true.
         cerr = 0
@@ -317,17 +313,17 @@ contains
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
         PetscInt, intent(in) :: cell
-        real(real64), intent(in) :: reference(PLANE_DIMENSION)
+        real(real64), intent(in) :: reference(self%dimension)
         real(real64), intent(inout) :: sample(SAMPLE_COUNT)
         logical, intent(inout) :: ok
 
         real(real64) :: description(6)
         type(c_ptr) :: dm, local
         type(type_petscfe_probe) :: probe
-        real(c_double) :: points(PLANE_DIMENSION, 1), values(PLANE_DIMENSION, 1), divergence(1)
-        real(c_double) :: gradients(PLANE_DIMENSION, 1, 1)
-        real(real64) :: temperature_gradient(PLANE_DIMENSION), pressure_gradient(PLANE_DIMENSION)
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION), flux(PLANE_DIMENSION)
+        real(c_double) :: points(self%dimension, 1), values(self%dimension, 1), divergence(1)
+        real(c_double) :: gradients(self%dimension, 1, 1)
+        real(real64) :: temperature_gradient(MAX_DIMENSION), pressure_gradient(MAX_DIMENSION)
+        real(real64) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION), flux(MAX_DIMENSION)
         integer(int32) :: slot
         integer(c_int) :: cerr
         PetscInt :: first_cell, last_cell
@@ -350,7 +346,7 @@ contains
             call probe%evaluate_cell_gradient(local, int(self%temperature_field, c_int), int(cell, c_int), &
                                                 points, values(1:1, :), gradients, cerr)
             sample(SAMPLE_TEMPERATURE) = self%temperature_scale*values(1, 1)
-            temperature_gradient = self%temperature_scale*gradients(:, 1, 1)
+            temperature_gradient(:self%dimension) = self%temperature_scale*gradients(:, 1, 1)
             call add_constant(PHYSICS_TYPES_THERMAL, self%temperature_scale, sample(SAMPLE_TEMPERATURE))
         end if
         sample(SAMPLE_PRESSURE) = self%fixed_pressure
@@ -358,7 +354,7 @@ contains
             call probe%evaluate_cell_gradient(local, int(self%pressure_field, c_int), int(cell, c_int), &
                                                 points, values(1:1, :), gradients, cerr)
             sample(SAMPLE_PRESSURE) = self%pressure_scale*values(1, 1)
-            pressure_gradient = self%pressure_scale*gradients(:, 1, 1)
+            pressure_gradient(:self%dimension) = self%pressure_scale*gradients(:, 1, 1)
             call add_constant(PHYSICS_TYPES_HYDRAULIC, self%pressure_scale, sample(SAMPLE_PRESSURE))
         end if
         if (cerr /= 0) return
@@ -385,12 +381,12 @@ contains
         else if (self%nodal_flux) then
             call compute_nodal_cell_flux(self, cell, flux, ok)
         else if (self%pressure_field >= 0 .and. self%space(PHYSICS_TYPES_HYDRAULIC) == FE_SPACES_FINITE_VOLUME) then
-            flux = self%cell_fluxes(:, cell - first_cell + 1)
+            flux(:self%dimension) = self%cell_fluxes(:, cell - first_cell + 1)
         else if (self%pressure_field >= 0) then
             call self%physics%compute_darcy_flux(slot, sample(SAMPLE_TEMPERATURE), sample(SAMPLE_PRESSURE), temperature_gradient, &
                                                  pressure_gradient, inverse_mobility, flux, ok)
         end if
-        sample(SAMPLE_FLUX:SAMPLE_FLUX + PLANE_DIMENSION - 1) = flux
+        sample(SAMPLE_FLUX:SAMPLE_FLUX_THIRD) = flux
     contains
         !> Add the number per cell one potential is the sum with, if it is one.
         subroutine add_constant(id, scale, value)
@@ -410,87 +406,109 @@ contains
             implicit none (type, external)
             integer(int32), intent(in) :: id
             real(real64), intent(in) :: scale
-            real(real64), intent(inout) :: value(PLANE_DIMENSION)
+            real(real64), intent(inout) :: value(MAX_DIMENSION)
 
             call probe%evaluate_cell(local, int(self%field_numbers(ROLE_FLUX, id), c_int), int(cell, c_int), points, values, &
                                      divergence, cerr)
-            value = scale*values(:, 1)
+            value(:self%dimension) = scale*values(:, 1)
             ok = ok .and. cerr == 0
         end subroutine read_flux
     end subroutine sample_state
 
-    !> The cell of this rank holding `plane`, or -1.
+    !> Every owned cell that holds an observation point, and the point it holds.
     !>
-    !> A brute-force test of every local cell against its map; the
-    !> observation points are few and located once.
-    function locate_cell(self, plane) result(found)
+    !> A point on a face between cells is held by each of them, so that its samples, averaged in
+    !> `write_history`, do not depend on how the cells are numbered or shared among ranks. A brute-force
+    !> test of every local cell against its map, once to count and once to record; the observation points are few
+    !> and located once.
+    subroutine locate_observations(self, points)
         implicit none (type, external)
-        class(type_ftcms), intent(in) :: self
-        real(real64), intent(in) :: plane(PLANE_DIMENSION)
-        PetscInt :: found
+        class(type_ftcms), intent(inout) :: self
+        real(real64), intent(in) :: points(:, :)
 
         type(type_petscfe_probe) :: probe
         PetscInt :: cell, c_start, c_end
         PetscErrorCode :: ierr
-        real(c_double) :: points(PLANE_DIMENSION, 1), reference(PLANE_DIMENSION, 1)
+        real(c_double) :: reference(self%dimension, 1)
         logical, allocatable :: owned(:)
         integer(c_int) :: cerr, k
-        real(real64), parameter :: SLACK = 1.0e-10_real64
+        integer(int32) :: point, pass, found
 
-        found = -1
         call DMPlexGetHeightStratum(self%dm, 0, c_start, c_end, ierr)
         if (ierr /= 0) error stop "PETSc could not count the cells"
-        points(:, 1) = plane
         call probe%initialize(transfer(self%dm%v, c_null_ptr))
         call PETSCFE_ASSEMBLY%get_owned(transfer(self%dm%v, c_null_ptr), &
                                         [(k, k=int(c_start, c_int), int(c_end, c_int) - 1_c_int)], owned, cerr)
         if (cerr /= 0) error stop "PETSc could not tell which cells this rank owns"
-        do cell = c_start, c_end - 1
-            if (.not. owned(cell - c_start + 1)) cycle
-            call probe%compute_reference_coordinates(int(cell, c_int), points, reference, cerr)
-            if (cerr /= 0) cycle
-            if (is_triangle(self, cell)) then
-                if (all(reference(:, 1) >= -1.0_real64 - SLACK) .and. &
-                    sum(reference(:, 1)) <= SLACK) found = cell
-            else
-                if (all(abs(reference(:, 1)) <= 1.0_real64 + SLACK)) found = cell
-            end if
-            if (found >= 0) return
+        do pass = 1, 2
+            found = 0
+            do cell = c_start, c_end - 1
+                if (.not. owned(cell - c_start + 1)) cycle
+                do point = 1, size(points, 2, kind=int32)
+                    call probe%compute_reference_coordinates(int(cell, c_int), points(:, point:point), reference, cerr)
+                    if (cerr /= 0) cycle
+                    if (.not. holds(self, cell, reference(:, 1))) cycle
+                    found = found + 1
+                    if (pass == 1) cycle
+                    self%observation_cells(found) = cell
+                    self%observed_points(found) = point
+                end do
+            end do
+            if (pass == 1) allocate (self%observation_cells(found), self%observed_points(found))
         end do
-    end function locate_cell
+    end subroutine locate_observations
 
-    !> One row per series: each observation sampled on the rank that holds it.
+    !> Whether a point of reference coordinates `reference` lies in a cell, to a slack.
+    function holds(self, cell, reference) result(inside)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        PetscInt, intent(in) :: cell
+        real(real64), intent(in) :: reference(self%dimension)
+        logical :: inside
+
+        real(real64), parameter :: SLACK = 1.0e-10_real64
+
+        ! A reference simplex has its corners at -1 and the unit vectors from there, the other cells are [-1, 1]^d.
+        if (is_simplex(self, cell)) then
+            inside = all(reference >= -1.0_real64 - SLACK) .and. sum(reference) <= real(2 - self%dimension, real64) + SLACK
+        else
+            inside = all(abs(reference) <= 1.0_real64 + SLACK)
+        end if
+    end function holds
+
+    !> One row per series: each observation the mean of the samples of every cell that holds it.
     subroutine write_history(self)
         implicit none (type, external)
         class(type_ftcms), intent(inout) :: self
 
         type(type_petscfe_probe) :: probe
-        real(real64) :: local(SAMPLE_COUNT, size(self%observation_cells)), total(SAMPLE_COUNT, size(self%observation_cells))
-        real(real64) :: held(size(self%observation_cells)), holders(size(self%observation_cells))
-        real(real64) :: reference(PLANE_DIMENSION, 1)
-        real(real64), allocatable :: points(:, :)
-        integer(int32) :: k, mpi_ierr
+        real(real64), allocatable :: local(:, :), total(:, :), held(:), holders(:), points(:, :)
+        real(real64) :: reference(self%dimension, 1), sample(SAMPLE_COUNT)
+        integer(int32) :: k, n, mpi_ierr
         integer(c_int) :: cerr
         logical :: ok
 
         call refresh_local_solution(self)
-        local = 0.0_real64
-        held = 0.0_real64
         allocate (points, source=self%writers%history%get_points())
+        n = size(points, 2, kind=int32)
+        allocate (local(SAMPLE_COUNT, n), total(SAMPLE_COUNT, n), held(n), holders(n), source=0.0_real64)
         call probe%initialize(transfer(self%dm%v, c_null_ptr))
         do k = 1, size(self%observation_cells, kind=int32)
-            if (self%observation_cells(k) < 0) cycle
-            call probe%compute_reference_coordinates(int(self%observation_cells(k), c_int), points(:, k:k), reference, cerr)
-            call sample_state(self, self%observation_cells(k), reference(:, 1), local(:, k), ok)
-            if (.not. ok) local(:, k) = ieee_nan()
-            held(k) = 1.0_real64
+            associate (cell => self%observation_cells(k), point => self%observed_points(k))
+                call probe%compute_reference_coordinates(int(cell, c_int), points(:, point:point), reference, cerr)
+                sample = 0.0_real64
+                call sample_state(self, cell, reference(:, 1), sample, ok)
+                if (.not. ok) sample = ieee_nan()
+                local(:, point) = local(:, point) + sample
+                held(point) = held(point) + 1.0_real64
+            end associate
         end do
         call self%comm%compute_root_sum(local, total, 0, mpi_ierr)
         if (mpi_ierr == 0) call self%comm%compute_root_sum(held, holders, 0, mpi_ierr)
         if (mpi_ierr /= 0) error stop "MPI could not gather the history samples"
         if (self%comm%get_rank() /= 0) return
 
-        do k = 1, size(self%observation_cells, kind=int32)
+        do k = 1, n
             if (holders(k) > 0.0_real64) total(:, k) = total(:, k)/holders(k)
             if (holders(k) <= 0.0_real64) total(:, k) = ieee_nan()
         end do

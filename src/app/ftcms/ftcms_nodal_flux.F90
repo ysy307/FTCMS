@@ -19,7 +19,7 @@ contains
         integer(c_int), allocatable :: cells(:)
         integer(int32), allocatable :: slots(:), counts(:), nodes(:, :), node_of(:, :)
         real(real64), allocatable :: weights(:, :), measures(:), gradients(:, :, :)
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        real(real64) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
         integer(c_int) :: c_start, c_end, cerr
         integer(int32) :: e, i, count
 
@@ -127,7 +127,7 @@ contains
         call check_status(cerr, "PETSc could not size the basis of a cell")
         if (allocated(measures)) deallocate (measures)
         if (allocated(gradients)) deallocate (gradients)
-        allocate (measures(num_points), gradients(PLANE_DIMENSION, num_nodes, num_points))
+        allocate (measures(num_points), gradients(dim, num_nodes, num_points))
         allocate (coordinates(dim, num_points), values(max_components, num_dofs, num_points))
         allocate (every_gradient(dim, max_components, num_dofs, num_points))
         call PETSCFE_ASSEMBLY%get_basis(dm, int(cell, c_int), coordinates, measures, values, every_gradient, cerr)

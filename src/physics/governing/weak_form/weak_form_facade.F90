@@ -36,7 +36,7 @@ contains
     end procedure install_boundary_conditions
 
     module procedure install_weak_form_nodal_flux
-        call self%evaluator%install_nodal_flux(num_cells, num_nodes, max_cell_nodes)
+        call self%evaluator%install_nodal_flux(self%layout%dimension, num_cells, num_nodes, max_cell_nodes)
     end procedure install_weak_form_nodal_flux
 
     module procedure integrate_weak_form_nodal_cell
@@ -46,7 +46,7 @@ contains
     ! ---- Mutator ----
 
     module procedure set_weak_form_layout
-        call self%layout%set_layout(heat_fields, water_fields, heat_advection, nodal)
+        call self%layout%set_layout(dimension, heat_fields, water_fields, heat_advection, nodal)
     end procedure set_weak_form_layout
 
     module procedure set_weak_form_scales

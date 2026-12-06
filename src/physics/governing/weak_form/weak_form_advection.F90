@@ -67,7 +67,7 @@ contains
                 end do
                 return
             end if
-            do d = 1, PLANE_DIMENSION
+            do d = 1, self%dimension
                 g0(heat%potential, water%flux + d - 1) = g0(heat%potential, water%flux + d - 1) &
                                                          + weight*gradient(d)*water%flux_scale
             end do
@@ -81,7 +81,7 @@ contains
         !> The law whose potential is \(v\).
         integer(int32), intent(in) :: w
         type(type_point_state), intent(in) :: state
-        real(real64), intent(in) :: slope(PLANE_DIMENSION)
+        real(real64), intent(in) :: slope(MAX_DIMENSION)
         real(real64), intent(inout) :: g0(:, :)
         real(real64), intent(inout) :: g1(:, :, :)
 
@@ -91,10 +91,10 @@ contains
         row = self%forms(tangent_temperature)%potential
         call self%compute_point_gradient_slopes(w, state, gradient)
         if (gradient%by_gradient) then
-            g1(:, row, gradient%component) = g1(:, row, gradient%component) + gradient%weight*slope
+            g1(:, row, gradient%component) = g1(:, row, gradient%component) + gradient%weight*slope(:self%dimension)
             return
         end if
-        do d = 1, PLANE_DIMENSION
+        do d = 1, self%dimension
             g0(row, gradient%component + d - 1) = g0(row, gradient%component + d - 1) + gradient%weight*slope(d)
         end do
         do x = 1, size(self%forms, kind=int32)

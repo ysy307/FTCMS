@@ -42,8 +42,9 @@ module app_ftcms
             matzeroentries, norm_2, norm_infinity, petsc_comm_world, petsc_false, petsc_infinity, petsc_ninfinity, &
             petsc_null_character, petsc_null_dmlabel, petsc_null_integer, petsc_null_options, petsc_null_vec, petsc_true, &
             petscobjectcast, petscobjectsetname, petscoptionshasname, petscoptionssetvalue, petscsectiongetchart, &
-            petscsectiongetfielddof, petscsectiongetfieldoffset, snes_diverged_linear_solve, snescreate, snesdestroy, &
-            snesgetconvergedreason, snesgetiterationnumber, snesgetksp, snessetdm, snessetfromoptions, snessetoptionsprefix, &
+            petscsectiongetfielddof, petscsectiongetfieldoffset, snes_diverged_line_search, snes_diverged_linear_solve, &
+            snescreate, snesdestroy, snesgetconvergedreason, snesgetiterationnumber, snesgetksp, snesgetsolutionupdate, &
+            snesgettolerances, snessetdm, snessetfromoptions, snessetoptionsprefix, &
             snessolve, snesvisetvariablebounds, tDM, tDMLabel, tIS, tKSP, tMat, tPetscSection, tSNES, tVec, vecabs, vecaypx, &
             veccopy, vecdestroy, vecduplicate, vecgetarray, vecgetarrayread, vecnorm, vecpointwisedivide, vecpointwisemax, &
             vecpointwisemult, vecrestorearray, vecrestorearrayread, vecscale, vecset, vecsum, vecwaxpy, veczeroentries
@@ -63,7 +64,7 @@ module app_ftcms
             FE_SPACES_EXPANDED_MIXED, FE_SPACES_FINITE_VOLUME, FE_SPACES_HYBRIDIZED, FE_SPACES_LAGRANGE, &
             FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_MIXED, HYDRAULIC_BC_TYPES_DIRICHLET, HYDRAULIC_BC_TYPES_FLUX, &
             HYDRAULIC_BC_TYPES_SEEPAGE, PHYSICS_TYPES_COUNT, THERMAL_BC_TYPES_DIRICHLET, THERMAL_BC_TYPES_FLUX
-    use :: core_constants_sizes, only: MAX_BOUNDARY_SLOTS, PLANE_DIMENSION
+    use :: core_constants_sizes, only: MAX_BOUNDARY_SLOTS, MAX_DIMENSION
     implicit none (type, external)
     private
 
@@ -214,8 +215,8 @@ module app_ftcms
         integer(int32) :: symmetry(PHYSICS_TYPES_COUNT) = 0
         real(real64) :: penalty(PHYSICS_TYPES_COUNT) = -1.0_real64
         integer(int32) :: limiter(PHYSICS_TYPES_COUNT) = 0
-        !> `COMP_TYPES` id of the analysis.
-        integer(int32) :: computation_type = 0
+        !> Of the cells.
+        integer(int32) :: dimension = 0
         !> The field table, with the elements of the fields on every cell shape of the mesh.
         type(type_field_table) :: field_table
         !> The order of the elements' quadrature.
@@ -235,7 +236,7 @@ module app_ftcms
         real(real64) :: temperature_scale = 1.0_real64
         real(real64) :: heat_flux_scale = 1.0_real64
         real(real64) :: density = 1000.0_real64
-        real(real64) :: gravity(2) = 0.0_real64
+        real(real64) :: gravity(MAX_DIMENSION) = 0.0_real64
         !> The potential of an equation the run does not solve, C and Pa.
         real(real64) :: fixed_temperature = 0.0_real64
         real(real64) :: fixed_pressure = 0.0_real64
@@ -304,8 +305,10 @@ module app_ftcms
         !> The DM of the field files: one field per quantity, on the points or the cells.
         DM :: output_dm
         logical :: has_output_dm = .false.
-        !> The local cell holding each observation point, -1 when another rank holds it.
+        !> Every owned cell that holds an observation point; a point on a face between cells is held by each.
         PetscInt, allocatable :: observation_cells(:)
+        !> The observation point each of `observation_cells` holds.
+        integer(int32), allocatable :: observed_points(:)
         !> Seconds between progress lines; zero for none.
         real(real64) :: progress_interval = 0.0_real64
         real(real64) :: next_progress_time = 0.0_real64
@@ -416,7 +419,7 @@ module app_ftcms
             class(type_ftcms), intent(inout) :: self
             PetscInt, intent(in) :: cell
             integer(int32), intent(inout) :: slot
-            real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+            real(real64), intent(inout) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
         end subroutine cell_coefficients
 
         ! ---- ftcms_boundary_registry ----
@@ -468,7 +471,7 @@ module app_ftcms
             implicit none (type, external)
             class(type_ftcms), intent(inout) :: self
             PetscInt, intent(in) :: cell
-            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            real(real64), intent(inout) :: flux(MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_nodal_cell_flux
 

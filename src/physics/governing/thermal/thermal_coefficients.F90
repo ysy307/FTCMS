@@ -5,8 +5,7 @@
 !> - Assembles enthalpy, transient, mass, diffusion, advection, and latent terms
 submodule(physics_governing_thermal) thermal_coefficients
     use :: constitutive_laws, only:ENTHALPY_DENSITY
-    use :: core_constants_ids, only: COMP_TYPES_XY_2D, COMP_TYPES_XYZ_3D, COMP_TYPES_XZ_2D, tangent_pressure, &
-            tangent_temperature
+    use :: core_constants_ids, only: tangent_pressure, tangent_temperature
     implicit none (type, external)
 
 contains
@@ -202,16 +201,15 @@ contains
         !> Thermodynamic state
         !> Overwritten on exit
         type(type_state), intent(inout) :: state
-        !> Diffusion matrix components
-        !> Overwritten on exit
-        real(real64), intent(inout) :: D_TT(:, :)
+        !> The conductivity tensor in the x, y and z of the mesh file, whichever of them the analysis is in;
+        !> overwritten on exit
+        real(real64), intent(inout) :: D_TT(3, 3)
         !> \((\partial\lambda_0/\partial p_w,\partial\lambda_0/\partial T)\) of the isotropic conductivity
         !> the tensor is built from; overwritten on exit when present
         real(real64), intent(inout), optional :: isotropic_tangent(2)
 
         type(type_state_thc) :: lambda
         real(real64) :: lambda_0
-        real(real64) :: tensor(3, 3)
 
         call self%physics%calc_thermal_conductivity(material_id, state, lambda)
         ! Dispersion is driven by the flux, which no (p_w,T) tangent moves.
@@ -219,16 +217,7 @@ contains
             call self%physics%calc_thermal_conductivity(material_id, state, lambda_0, isotropic_tangent)
         end if
 
-        D_TT(:, :) = 0.0_real64
-        tensor = lambda%get_matrix()
-        select case (self%computation_type)
-        case (COMP_TYPES_XY_2D)
-            D_TT(1:2, 1:2) = tensor([1, 2], [1, 2])
-        case (COMP_TYPES_XZ_2D)
-            D_TT(1:2, 1:2) = tensor([1, 3], [1, 3])
-        case (COMP_TYPES_XYZ_3D)
-            D_TT(1:3, 1:3) = tensor
-        end select
+        D_TT(:, :) = lambda%get_matrix()
     end subroutine compute_diffusion_term_thermal
 
     !> \((\partial\lambda_0/\partial p_w,\partial\lambda_0/\partial T)\) of the isotropic conductivity

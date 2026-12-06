@@ -7,12 +7,17 @@ contains
     module procedure install_nodal_flux
         if (allocated(self%nodal)) deallocate (self%nodal)
         allocate (self%nodal)
-        call self%nodal%initialize(num_cells, num_nodes, max_cell_nodes)
+        call self%nodal%initialize(dimension, num_cells, num_nodes, max_cell_nodes)
     end procedure install_nodal_flux
 
     module procedure integrate_nodal_cell
-        call self%nodal%integrate_cell(cell, slot, nodes, weights, mobility_of(inverse_mobility), &
-                                       layout%density*layout%gravity, measures, gradients)
+        real(real64) :: mobility(MAX_DIMENSION, MAX_DIMENSION)
+
+        mobility = mobility_of(inverse_mobility, layout%dimension)
+        associate (n => layout%dimension)
+            call self%nodal%integrate_cell(cell, slot, nodes, weights, mobility(:n, :n), layout%density*layout%gravity(:n), &
+                                           measures, gradients)
+        end associate
     end procedure integrate_nodal_cell
 
     !> The closure at the nodes of one cell, from its dofs.
@@ -93,7 +98,7 @@ contains
         real(real64), intent(inout) :: rows(:)
         logical, intent(inout) :: ok
 
-        real(real64) :: capacity, flux(PLANE_DIMENSION), temperature_gradient(PLANE_DIMENSION)
+        real(real64) :: capacity, flux(size(gradients, 1)), temperature_gradient(size(gradients, 1))
         integer(int32) :: q
 
         do q = 1, size(measures, kind=int32)
@@ -130,8 +135,8 @@ contains
         real(real64), intent(inout) :: element(:)
         logical, intent(inout) :: ok
 
-        real(real64) :: capacity, flux(PLANE_DIMENSION), temperature_gradient(PLANE_DIMENSION)
-        real(real64) :: flux_slopes(PLANE_DIMENSION, size(liquid), 2), weight
+        real(real64) :: capacity, flux(size(gradients, 1)), temperature_gradient(size(gradients, 1))
+        real(real64) :: flux_slopes(size(gradients, 1), size(liquid), 2), weight
         integer(int32) :: i, j, n, q, row
 
         n = size(liquid, kind=int32)
@@ -173,8 +178,8 @@ contains
         real(real64), intent(in) :: conductivity
         real(real64), intent(in) :: liquid(:)
         real(real64), intent(inout) :: capacity
-        real(real64), intent(inout) :: flux(PLANE_DIMENSION)
-        real(real64), intent(inout) :: temperature_gradient(PLANE_DIMENSION)
+        real(real64), intent(inout) :: flux(:)
+        real(real64), intent(inout) :: temperature_gradient(:)
         logical, intent(inout) :: ok
 
         call self%points(point, cell)%read_value(CLOSURE_CARRIED, capacity, ok)
@@ -193,9 +198,11 @@ contains
         call evaluate_cell_nodes(self, layout, cell, coefficients, .false., conductivity, liquid, slopes, ok)
         if (.not. ok) return
         flux = 0.0_real64
-        do q = 1, size(measures, kind=int32)
-            flux = flux + measures(q)*self%nodal%compute_flux(cell, conductivity, liquid, gradients(:, :, q))
-        end do
+        associate (n => size(gradients, 1))
+            do q = 1, size(measures, kind=int32)
+                flux(:n) = flux(:n) + measures(q)*self%nodal%compute_flux(cell, conductivity, liquid, gradients(:, :, q))
+            end do
+        end associate
         flux = flux/sum(measures)
     end procedure compute_nodal_cell_flux
 

@@ -129,7 +129,7 @@ contains
             if (ok) call self%evaluate_free(state%slot, state%temperature - offset(tangent_temperature), &
                                             state%pressure - offset(tangent_pressure), NO_PARTS, .false., values, behind, ok)
             if (.not. ok) cycle
-            state%curvatures(:, w) = apply_tensor(state%gradients, &
+            state%curvatures(:, w) = matmul(state%gradients, &
                                                   (ahead(:, CLOSURE_LIQUID_PRESSURE) - behind(:, CLOSURE_LIQUID_PRESSURE)) &
                                                   /(2.0_real64*HESSIAN_STEPS(w)))
         end do
@@ -138,44 +138,46 @@ contains
     ! ---- Values for the setup and the output ----
 
     module procedure compute_inverse_mobility
-        real(real64) :: conductivity(PLANE_DIMENSION, PLANE_DIMENSION)
+        real(real64) :: conductivity(MAX_DIMENSION, MAX_DIMENSION)
         integer(int32) :: k
 
         conductivity = 0.0_real64
-        do k = 1, PLANE_DIMENSION
+        do k = 1, layout%dimension
             conductivity(k, k) = self%closure%get_saturated_conductivity(slot)
         end do
-        call invert_mobility(conductivity, layout%density, gravity_acceleration, inverse_mobility, ok)
+        call invert_mobility(conductivity, layout%dimension, layout%density, gravity_acceleration, inverse_mobility, ok)
     end procedure compute_inverse_mobility
 
     !> \(\Lambda^{-1}=\rho g\,K^{-1}\), row major, from a saturated conductivity \(K\) in m/s.
     !>
     !> Fails by returning `ok = .false.` on a nonpositive density or gravity, or
     !> a tensor that is not symmetric positive definite.
-    subroutine invert_mobility(conductivity, density, gravity_magnitude, inverse_mobility, ok)
+    subroutine invert_mobility(conductivity, dimension, density, gravity_magnitude, inverse_mobility, ok)
         implicit none (type, external)
-        real(real64), intent(in) :: conductivity(PLANE_DIMENSION, PLANE_DIMENSION)
+        real(real64), intent(in) :: conductivity(MAX_DIMENSION, MAX_DIMENSION)
+        !> Of the cells, where the conductivity ends.
+        integer(int32), intent(in) :: dimension
         real(real64), intent(in) :: density
         real(real64), intent(in) :: gravity_magnitude
-        real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        real(real64), intent(inout) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
         logical, intent(inout) :: ok
 
+        real(real64) :: adjugate(MAX_DIMENSION, MAX_DIMENSION), inverse(MAX_DIMENSION, MAX_DIMENSION)
         real(real64) :: determinant, weight, asymmetry, scale
 
         ok = .false.
         if (density <= 0.0_real64 .or. gravity_magnitude <= 0.0_real64) return
         scale = maxval(abs(conductivity))
         if (scale <= 0.0_real64) return
-        asymmetry = abs(conductivity(1, 2) - conductivity(2, 1))
+        asymmetry = maxval(abs(conductivity - transpose(conductivity)))
         if (asymmetry > 1.0e-12_real64*scale) return
-        determinant = conductivity(1, 1)*conductivity(2, 2) - conductivity(1, 2)*conductivity(2, 1)
-        if (conductivity(1, 1) <= 0.0_real64 .or. conductivity(2, 2) <= 0.0_real64) return
-        if (determinant <= 0.0_real64) return
+        call compute_adjugate(conductivity, dimension, adjugate, determinant)
+        ! Positive definite: the leading minors of every order are positive.
+        if (conductivity(1, 1) <= 0.0_real64 .or. adjugate(3, 3) <= 0.0_real64 .or. determinant <= 0.0_real64) return
         weight = density*gravity_magnitude/determinant
-        inverse_mobility(1) = weight*conductivity(2, 2)
-        inverse_mobility(2) = -weight*conductivity(1, 2)
-        inverse_mobility(3) = -weight*conductivity(2, 1)
-        inverse_mobility(4) = weight*conductivity(1, 1)
+        inverse = 0.0_real64
+        inverse(:dimension, :dimension) = weight*adjugate(:dimension, :dimension)
+        inverse_mobility = reshape(transpose(inverse), [MAX_DIMENSION*MAX_DIMENSION])
         ok = .true.
     end subroutine invert_mobility
 
@@ -196,7 +198,7 @@ contains
     end procedure describe_state
 
     module procedure compute_darcy_flux
-        real(real64) :: driver(PLANE_DIMENSION), values(CLOSURE_COUNT), slopes(2, CLOSURE_SLOPES_COUNT)
+        real(real64) :: driver(MAX_DIMENSION), values(CLOSURE_COUNT), slopes(2, CLOSURE_SLOPES_COUNT)
         logical :: flow(CLOSURE_COUNT)
 
         flow = NO_PARTS
@@ -207,7 +209,7 @@ contains
         driver = slopes(tangent_pressure, CLOSURE_LIQUID_PRESSURE)*pressure_gradient &
                  + slopes(tangent_temperature, CLOSURE_LIQUID_PRESSURE)*temperature_gradient &
                  - layout%density*layout%gravity
-        flux = -values(CLOSURE_CONDUCTIVITY)*apply_tensor(mobility_of(inverse_mobility), driver)
+        flux = -values(CLOSURE_CONDUCTIVITY)*apply_tensor(mobility_of(inverse_mobility, layout%dimension), driver)
     end procedure compute_darcy_flux
 
 end submodule weak_form_evaluator

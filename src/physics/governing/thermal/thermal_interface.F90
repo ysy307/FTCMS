@@ -11,7 +11,6 @@ module physics_governing_thermal
 
     type :: type_thermal
         private
-        integer(int32) :: computation_type
         integer(int32) :: computation_dimension
         logical :: enable_vapor_transport = .true.
         type(type_constitutive_manager) :: physics
@@ -81,7 +80,7 @@ module physics_governing_thermal
             class(type_thermal), intent(in) :: self
             integer(int32), intent(in) :: material_id
             type(type_state), intent(inout) :: state
-            real(real64), intent(inout) :: D_TT(:, :)
+            real(real64), intent(inout) :: D_TT(3, 3)
             real(real64), intent(inout), optional :: isotropic_tangent(2)
             type(type_state_thc) :: lambda
 
@@ -123,7 +122,7 @@ module physics_governing_thermal
                                                                configs_density, configs_specific_heat, &
                                                                configs_heat_capacity, configs_thermal_conductivity, &
                                                                configs_wrf, configs_hcf, configs_gcc, &
-                                                               computation_type, computation_dimension, &
+                                                               computation_dimension, &
                                                                enable_vapor_transport)
             implicit none (type, external)
             class(type_thermal), intent(inout) :: self
@@ -144,7 +143,6 @@ module physics_governing_thermal
             !> Freezing curve of each region.
             type(type_config_gcc), intent(in) :: configs_gcc(:)
             !> Computation type the coefficient tensors are laid out for.
-            integer(int32), intent(in) :: computation_type
             !> Computation dimension of those tensors.
             integer(int32), intent(in) :: computation_dimension
             !> Whether the vapour terms take part in storage and transport.

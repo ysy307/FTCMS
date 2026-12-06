@@ -126,10 +126,9 @@ PetscErrorCode ftcms_cell_ds(DM dm, PetscInt cell, PetscDS *ds)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* A triangle is affine; a quadrilateral is when its diagonals share their middle. */
-PetscErrorCode ftcms_cell_is_affine(DM dm, PetscInt cell, PetscBool *affine)
+/* Whether a quadrilateral, a cell or a face, has diagonals that share their middle. */
+static PetscErrorCode is_parallelogram(DM dm, PetscInt point, PetscBool *parallelogram)
 {
-  DMPolytopeType     shape;
   PetscBool          is_dg;
   const PetscScalar *array;
   PetscScalar       *x = NULL;
@@ -137,19 +136,38 @@ PetscErrorCode ftcms_cell_is_affine(DM dm, PetscInt cell, PetscBool *affine)
   PetscReal          gap = 0.0, extent = 0.0;
 
   PetscFunctionBegin;
-  PetscCall(DMPlexGetCellType(dm, cell, &shape));
-  *affine = PETSC_TRUE;
-  if (shape != DM_POLYTOPE_QUADRILATERAL) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(DMGetCoordinateDim(dm, &dim));
-  PetscCall(DMPlexGetCellCoordinates(dm, cell, &is_dg, &size, &array, &x));
-  PetscCheck(size == 4 * dim, PETSC_COMM_SELF, PETSC_ERR_SUP, "Cell %" PetscInt_FMT " has %" PetscInt_FMT " coordinates", cell, size);
+  PetscCall(DMPlexGetCellCoordinates(dm, point, &is_dg, &size, &array, &x));
+  PetscCheck(size == 4 * dim, PETSC_COMM_SELF, PETSC_ERR_SUP, "Quadrilateral %" PetscInt_FMT " has %" PetscInt_FMT " coordinates", point, size);
   for (d = 0; d < dim; ++d) {
     gap    = PetscMax(gap, PetscAbsScalar(x[d] - x[dim + d] + x[2 * dim + d] - x[3 * dim + d]));
     extent = PetscMax(extent, PetscMax(PetscAbsScalar(x[2 * dim + d] - x[d]), PetscAbsScalar(x[3 * dim + d] - x[dim + d])));
   }
-  PetscCall(DMPlexRestoreCellCoordinates(dm, cell, &is_dg, &size, &array, &x));
+  PetscCall(DMPlexRestoreCellCoordinates(dm, point, &is_dg, &size, &array, &x));
   /* Mesh files carry coordinates rounded near 1e-14. */
-  *affine = gap <= 1.0e-9 * extent ? PETSC_TRUE : PETSC_FALSE;
+  *parallelogram = gap <= 1.0e-9 * extent ? PETSC_TRUE : PETSC_FALSE;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/*
+ * A simplex is affine; a product of simplices and segments is when every quadrilateral of its closure, itself in the
+ * plane, is a parallelogram: the map's terms of more than one reference coordinate then vanish.
+ */
+PetscErrorCode ftcms_cell_is_affine(DM dm, PetscInt cell, PetscBool *affine)
+{
+  DMPolytopeType shape;
+  PetscInt      *closure = NULL, size, n;
+
+  PetscFunctionBegin;
+  *affine = PETSC_TRUE;
+  PetscCall(DMPlexGetCellType(dm, cell, &shape));
+  if (DMPolytopeTypeGetNumVertices(shape) == DMPolytopeTypeGetDim(shape) + 1) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(DMPlexGetTransitiveClosure(dm, cell, PETSC_TRUE, &size, &closure));
+  for (n = 0; n < size && *affine; ++n) {
+    PetscCall(DMPlexGetCellType(dm, closure[2 * n], &shape));
+    if (shape == DM_POLYTOPE_QUADRILATERAL) PetscCall(is_parallelogram(dm, closure[2 * n], affine));
+  }
+  PetscCall(DMPlexRestoreTransitiveClosure(dm, cell, PETSC_TRUE, &size, &closure));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -172,6 +190,12 @@ PetscErrorCode ftcms_space_shapes(DM dm, PetscInt *count, PetscInt shapes[])
     found[shape] = 1;
   }
   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, found, DM_NUM_POLYTOPES, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)dm)));
+  /* PETSc 3.25 maps an affine prism with a wrong Jacobian (DMPlexComputeCellGeometryAffineFEM), cannot map a point back
+     into one (DMPlexCoordinatesToReference) and fails to set up its H(div) dual space. */
+  PetscCheck(!found[DM_POLYTOPE_TRI_PRISM], PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP,
+             "Not implemented: prisms, on which PETSc has a wrong affine map, no inverse map and no H(div) element");
+  PetscCheck(!found[DM_POLYTOPE_PYRAMID], PetscObjectComm((PetscObject)dm), PETSC_ERR_SUP,
+             "Not implemented: pyramids, on which PETSc has no space, dual space or element");
   for (k = 0; k < DM_NUM_POLYTOPES; ++k) {
     if (!found[k]) continue;
     PetscCheck(n < *count, PetscObjectComm((PetscObject)dm), PETSC_ERR_ARG_SIZ, "The mesh has more than %" PetscInt_FMT " cell shapes", *count);
@@ -513,7 +537,10 @@ PetscErrorCode ftcms_space_create_element(DM dm, PetscInt shape, PetscInt kind, 
 
   /* Building a trimmed dual space touches an inert floating point exception inside PETSc. */
   PetscCall(PetscFPTrapPush(PETSC_FP_TRAP_OFF));
-  if (kind == FTCMS_ELEMENT_VALUE && (is_tensor || simplex)) {
+  if (kind == FTCMS_ELEMENT_FLUX && dim == 1) {
+    /* On a segment H(div) is H^1: RT_k is P_(k+1) of the one component, its functional at a vertex the value there. */
+    PetscCall(create_value_element(comm, ct, 1, trimmed ? degree + 1 : degree, continuous, PETSC_FALSE, order, fe));
+  } else if (kind == FTCMS_ELEMENT_VALUE && (is_tensor || simplex)) {
     PetscCall(create_value_element(comm, ct, components, degree, continuous, is_equispaced ? PETSC_TRUE : PETSC_FALSE, order, fe));
   } else {
     if (kind == FTCMS_ELEMENT_VALUE) {
@@ -782,12 +809,16 @@ static PetscErrorCode set_symmetries(DM dm, PetscFE fe, PetscInt field, PetscSec
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Give face field `index`, field `field` of the section, degree + 1 unknowns on every face it was placed on. Collective. */
+/*
+ * Give face field `index`, field `field` of the section, the unknowns of degree `degree` on every face it was placed
+ * on: one on the point a face of a segment is, degree + 1 on an edge, (degree + 1)(degree + 2) / 2 on a triangle and
+ * (degree + 1)^2 on a quadrilateral. Collective.
+ */
 static PetscErrorCode add_face_field(DM dm, PetscSection section, PetscInt index, PetscInt field, PetscInt degree)
 {
   DMLabel  marks;
   char     name[64];
-  PetscInt f_start, f_end, p;
+  PetscInt f_start, f_end, p, count;
 
   PetscFunctionBegin;
   PetscCall(get_face_field_label(dm, index, PETSC_TRUE, &marks));
@@ -797,12 +828,15 @@ static PetscErrorCode add_face_field(DM dm, PetscSection section, PetscInt index
   PetscCall(PetscSectionSetFieldComponents(section, field, 1));
   PetscCall(DMPlexGetHeightStratum(dm, 1, &f_start, &f_end));
   for (p = f_start; p < f_end; ++p) {
-    PetscInt mark;
+    DMPolytopeType shape;
+    PetscInt       mark;
 
     PetscCall(DMLabelGetValue(marks, p, &mark));
     if (mark < 1) continue;
-    PetscCall(PetscSectionSetFieldDof(section, p, field, degree + 1));
-    PetscCall(PetscSectionAddDof(section, p, degree + 1));
+    PetscCall(DMPlexGetCellType(dm, p, &shape));
+    count = shape == DM_POLYTOPE_POINT ? 1 : shape == DM_POLYTOPE_SEGMENT ? degree + 1 : shape == DM_POLYTOPE_TRIANGLE ? (degree + 1) * (degree + 2) / 2 : (degree + 1) * (degree + 1);
+    PetscCall(PetscSectionSetFieldDof(section, p, field, count));
+    PetscCall(PetscSectionAddDof(section, p, count));
   }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -849,7 +883,7 @@ static PetscErrorCode set_section_keeping_ds(DM dm, PetscSection section)
  * cell those of its own shape. Fails when two shapes do not agree on a shared
  * point, which the families of one kind and degree do.
  *
- * A face field has no element: its unknowns, degree + 1 per face it was placed on,
+ * A face field has no element: its unknowns, those of its degree on every face it was placed on,
  * follow those of the elements, so a cell's closure starts with what the elements
  * hold. A DM with face fields cannot make its own matrix: see ftcms_space_give_matrix.
  *

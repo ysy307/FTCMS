@@ -69,7 +69,7 @@ contains
         call self%schedule%initialize(input, OUTPUT_TYPES_FIELD, time, file_format)
         self%directory = directory
         self%hdf5 = file_format == FILE_FORMATS_HDF5
-        call self%xdmf%initialize(directory%get_path()//"Files/", STEM)
+        call self%xdmf%initialize(directory%get_path()//"Files/", STEM, input%get_computation_dimension())
         self%count = 0
         allocate (self%times(0), self%quantities(0))
         if (.not. self%schedule%is_active()) return

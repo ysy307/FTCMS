@@ -6,7 +6,7 @@ submodule(app_ftcms) ftcms_setup
     use, intrinsic :: iso_c_binding, only: c_int, c_ptr, c_funloc, c_null_ptr, c_bool, c_double, c_int32_t, c_loc, &
             c_f_pointer, c_associated
     use :: stdlib_logger, only:global_logger, information_level, warning_level
-    use :: module_core, only:COMP_TYPES, IC_TARGETS, IC_METHODS, &
+    use :: module_core, only:IC_TARGETS, IC_METHODS, &
                               type_config_ic, type_config_bc, type_config_time, type_config_time_ats, &
                               THERMAL_BC_TYPES, HYDRAULIC_BC_TYPES
     use :: core_physical_constants, only:gravity_acceleration, reference_water_density
@@ -15,14 +15,14 @@ submodule(app_ftcms) ftcms_setup
     use :: core_interop_petscfe_assembly, only: PETSCFE_ASSEMBLY
     use :: core_interop_petscfe_space, only: scalar_element
     use :: core_interop_petscplex, only: couple_plex
-    use :: core_constants_ids, only: COMP_TYPES_XZ_2D, HYDRAULIC_BC_TYPES_DIRICHLET, &
+    use :: core_constants_ids, only: HYDRAULIC_BC_TYPES_DIRICHLET, &
             HYDRAULIC_BC_TYPES_SEEPAGE, IC_METHODS_UNIFORM, IC_TARGETS_HYDRAULIC, IC_TARGETS_POROSITY, IC_TARGETS_THERMAL, &
             PHYSICS_TYPES_COUNT, PHYSICS_TYPES_HYDRAULIC, PHYSICS_TYPES_THERMAL, THERMAL_BC_TYPES_DIRICHLET, &
             AUX_INVERSE_MOBILITY, AUX_MATERIAL, AUX_PRESSURE_OLD, AUX_PRESSURE_OLDER, &
             AUX_PRESSURE_OLDER_CONSTANT, AUX_PRESSURE_OLD_CONSTANT, AUX_SOURCE, AUX_TEMPERATURE_OLD, &
             AUX_TEMPERATURE_OLDER, AUX_TEMPERATURE_OLDER_CONSTANT, AUX_TEMPERATURE_OLD_CONSTANT, SLOT_ESSENTIAL_FLUX, &
             SLOT_ESSENTIAL_POTENTIAL, SLOT_FACE_INFLOW, SLOT_FACE_SEEPAGE, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, &
-            SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL
+            SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, FLUX_SPACES_BREZZI_DOUGLAS_MARINI
     use :: core_validation_check_status, only: check_status
     implicit none (type, external)
 
@@ -59,8 +59,8 @@ contains
         end if
 
         call choose_discretization(self)
-        call build_field_table(self)
         call build_dm(self)
+        call build_field_table(self)
         call install_materials(self)
         call choose_scales(self)
         call build_fields(self)
@@ -80,7 +80,7 @@ contains
         call write_output(self, force=.true.)
     end subroutine initialize_ftcms
 
-    !> The solve DM: a copy of the input's mesh, which must be intrinsic 2D, with the
+    !> The solve DM: a copy of the input's mesh, whose cells are of the dimension of its coordinates, with the
     !> neighbours of this rank's cells where unknowns are coupled across faces.
     subroutine build_dm(self)
         implicit none (type, external)
@@ -97,9 +97,8 @@ contains
         call check_status(ierr, "PETSc could not report the mesh dimension")
         call DMGetCoordinateDim(mesh, coordinate_dimension, ierr)
         call check_status(ierr, "PETSc could not report the coordinate dimension")
-        if (dimension /= PLANE_DIMENSION .or. dimension /= coordinate_dimension) then
-            error stop "Kernels exist for two-dimensional analyses only"
-        end if
+        if (dimension /= coordinate_dimension) error stop "The cells are not of the dimension of their coordinates"
+        self%dimension = dimension
         if (self%coupled) then
             call couple_plex(transfer(mesh%v, c_null_ptr), handle, cerr)
             call check_status(cerr, "PETSc could not copy the mesh")
@@ -152,10 +151,11 @@ contains
         PetscReal :: low(3), high(3)
         PetscErrorCode :: ierr
         integer(int32) :: m
+        integer(int32), allocatable :: axes(:)
 
         call DMGetBoundingBox(self%dm, low, high, ierr)
         if (ierr /= 0) error stop "PETSc could not measure the mesh"
-        self%length_scale = maxval(high(1:PLANE_DIMENSION) - low(1:PLANE_DIMENSION))
+        self%length_scale = maxval(high(1:self%dimension) - low(1:self%dimension))
         if (.not. (self%length_scale > 0.0_real64)) error stop "The mesh has no extent"
 
         self%flux_scale = 0.0_real64
@@ -164,8 +164,10 @@ contains
         end do
 
         self%density = reference_water_density
+        ! Gravity acts along the z of the mesh file.
         self%gravity = 0.0_real64
-        if (self%computation_type == COMP_TYPES_XZ_2D) self%gravity(2) = -gravity_acceleration
+        allocate (axes, source=self%input%get_computation_axes())
+        where (axes == 3) self%gravity(:size(axes)) = -gravity_acceleration
 
         call read_initial_potentials(self)
         self%pressure_scale = max(abs(self%initial_pressure), self%density*gravity_acceleration*self%length_scale)
@@ -266,7 +268,7 @@ contains
         call space%initialize(transfer(self%aux_dm%v, c_null_ptr), cerr)
         call check_status(cerr, "PETSc could not read the cell shapes of the auxiliary mesh")
         ! In `AUX` order.
-        call space%add_field("inverse_mobility", scalar_element(0_int32, components=PLANE_DIMENSION**2))
+        call space%add_field("inverse_mobility", scalar_element(0_int32, components=MAX_DIMENSION**2))
         call space%add_field("material", scalar_element(0_int32))
         call space%add_field("source", scalar_element(0_int32))
         call space%add_field("temperature_old", temperature)
@@ -306,7 +308,7 @@ contains
         PetscScalar, pointer :: raw(:)
         PetscInt :: cell, c_start, c_end, offset, material
         PetscErrorCode :: ierr
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+        real(real64) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
         integer(int32) :: slot
         logical :: ok
 
@@ -327,7 +329,7 @@ contains
 
             call PetscSectionGetFieldOffset(section, cell, AUX_INVERSE_MOBILITY - 1, offset, ierr)
             call check_status(ierr, "PETSc could not locate a cell coefficient")
-            raw(offset + 1:offset + PLANE_DIMENSION**2) = inverse_mobility
+            raw(offset + 1:offset + MAX_DIMENSION**2) = inverse_mobility
             call PetscSectionGetFieldOffset(section, cell, AUX_MATERIAL - 1, offset, ierr)
             call check_status(ierr, "PETSc could not locate a cell coefficient")
             raw(offset + 1) = real(slot, real64)
@@ -353,7 +355,7 @@ contains
         slot = nint(raw(offset + 1), int32)
         call PetscSectionGetFieldOffset(section, cell, AUX_INVERSE_MOBILITY - 1, offset, ierr)
         call check_status(ierr, "PETSc could not locate a cell coefficient")
-        inverse_mobility = raw(offset + 1:offset + PLANE_DIMENSION**2)
+        inverse_mobility = raw(offset + 1:offset + MAX_DIMENSION**2)
         call VecRestoreArrayRead(self%accepted_auxiliary, raw, ierr)
         call check_status(ierr, "PETSc could not close the auxiliary vector")
     end procedure cell_coefficients
@@ -381,7 +383,7 @@ contains
                 ierr = 0
                 ! PETSc's depth label holds every face at the value of their dimension.
                 call self%field_table%elements%place(field_of(self, id, ROLE_FACE) - self%field_table%num_fields, "depth", &
-                                                     PLANE_DIMENSION - 1_int32, ierr)
+                                                     self%dimension - 1_int32, ierr)
                 if (ierr /= 0) error stop "PETSc could not place the face unknowns of a hybridized equation"
             end if
             if (has_flux(self, id) .or. any(self%space(id) == [FE_SPACES_LOCAL_DISCONTINUOUS, FE_SPACES_HYBRIDIZED])) then
@@ -889,6 +891,10 @@ contains
             call set_default_option("-"//trim(direct)//"ksp_type", "preonly")
             call set_default_option("-"//trim(direct)//"pc_type", "lu")
             call set_default_option("-"//trim(direct)//"pc_factor_mat_solver_type", "mumps")
+            ! The rows of the cell values of a mixed form hold on their diagonal only the storage over the step, near
+            ! zero in a long step: MUMPS delays their pivots, which its estimate of the workspace leaves out. Room for
+            ! the delayed pivots to double the factors.
+            call set_default_option("-"//trim(direct)//"mat_mumps_icntl_14", "100")
         end if
 
         call SNESCreate(PETSC_COMM_WORLD, self%snes, ierr)
@@ -938,6 +944,9 @@ contains
         vertices = self%nodal_flux .and. has_flux(self, PHYSICS_TYPES_HYDRAULIC)
         call self%assembly%volume%initialize(handles%dm, cerr, handles%aux_dm, vertices)
         call check_status(cerr, "The assembly does not support this discretisation")
+        if (vertices .and. self%flux_space(PHYSICS_TYPES_HYDRAULIC) == FLUX_SPACES_BREZZI_DOUGLAS_MARINI) then
+            call refuse_twisted_cells(self)
+        end if
         call self%assembly%faces%initialize(handles%dm, cerr, handles%aux_dm)
         call check_status(cerr, "The assembly does not support this discretisation")
         if (self%coupled) call install_faces(self, handles)
@@ -980,6 +989,28 @@ contains
                                            "normal to their faces on this mesh, and a two-point flux does not converge there")
         end if
     end subroutine install_faces
+
+    !> Refuse BDM_1 resisting at the vertices of a cell that is no parallelogram.
+    !>
+    !> The vertex rule integrates BDM_1's quadratic functions on parallelograms only:
+    !> elsewhere the flux of the two-layer flow is 9-11% off on quadrilaterals
+    !> distorted by a quarter of their size, while RT0 stays exact.
+    subroutine refuse_twisted_cells(self)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+
+        !> A spread of the vertex weights this small is the round-off of a parallelogram.
+        real(real64), parameter :: PARALLEL = 1.0e-6_real64
+        integer(int32) :: twisted, ierr
+
+        twisted = merge(1_int32, 0_int32, self%assembly%volume%get_twist() > PARALLEL)
+        call self%comm%compute_global_max(twisted, ierr)
+        call check_status(ierr, "MPI could not compare the cells")
+        if (twisted == 0) return
+        write (*, '(a)') "Not implemented: brezzi_douglas_marini with nodal coefficients on quadrilaterals that are "// &
+            "not parallelograms; use raviart_thomas"
+        error stop "The vertex rule integrates BDM_1 on parallelograms only"
+    end subroutine refuse_twisted_cells
 
     !> The C handles of the DMs and of the auxiliary vector an assembly reads.
     function handles_of(self) result(handles)

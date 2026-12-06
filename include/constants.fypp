@@ -259,11 +259,11 @@
         'obj_name'   : 'COMP_TYPES', &
         'category'   : 'COMP_TYPE', &
         'suffix'     : 'comp_type', &
-        'description': 'Component types', &
+        'description': 'Dimensions of the analysis', &
         'items'      : [ &
-            ('XY_2D',  1, '2d_xy'), &
-            ('XZ_2D',  2, '2d_xz'), &
-            ('XYZ_3D', 3, '3d') &
+            ('LINE_1D',  1, '1d'), &
+            ('PLANE_2D', 2, '2d'), &
+            ('SOLID_3D', 3, '3d') &
         ], &
         'num' : 3, &
         'id_range' : [1, 3] &
@@ -933,11 +933,12 @@
             ('THERMAL_CONDUCTIVITY',     6, 'thermal_conductivity'), &
             ('HEAT_CAPACITY',            7, 'heat_capacity'), &
             ('HYDRAULIC_CONDUCTIVITY',   8, 'hydraulic_conductivity'), &
-            ('FLUX',                     9, 'flux', r'the first of the two flux components in the plane'), &
-            ('FLUX_SECOND',              10, 'flux_second', r'the second flux component') &
+            ('FLUX',                     9, 'flux', r'the first of three flux components'), &
+            ('FLUX_SECOND',              10, 'flux_second', r'the second flux component'), &
+            ('FLUX_THIRD',               11, 'flux_third', r'the third flux component') &
         ], &
-        'num' : 10, &
-        'id_range' : [1, 10] &
+        'num' : 11, &
+        'id_range' : [1, 11] &
     }
 
     #:set constant_id_groups = [ &

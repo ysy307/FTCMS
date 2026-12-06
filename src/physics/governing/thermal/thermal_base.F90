@@ -75,7 +75,6 @@ contains
         call self%initialize_from_configs(active_region_ids, density_info, &
                                           specific_heat_info, heat_capacity_info, thermal_conductivity_info, &
                                           wrf_model_info, hcf_model_info, gcc_model_info, &
-                                          input%get_computation_type(), &
                                           input%get_computation_dimension(), &
                                           input%is_vapor_transport_enabled())
 
@@ -85,7 +84,7 @@ contains
                                                            configs_density, configs_specific_heat, &
                                                            configs_heat_capacity, configs_thermal_conductivity, &
                                                            configs_wrf, configs_hcf, configs_gcc, &
-                                                           computation_type, computation_dimension, &
+                                                           computation_dimension, &
                                                            enable_vapor_transport)
         implicit none (type, external)
         class(type_thermal), intent(inout) :: self
@@ -97,7 +96,6 @@ contains
         type(type_config_wrf), intent(in) :: configs_wrf(:)
         type(type_config_hcf), intent(in) :: configs_hcf(:)
         type(type_config_gcc), intent(in) :: configs_gcc(:)
-        integer(int32), intent(in) :: computation_type
         integer(int32), intent(in) :: computation_dimension
         logical, intent(in) :: enable_vapor_transport
 
@@ -118,7 +116,6 @@ contains
                                      configs_specific_heat, configs_heat_capacity, configs_thermal_conductivity, &
                                      configs_wrf, configs_hcf, configs_gcc)
 
-        self%computation_type = computation_type
         self%computation_dimension = computation_dimension
         self%enable_vapor_transport = enable_vapor_transport
 
@@ -129,7 +126,6 @@ contains
         class(type_thermal), intent(inout) :: self
 
         self%computation_dimension = 0
-        self%computation_type = 0
 
     end subroutine destroy_type_thermal
 end submodule thermal_base

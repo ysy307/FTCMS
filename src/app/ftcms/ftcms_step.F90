@@ -328,7 +328,7 @@ contains
         iterations = taken
         call SNESGetConvergedReason(self%snes, reason, ierr)
         call check_status(ierr, "SNES could not report why it stopped")
-        if (reason%v > 0) then
+        if (reason%v > 0 .or. failed_on_round_off(self, reason)) then
             call VecNorm(self%solution, NORM_INFINITY, norm, ierr)
             call check_status(ierr, "PETSc could not measure the solution")
             converged = ieee_is_finite(norm)
@@ -339,6 +339,31 @@ contains
             call refuse_step(self)
         end if
     end subroutine attempt_step
+
+    !> Whether the line search failed on a Newton step shorter than the step tolerance times the solution, which
+    !> newtonls takes as converged after a failed search: nleqerr returns without the length of the step it failed on,
+    !> so newtonls cannot tell, and a step started at round-off would be refused.
+    logical function failed_on_round_off(self, reason)
+        implicit none (type, external)
+        class(type_ftcms), intent(in) :: self
+        SNESConvergedReason, intent(in) :: reason
+
+        Vec :: update
+        PetscReal :: absolute, relative, step, update_norm, solution_norm
+        PetscInt :: iterations, evaluations
+        PetscErrorCode :: ierr
+
+        failed_on_round_off = .false.
+        if (reason%v /= SNES_DIVERGED_LINE_SEARCH%v) return
+        call SNESGetTolerances(self%snes, absolute, relative, step, iterations, evaluations, ierr)
+        call check_status(ierr, "SNES could not report its tolerances")
+        call SNESGetSolutionUpdate(self%snes, update, ierr)
+        call check_status(ierr, "SNES could not report its last step")
+        call VecNorm(update, NORM_2, update_norm, ierr)
+        if (ierr == 0) call VecNorm(self%solution, NORM_2, solution_norm, ierr)
+        call check_status(ierr, "PETSc could not measure the last step")
+        failed_on_round_off = update_norm < step*solution_norm
+    end function failed_on_round_off
 
     module procedure insert_essential_values
         PetscScalar, pointer :: raw(:)

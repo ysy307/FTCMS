@@ -86,7 +86,7 @@ contains
         real(real64) :: whole(size(u))
         integer(int32) :: kind, component
 
-        if (size(normal) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
+        if (size(normal) /= layout%dimension) error stop "The weak form is integrated in the dimension of the cells"
         whole = u
         if (layout%enriched) call fold_potentials(layout%forms, 1_int32, whole)
         call conditions%get_role(boundary, kind, component)
@@ -150,12 +150,13 @@ contains
                 call evaluator%evaluate_free(material, temperature, potential, NO_PARTS, .false., values, slopes, ok)
                 if (.not. ok) then
                     call evaluator%note_fault(material, temperature, potential)
-                    f0(layout%forms(law)%flux:layout%forms(law)%flux + PLANE_DIMENSION - 1) = ieee_value(1.0_real64, ieee_quiet_nan)
+                    f0(layout%forms(law)%flux:layout%forms(law)%flux + layout%dimension - 1) = ieee_value(1.0_real64, &
+                                                                                                         ieee_quiet_nan)
                     return
                 end if
                 potential = values(CLOSURE_LIQUID_PRESSURE)
             end if
-            do d = 1, PLANE_DIMENSION
+            do d = 1, layout%dimension
                 f0(layout%forms(law)%flux + d - 1) = potential*normal(d)/layout%forms(law)%potential_scale
             end do
         case default
@@ -183,11 +184,11 @@ contains
 
         call conditions%get_role(slot, kind, component)
         associate (form => layout%forms(law_of(layout%forms, component)))
-            do d = 1, PLANE_DIMENSION
+            do d = 1, layout%dimension
                 f0(form%flux + d - 1) = u(component)*normal(d)
             end do
             call compute_face_condition(conditions, slot, kind, u(component), row, slope)
-            f0(component) = row - dot_product(u(form%flux:form%flux + PLANE_DIMENSION - 1), normal)*form%flux_scale &
+            f0(component) = row - dot_product(u(form%flux:form%flux + layout%dimension - 1), normal)*form%flux_scale &
                             *form%row_scale
         end associate
     end subroutine add_face_residual
@@ -269,7 +270,7 @@ contains
 
         call conditions%get_role(slot, kind, component)
         associate (form => layout%forms(law_of(layout%forms, component)))
-            do d = 1, PLANE_DIMENSION
+            do d = 1, layout%dimension
                 g0(form%flux + d - 1, component) = g0(form%flux + d - 1, component) + normal(d)
                 g0(component, form%flux + d - 1) = g0(component, form%flux + d - 1) - normal(d)*form%flux_scale*form%row_scale
             end do

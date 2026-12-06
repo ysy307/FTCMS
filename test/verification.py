@@ -13,7 +13,10 @@ the case, the expected value and the actual value.
 from __future__ import annotations
 
 import argparse
+import collections
+import copy
 import ctypes
+import itertools
 import json
 import math
 import os
@@ -45,40 +48,151 @@ MESHES = {"mixed": ("mixed", 0.0, 0), "distorted": ("mixed", 0.25, 0), "halves":
           "quadrilaterals": ("quadrilaterals", 0.25, 0), "refined": ("mixed", 0.25, 2),
           "rectangles": ("quadrilaterals", 0.0, 0), "triangles": ("triangles", 0.25, 0),
           # Small enough for a difference of the residual per unknown: how many cells each way.
-          "tiny": ("mixed", 0.25, 0, 2, 3), "tiny_triangles": ("triangles", 0.25, 0, 2, 3)}
+          "tiny": ("mixed", 0.25, 0, 2, 3), "tiny_triangles": ("triangles", 0.25, 0, 2, 3),
+          # The column's axis: segments along z, unequal or as the rows of "rectangles".
+          "line": ("line", 0.25, 0), "line_rows": ("line", 0.0, 0),
+          # The plane's cells moved along y (G8c): hexahedra, the plane's triangles as prisms, six tetrahedra a hexahedron.
+          "hexahedra": ("hexahedra", 0.25, 0), "boxes": ("hexahedra", 0.0, 0), "tetrahedra": ("tetrahedra", 0.0, 0),
+          "prisms": ("prisms", 0.25, 0), "pyramids": ("pyramids", 0.0, 0),
+          "tiny_hexahedra": ("hexahedra", 0.25, 0, 2, 3), "tiny_tetrahedra": ("tetrahedra", 0.0, 0, 2, 3),
+          # One cell across: what the rates of errors of a flow along z need, at an eighth of the column's cost. PETSc's
+          # regular refinement leaves tetrahedra six times flatter than Kuhn's, so finer boxes are split instead.
+          "slab": ("hexahedra", 0.25, 0, 1, 10, 1),
+          **{f"slab_tetrahedra_{k}": ("tetrahedra", 0.0, 0, 2 ** k, 10 * 2 ** k, 2 ** k) for k in range(3)}}
 
 
-def write_mesh(path: Path, cells: str, distortion: float, upper: int, nx: int = 4, nz: int = 10) -> None:
-    """The column as a Gmsh 2.2 file; material 1, and `upper` in its upper half, whose bottom stays a straight line."""
+def write_mesh(path: Path, cells: str, distortion: float, upper: int, nx: int = 4, nz: int = 10, ny: int = 2) -> None:
+    """The column as a Gmsh 2.2 file; material 1, and `upper` in its upper half, whose bottom stays a straight line.
+
+    A line is the column's axis at x = WIDTH / 2, its segments as the rows of the plane's cells, their ends the bottom (3)
+    and the top (5). A solid is the plane's cells moved along y over DEPTH in ny layers, a tetrahedron or a pyramid six
+    of each hexahedron, and its faces the bottom (3), the top (5) and the sides (2 at x = 0 or y = 0, 4 at the others).
+    """
     def number(i: int, j: int) -> int:
         return j * (nx + 1) + i + 1
 
-    lines = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$Nodes", str((nx + 1) * (nz + 1))]
-    for j in range(nz + 1):
-        for i in range(nx + 1):
-            x, z = WIDTH * i / nx, HEIGHT * j / nz
-            if 0 < i < nx:
-                x += distortion * WIDTH / nx * math.sin(2.3 * j + 1.7 * i)
-            if 0 < j < nz and 2 * j != nz:
-                z += distortion * HEIGHT / nz * math.cos(1.9 * j - 2.1 * i)
-            lines.append(f"{number(i, j)} {x:.17g} 0 {z:.17g}")
-    elements = []
-    for i in range(nx):
-        elements += [(1, 3, [number(i, 0), number(i + 1, 0)]), (1, 5, [number(i, nz), number(i + 1, nz)])]
-    for j in range(nz):
-        elements += [(1, 2, [number(0, j), number(0, j + 1)]), (1, 4, [number(nx, j), number(nx, j + 1)])]
+    def height(i: int, j: int) -> float:
+        z = HEIGHT * j / nz
+        if 0 < j < nz and 2 * j != nz:
+            z += distortion * HEIGHT / nz * math.cos(1.9 * j - 2.1 * i)
+        return z
+
+    def across(i: int, j: int) -> float:
+        x = WIDTH * i / nx
+        if 0 < i < nx:
+            x += distortion * WIDTH / nx * math.sin(2.3 * j + 1.7 * i)
+        return x
+
+    def row(plane: str, j: int) -> list:
+        """The plane's cells of row j, each turned to start at another corner."""
+        elements = []
         for i in range(nx):
             material = upper if 2 * j >= nz else 1
             corners = [number(i, j), number(i + 1, j), number(i + 1, j + 1), number(i, j + 1)]
             turned = corners[(i + j) % 4:] + corners[:(i + j) % 4]
-            if cells == "triangles" or (cells == "mixed" and (i + 2 * j) % 3 == 0) or (cells == "halves" and 2 * j < nz):
+            if plane == "triangles" or (plane == "mixed" and (i + 2 * j) % 3 == 0) or (plane == "halves" and 2 * j < nz):
                 elements += [(2, material, turned[:3]), (2, material, [turned[0], turned[2], turned[3]])]
             else:
                 elements.append((3, material, turned))
+        return elements
+
+    if cells == "line":
+        node_lines = [f"{j + 1} {WIDTH / 2:.17g} 0 {height(1, j):.17g}" for j in range(nz + 1)]
+        elements = [(15, 3, [1]), (15, 5, [nz + 1])] + [(1, upper if 2 * j >= nz else 1, [j + 1, j + 2]) for j in range(nz)]
+    elif cells in SOLIDS:
+        node_lines, elements = solid(cells, row, nx, ny, nz, across, height)
+    else:
+        node_lines, elements = [], []
+        for j in range(nz + 1):
+            for i in range(nx + 1):
+                node_lines.append(f"{number(i, j)} {across(i, j):.17g} 0 {height(i, j):.17g}")
+        for i in range(nx):
+            elements += [(1, 3, [number(i, 0), number(i + 1, 0)]), (1, 5, [number(i, nz), number(i + 1, nz)])]
+        for j in range(nz):
+            elements += [(1, 2, [number(0, j), number(0, j + 1)]), (1, 4, [number(nx, j), number(nx, j + 1)])]
+            elements += row(cells, j)
+    lines = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$Nodes", str(len(node_lines))] + node_lines
     lines += ["$EndNodes", "$Elements", str(len(elements))]
     lines += [f"{k} {kind} 2 {group} {group} " + " ".join(map(str, nodes))
               for k, (kind, group, nodes) in enumerate(elements, 1)]
     path.write_text("\n".join(lines + ["$EndElements", ""]))
+
+
+DEPTH = WIDTH / 2
+# The plane's cells a solid moves along y: hexahedra from quadrilaterals, prisms from triangles.
+SOLIDS = {"hexahedra": "quadrilaterals", "prisms": "triangles", "tetrahedra": "quadrilaterals", "pyramids": "quadrilaterals"}
+# Gmsh's faces of a tetrahedron (4), a hexahedron (5), a prism (6) and a pyramid (7), as positions of their nodes.
+FACES = {4: [(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)],
+         5: [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)],
+         6: [(0, 1, 2), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)],
+         7: [(0, 1, 2, 3), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]}
+
+
+def solid(cells: str, row, nx: int, ny: int, nz: int, across, height) -> tuple[list, list]:
+    """Nodes and elements of the plane's cells moved along y, each turned to a positive volume, and the outer faces.
+
+    Tetrahedra split every hexahedron of rectangles along its diagonal from the lowest corner (Kuhn), so that
+    neighbours split a shared face alike; pyramids join its faces to its centre.
+    """
+    plane = SOLIDS[cells]
+    layer = (nx + 1) * (nz + 1)
+    points = {k * layer + j * (nx + 1) + i + 1: (across(i, j), DEPTH * k / ny, height(i, j))
+              for k in range(ny + 1) for j in range(nz + 1) for i in range(nx + 1)}
+
+    def positive(nodes: list, apex: int) -> list:
+        # The volume of the first corner's three edges: to the second, the last of the base and the apex.
+        a, b, c, d = (points[n] for n in (nodes[0], nodes[1], nodes[apex - 1], nodes[apex]))
+        u, v, w = ([q - p for p, q in zip(a, e)] for e in (b, c, d))
+        volume = (u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+                  + u[2] * (v[0] * w[1] - v[1] * w[0]))
+        if volume > 0.0:
+            return nodes
+        return nodes[:apex][::-1] + nodes[apex:][::-1] if len(nodes) > 4 else [nodes[1], nodes[0]] + nodes[2:]
+
+    elements = []
+    for k in range(ny):
+        for j in range(nz):
+            if cells in ("tetrahedra", "pyramids"):
+                for i in range(nx):
+                    material = row(plane, j)[i][1]
+                    corner = {(a, b, c): (k + b) * layer + (j + c) * (nx + 1) + i + a + 1
+                              for a in (0, 1) for b in (0, 1) for c in (0, 1)}
+                    if cells == "pyramids":
+                        centre = len(points) + 1
+                        points[centre] = tuple(sum(points[n][d] for n in corner.values()) / 8 for d in range(3))
+                        for axis, side in itertools.product(range(3), (0, 1)):
+                            base = []
+                            for a, b in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                                key = [a, b]
+                                key.insert(axis, side)
+                                base.append(corner[tuple(key)])
+                            elements.append((7, material, positive(base + [centre], 4)))
+                        continue
+                    for order in itertools.permutations(range(3)):
+                        path, step = [(0, 0, 0)], [0, 0, 0]
+                        for axis in order:
+                            step[axis] = 1
+                            path.append(tuple(step))
+                        elements.append((4, material, positive([corner[q] for q in path], 3)))
+                continue
+            for kind, material, corners in row(plane, j):
+                lower = [n + k * layer for n in corners]
+                upper = [n + layer for n in lower]
+                elements.append((6, material, positive(lower + upper, 3)) if kind == 2
+                                else (5, material, positive(lower + upper, 4)))
+    # A face of one cell is outer; its place names its group.
+    count = collections.Counter(frozenset(nodes[q] for q in face) for kind, _, nodes in elements for face in FACES[kind])
+    outer = []
+    for kind, _, nodes in elements:
+        for face in FACES[kind]:
+            ends = [nodes[q] for q in face]
+            if count[frozenset(ends)] > 1:
+                continue
+            x, y, z = (set(round(points[n][d], 12) for n in ends) for d in range(3))
+            group = (3 if z == {0.0} else 5 if z == {HEIGHT} else 2 if {0.0} in (x, y)
+                     else 4)
+            outer.append((2 if len(ends) == 3 else 3, group, ends))
+    return [f"{n} {x:.17g} {y:.17g} {z:.17g}" for n, (x, y, z) in points.items()], outer + elements
 
 
 def isothermal(space: str, degree: int, evaluation: str, top: dict, days: float) -> dict:
@@ -219,6 +333,30 @@ def radiation() -> dict:
     return case
 
 
+def on_line(case: dict, mesh: str = "line") -> dict:
+    """The same case on the column's axis: a one-dimensional analysis along z, on a mesh of MESHES."""
+    case = copy.deepcopy(case)
+    case.setdefault("Basic.json", {}).update({"simulation_settings.calculate_type": 1, "simulation_settings.axes": "z"})
+    return case | {"mesh": mesh}
+
+
+def on_solid(case: dict, mesh: str = "hexahedra") -> dict:
+    """The same case on the column moved along y: a three-dimensional analysis, on a mesh of MESHES."""
+    case = copy.deepcopy(case)
+    case.setdefault("Basic.json", {}).update({"simulation_settings.calculate_type": 3, "simulation_settings.axes": "xyz"})
+    return case | {"mesh": mesh}
+
+
+def on_slab(case: dict) -> dict:
+    """The same case on the slab of hexahedra, refined by PETSc."""
+    return on_solid(case, "slab")
+
+
+def on_tetrahedra(case: dict) -> dict:
+    """The same case on the slab of tetrahedra, its refinements split from finer boxes."""
+    return on_solid(case, f"slab_tetrahedra_{case.get('refinements', 0)}") | {"refinements": 0}
+
+
 def mesh_of(form: str) -> tuple:
     """The mesh of MESHES a form is verified on, none for the project's own triangles."""
     return {"volume": ("rectangles",), "crouzeix_raviart": ()}.get(form, ("distorted",))
@@ -243,6 +381,8 @@ FACE_FORMS = {"discontinuous": ("discontinuous", 1), "discontinuous_2": ("discon
 LIMITERS = ("upwind", "unlimited", "minmod", "van_leer", "van_albada", "superbee", "monotonized_central", "sine")
 FACE_FORMS |= {f"volume_{limiter}": ("finite_volume", 0, {"limiter": limiter}) for limiter in LIMITERS}
 ALL_FORMS = FORMS | FACE_FORMS
+# The forms with an element of their own on a segment; the face values of a reconstruction are no element.
+LINE_FORMS = [form for form in ALL_FORMS if form != "crouzeix_raviart" and not form.startswith("volume_")]
 
 
 def settings_of(form: str) -> dict:
@@ -521,7 +661,9 @@ def sides_unlisted(case: dict) -> dict:
 
 
 SEEPING_BASE = 5000.0
-SEEPAGE = {"type": "seepage", "value_type": "constant", "values": [0.0, -1.0e9, 0.0]}
+# The drying pressure lies far below the column's: PETSc's semismooth solve rounds a dry face's row against the distance
+# to that bound, and 1e9 Pa leaves 4e-13 m/s through the small faces of a solid.
+SEEPAGE = {"type": "seepage", "value_type": "constant", "values": [0.0, -1.0e6, 0.0]}
 SEEPAGE_TABLE = {"type": "seepage", "value_type": "table",
                  "values": [{"time": time, "value": SEEPAGE["values"]} for time in (0.0, 1.0e14)]}
 
@@ -622,7 +764,37 @@ def front_width(profile: list[float]) -> float:
         return math.nan
     return height(9.2) - height(2.8)
 
+
+def to_round_off(case: dict) -> dict:
+    """The case with each step solved to round-off, to compare it across dimensions: a step whose iterate lands at the
+    relative tolerance stops in one dimension and takes one more iteration in another, and PETSc's nleqerr adds its
+    simplified Newton update only where the norm of that update, which grows with the number of cells, is below the
+    step tolerance."""
+    case["Basic.json"] |= {"solver_settings.linear_solver.petsc_options": "-snes_rtol 1e-12"}
+    return case
+
+
+def freezing_in_steps(hydraulic: dict) -> dict:
+    """The freezing in steps of one length: the plane's flux across the column is part of what the step controller
+    measures."""
+    return to_round_off(fixed_steps(freezing(hydraulic), 100.0))
+
+
 # name: (project, changes, check), or (project, changes, check, mesh of MESHES)
+# The plane's column checks a line and a solid repeat: the name, the project and the case.
+COLUMNS = (
+    ("conduction", "soil-column", conduction()),
+    ("hydrostatic_mixed", "soil-column", isothermal("mixed", 0, "quadrature", ZERO_FLUX, 60.0)),
+    ("hydrostatic_lagrange", "soil-column", isothermal("lagrange", 1, "quadrature", ZERO_FLUX, 60.0)),
+    ("water_table_mixed", "soil-column", water_table("mixed", 0, "quadrature")),
+    ("water_table_lagrange", "soil-column", water_table("lagrange", 1, "quadrature")),
+    ("layers_mixed", "soil-layers", layers("mixed", 0, "quadrature")),
+    ("layers_lagrange", "soil-layers", layers("lagrange", 1, "quadrature")),
+    ("freezing_mixed", "soil-column", freezing_in_steps(discretization("mixed", 0, "quadrature"))),
+    ("freezing_nodal", "soil-column", freezing_in_steps(discretization("lagrange", 1, "nodal"))),
+    ("seepage_mixed", "soil-column", seeping("mixed", SEEPING_BASE)),
+    ("seepage_lagrange", "soil-column", seeping("lagrange", SEEPING_BASE)))
+
 CASES: dict[str, tuple] = {
     "conduction": ("soil-column", [conduction()], "linear_temperature"),
     "radiation": ("soil-column", [radiation()], "radiation_balance"),
@@ -896,9 +1068,12 @@ CASES: dict[str, tuple] = {
                                                       coefficient_evaluation="nodal")], "exact_flux", "triangles"),
     **{f"jacobian_nodal_{name}": ("soil-column", [jacobian(discretization("mixed", 0, "nodal") | keys)], "jacobian", mesh)
        for name, keys, mesh in (("mixed", {}, "distorted"), ("bdm", {"flux_space": BREZZI_DOUGLAS_MARINI}, "triangles"),
-                                ("bdm_quadrilaterals", {"flux_space": BREZZI_DOUGLAS_MARINI}, "distorted"))},
+                                ("bdm_quadrilaterals", {"flux_space": BREZZI_DOUGLAS_MARINI}, "rectangles"))},
     "refuse_nodal_mixed_1": ("soil-layers", [with_keys(layers_flux("mixed", 1), "hydraulic", coefficient_evaluation="nodal")],
                              "refused"),
+    # The vertex rule integrates BDM1 on parallelograms only: elsewhere the two-layer flux is 9-11% off.
+    "refuse_nodal_bdm_distorted": ("soil-layers", [with_keys(layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI), "hydraulic",
+                                                             coefficient_evaluation="nodal")], "refused", "distorted"),
     # Steady infiltration down a column of rectangles crosses every cell with the flux at the top, in the nodal form as
     # in RT0, and heat that every phase conducts alike sees nothing else of the water: both carry the same heat only if
     # the heat row takes the water row's flux.
@@ -906,7 +1081,92 @@ CASES: dict[str, tuple] = {
                                       infiltrating(nodal_pair(at_rest("lagrange", "lagrange"), 1))], "same_heat", "rectangles"),
     "jacobian_carried_nodal": ("soil-column", [jacobian_infiltrating(nodal_pair(at_rest("lagrange", "lagrange"), 1))],
                                "jacobian_infiltrating", "rectangles"),
+    # One dimension (G8b), the column's axis. On the rows of rectangles the plane's cells of a flow that does not change
+    # across them are products of the axis' segments, so the line holds the plane's discrete solution.
+    **{f"line_{name}": (project, [case, on_line(case, "line_rows")], "same_as_mixed", "rectangles")
+       for name, project, case in COLUMNS},
+    # Every form with an element on a segment: the exact flux through two layers, and the rate of its errors.
+    **{f"line_cells_{form}": ("soil-layers", [on_line(layers_in_form(form))], "exact_flux") for form in LINE_FORMS},
+    **{f"line_order_heat_{form}": ("soil-column", [on_line(case) for case in heat_order(form, form)], "order_T")
+       for form in LINE_FORMS},
+    **{f"line_order_water_{form}": ("soil-column", [on_line(case) for case in water_order(form)], "order_P")
+       for form in LINE_FORMS},
+    **{f"line_jacobian_{name}": ("soil-column", [on_line(jacobian(discretization(space, degree, evaluation)))], "jacobian")
+       for name, space, degree, evaluation in (("mixed", "mixed", 0, "quadrature"), ("lagrange", "lagrange", 1, "quadrature"),
+                                               ("nodal", "lagrange", 1, "nodal"), ("nodal_mixed", "mixed", 0, "nodal"))},
+    **{f"line_jacobian_{thermal}_{hydraulic}": ("soil-column", [on_line(jacobian_in_forms(thermal, hydraulic))],
+                                                "jacobian_forms" if thermal in FORMS else "jacobian_faces")
+       for thermal, hydraulic in (("lagrange", "expanded"), ("mixed", "mixed"), ("expanded", "expanded"),
+                                  ("discontinuous", "discontinuous"), ("enriched", "enriched"), ("local", "local"),
+                                  ("volume", "volume"), ("hybridized", "hybridized"), ("hybridized_tau", "hybridized_tau"))},
+    "line_field_file_points": ("soil-column", [on_line(heat(1))], "field_file_points"),
+    "line_field_file_cells": ("soil-layers", [on_line(still_layers())], "field_file_cells"),
+    # On a segment BDM is RT one degree up, and the values at the middle of the faces are those at the vertices.
+    "refuse_line_bdm": ("soil-layers", [on_line(layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI))], "refused"),
+    "refuse_line_crouzeix_raviart": ("soil-layers", [on_line(layers_in_form("crouzeix_raviart"))], "refused"),
+    # Three dimensions (G8c), the column moved along y. Boxes are products of the plane's rectangles and segments along y.
+    **{f"solid_{name}": (project, [case, on_solid(case, "boxes")], "same_as_mixed", "rectangles")
+       for name, project, case in COLUMNS},
+    # Every form with an element on a hexahedron and on a tetrahedron: the exact flux through two layers, which the
+    # two-point flux holds on boxes only, as on rectangles. The rate of the errors of the plane's elements, to degree two.
+    **{f"solid_cells_{form}": ("soil-layers", [on_solid(layers_in_form(form), "boxes" if form == "volume" else "hexahedra")],
+                               "exact_flux") for form in LINE_FORMS},
+    **{f"solid_tetrahedra_{form}": ("soil-layers", [on_solid(layers_in_form(form), "tetrahedra")], "exact_flux")
+       for form in LINE_FORMS + ["crouzeix_raviart"] if form != "volume"},
+    **{f"solid_order_heat_{form}{suffix}": ("soil-column", [on(case) for case in heat_order(form, form)], "order_T")
+       for form in FORMS for suffix, on in (("", on_slab), ("_tetrahedra", on_tetrahedra))},
+    **{f"solid_order_water_{form}{suffix}": ("soil-column", [on(case) for case in water_order(form)], "order_P")
+       for form in FORMS for suffix, on in (("", on_slab), ("_tetrahedra", on_tetrahedra))},
+    **{f"solid_jacobian_{name}": ("soil-column", [on_solid(jacobian(discretization(space, degree, evaluation)), "tiny_hexahedra")],
+                                  "jacobian")
+       for name, space, degree, evaluation in (("mixed", "mixed", 0, "quadrature"), ("lagrange", "lagrange", 1, "quadrature"),
+                                               ("nodal", "lagrange", 1, "nodal"), ("nodal_mixed", "mixed", 0, "nodal"))},
+    **{f"solid_jacobian_{thermal}_{hydraulic}": (
+        "soil-column", [on_solid(jacobian_in_forms(thermal, hydraulic),
+                                 "tiny_tetrahedra" if thermal == "crouzeix_raviart" else "tiny_hexahedra")],
+        "jacobian_forms" if thermal in FORMS else "jacobian_faces")
+       for thermal, hydraulic in (("lagrange", "expanded"), ("mixed", "mixed"), ("expanded", "expanded"),
+                                  ("discontinuous", "discontinuous"), ("enriched", "enriched"), ("local", "local"),
+                                  ("volume", "volume"), ("hybridized", "hybridized"), ("hybridized_tau", "hybridized_tau"),
+                                  ("crouzeix_raviart", "crouzeix_raviart"))},
+    # Nodal coefficients (G7): nodes on hexahedra and tetrahedra, whose P_3 weighs some nodes below zero, and the lowest
+    # fluxes resisting at the vertices.
+    **{f"solid_nodal_exact_{mesh}_{degree}": ("soil-layers", [on_solid(nodal_pair(layers_flux("lagrange", degree), degree),
+                                                                       mesh)], "exact_flux")
+       for mesh, degree in (("hexahedra", 2), ("hexahedra", 3), ("tetrahedra", 1))},
+    "refuse_solid_nodal_tetrahedra_3": ("soil-layers", [on_solid(nodal_pair(layers_flux("lagrange", 3), 3), "tetrahedra")],
+                                        "refused"),
+    **{f"solid_nodal_{name}_{mesh}": ("soil-layers", [on_solid(with_keys(layers_flux("mixed", 0, flux), "hydraulic",
+                                                                         coefficient_evaluation="nodal"), mesh)], "exact_flux")
+       for name, flux, mesh in (("mixed", None, "hexahedra"), ("mixed", None, "tetrahedra"),
+                                ("bdm", BREZZI_DOUGLAS_MARINI, "tetrahedra"))},
+    # The face values of every reconstruction of the heat of cells (G6): the front through the column of boxes.
+    "solid_front": ("soil-column", [case for limiter in LIMITERS
+                                    for case in (to_round_off(front(limiter)), on_solid(to_round_off(front(limiter)), "boxes"))],
+                    "same_as_mixed", "rectangles"),
+    "solid_field_file_points": ("soil-column", [on_solid(heat(1))], "field_file_points"),
+    "solid_field_file_cells": ("soil-layers", [on_solid(still_layers(), "tetrahedra")], "field_file_cells"),
+    # PETSc's prisms and pyramids (spec section 2), and the spaces that are not themselves on a hexahedron.
+    "refuse_prisms": ("soil-layers", [on_solid(layers_in_form("lagrange"), "prisms")], "refused"),
+    "refuse_pyramids": ("soil-layers", [on_solid(layers_in_form("lagrange"), "pyramids")], "refused"),
+    "refuse_solid_bdm": ("soil-layers", [on_solid(layers_flux("mixed", 0, BREZZI_DOUGLAS_MARINI))], "refused"),
+    "refuse_solid_crouzeix_raviart": ("soil-layers", [on_solid(layers_in_form("crouzeix_raviart"))], "refused"),
 }
+
+
+def on_solids(name: str) -> tuple:
+    """A case of the plane on the solid its mesh moves to: rectangles to boxes, the other quadrilaterals to hexahedra
+    and the project's triangles to tetrahedra."""
+    project, changes, kind, *mesh = CASES[name]
+    solid = {"rectangles": "boxes", "distorted": "hexahedra"}.get(mesh[0] if mesh else "triangles", "tetrahedra")
+    return project, [on_solid(change, solid) for change in changes], kind
+
+
+# Every condition in every form (G4), on solids.
+CASES |= {f"solid_{name}": on_solids(name) for name in (
+    "seepage_forms", "seepage_cells", "seepage_triangles", "seepage_table", "exchanging_water_forms", "exchanging_water_cells",
+    "exchanging_water_triangles", "exchanging_heat_forms", "exchanging_heat_cells", "radiating_flux_forms", "radiating_cells",
+    "atmosphere_forms")}
 
 
 def set_path(document: dict, path: str, value) -> None:
@@ -926,7 +1186,7 @@ def prepare(project: str, changes: dict, directory: Path) -> Path:
         shutil.rmtree(directory)
     shutil.copytree(PROJECTS / project / "Input", directory / "Input")
     for file_name, edits in changes.items():
-        if file_name == "refinements":
+        if file_name in ("refinements", "mesh"):
             continue
         path = directory / "Input" / file_name
         document = json.loads(path.read_text())
@@ -987,20 +1247,31 @@ class Hdf5:
         return shape, list(values)
 
 
-XDMF_CORNERS = {4: 3, 5: 4}
+# The corners of XDMF's triangle, quadrilateral, tetrahedron and hexahedron; a line of points (2) states its number.
+XDMF_CORNERS = {4: 3, 5: 4, 6: 4, 9: 8}
 
 
-def read_mesh(file: Hdf5) -> tuple[list, list]:
-    """The points of a field file and the mean of the corners of each of its cells."""
+def read_mesh(file: Hdf5) -> tuple[list, list, bool]:
+    """The points of a field file, the mean of the corners of each of its cells, and whether every solid has its corners
+    in VTK's order: the edges from the first corner to the second, to the last of the base (the third of a tetrahedron)
+    and to the first of the top (the apex) span a positive volume."""
     (_, width), values = file.read("/mesh/points")
     points = [values[k:k + width] for k in range(0, len(values), width)]
     _, stream = file.read("/mesh/cells", ctypes.c_int)
-    centroids, k = [], 0
+    centroids, k, ordered = [], 0, True
     while k < len(stream):
-        corners = [points[vertex] for vertex in stream[k + 1:k + 1 + XDMF_CORNERS[stream[k]]]]
+        shape, k = stream[k], k + 1
+        count = XDMF_CORNERS.get(shape)
+        if count is None:
+            count, k = stream[k], k + 1
+        corners = [points[vertex] for vertex in stream[k:k + count]]
         centroids.append([sum(axis) / len(corners) for axis in zip(*corners)])
-        k += 1 + len(corners)
-    return points, centroids
+        if shape in (6, 9):
+            u, v, w = ([q - p for p, q in zip(corners[0], corners[n])] for n in ((1, 2, 3) if shape == 6 else (1, 3, 4)))
+            ordered = ordered and u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) \
+                + u[2] * (v[0] * w[1] - v[1] * w[0]) > 0.0
+        k += count
+    return points, centroids, ordered
 
 
 def check_field_file(directory: Path, ftcms: Path, quantity: str, on_points: bool, value, tolerance: float) -> bool:
@@ -1008,8 +1279,8 @@ def check_field_file(directory: Path, ftcms: Path, quantity: str, on_points: boo
     files = directory / "Output" / "Files"
     grids = ElementTree.parse(files / "Out.xdmf").getroot().findall("./Domain/Grid/Grid")
     file = Hdf5(files / "Out.h5", ftcms)
-    points, centroids = read_mesh(file)
-    ok = expect("times", len(grids), 2, 0) and expect("last time [day]", float(grids[-1].find("Time").get("Value")),
+    points, centroids, ordered = read_mesh(file)
+    ok = expect("solids in VTK's order", ordered, True, 0) and expect("times", len(grids), 2, 0) and expect("last time [day]", float(grids[-1].find("Time").get("Value")),
                                                       last_row(directory, "T" if quantity == "temperature" else "P")[0], 1.0e-12)
     for grid in grids:
         ok = expect("cells", int(grid.find("Topology").get("NumberOfElements")), len(centroids), 0) and ok
@@ -1024,7 +1295,8 @@ def check_field_file(directory: Path, ftcms: Path, quantity: str, on_points: boo
     values = file.read(f"/steps/{len(grids) - 1:06d}/{group}/{quantity}")[1]
     ok = expect("centre", attribute.get("Center") == ("Node" if on_points else "Cell"), True, 0) and ok
     ok = expect("values", len(values), len(where), 0) and ok
-    worst = max(abs(actual - value(z)) for actual, (_, z) in zip(values, where))
+    vertical = json.loads((directory / "Input" / "Basic.json").read_text())["simulation_settings"]["axes"].index("z")
+    worst = max(abs(actual - value(point[vertical])) for actual, point in zip(values, where))
     return expect(f"largest error of {quantity}", worst, 0.0, tolerance) and ok
 
 
@@ -1281,8 +1553,11 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         ratios = [float(line.split("=")[1].split(",")[0]) for line in log if "||J - Jfd||_F/||J||_F =" in line]
         # Agreement is to the truncation of the differences, 2e-8 for a mixed water equation, whose norm is that of its
         # flux rows, 1e-6 for an expanded one and 7e-5 for a Lagrange one (2e-6 over the one short step of the forms);
-        # a missing block is fifty times that, where it is in the norm at all.
-        space = json.loads((directories[0] / "Input" / "Basic.json").read_text())["discretization_settings"]["hydraulic"]["space"]
+        # a missing block is fifty times that, where it is in the norm at all. On a line the flux rows are fifty times
+        # smaller than the heat rows, so a mixed water equation agrees to the truncation of the heat rows, 1e-6.
+        basic = json.loads((directories[0] / "Input" / "Basic.json").read_text())
+        space = basic["discretization_settings"]["hydraulic"]["space"]
+        mixed = 5.0e-6 if basic["simulation_settings"]["calculate_type"] == 1 else 5.0e-8
         if kind == "jacobian_carried":
             tolerance = 5.0e-7
         elif kind == "jacobian_infiltrating":
@@ -1295,7 +1570,7 @@ def check(kind: str, directories: list[Path], results: list[subprocess.Completed
         elif kind == "jacobian_faces":
             tolerance = 2.0e-5
         else:
-            tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": 5.0e-8, "expanded_mixed": 5.0e-6}[space]
+            tolerance = {"lagrange": 5.0e-4 if kind == "jacobian" else 1.0e-5, "mixed": mixed, "expanded_mixed": 5.0e-6}[space]
         return bool(ratios) and expect(f"largest ||J - Jfd||/||J|| of {len(ratios)}", max(ratios), 0.0, tolerance)
     if kind == "monotone":
         # The upwind values and every limiter stay within 2 C and 10 C, the unlimited reconstruction leaves them, and
@@ -1331,12 +1606,20 @@ def main() -> int:
         directory = prepare(project, change,
                             arguments.work.resolve() / f"{arguments.case}_np{arguments.ranks}_{index}")
         refinements = change.get("refinements", 0)
-        if mesh:
-            cells, distortion, more, *counts = MESHES[mesh[0]]
+        name = change.get("mesh", mesh[0] if mesh else None)
+        if name:
+            cells, distortion, more, *counts = MESHES[name]
             refinements += more
             settings = json.loads((directory / "Input" / "Basic.json").read_text())
             write_mesh(directory / "Input" / settings["geometry_settings"]["mesh_file_name"], cells, distortion,
                        settings["materials"][-1]["id"], *counts)
+            if cells == "line":
+                # A line has no sides, which the conditions of 2 and 4 close in the plane.
+                path = directory / "Input" / "Conditions.json"
+                conditions = json.loads(path.read_text())
+                conditions["boundary_conditions"] = [entry for entry in conditions["boundary_conditions"]
+                                                     if entry["id"] not in (2, 4)]
+                path.write_text(json.dumps(conditions, indent=4))
         directories.append(directory)
         results.append(run(directory, arguments, refinements))
     return 0 if check(kind, directories, results, arguments.ftcms) else 1

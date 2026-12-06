@@ -33,7 +33,10 @@ module core_interop_petscfe_volume
     public :: type_interior_assembler
 
     !> The most unknowns one face field may have on a face.
-    integer(c_int), parameter :: MAX_FACE_UNKNOWNS = 8_c_int
+    integer(c_int), parameter :: MAX_FACE_UNKNOWNS = 16_c_int
+    !> Gauss-Newton steps and their size at which the coordinates of a point on a quadrilateral face are found.
+    integer(int32), parameter :: MAX_INVERSION_STEPS = 50
+    real(real64), parameter :: INVERSION_TOLERANCE = 1.0e-14_real64
 
     !> Pointwise integrands of a weak form, requested once per quadrature point.
     !>
@@ -216,6 +219,7 @@ module core_interop_petscfe_volume
         ! ---- Getter ----
         procedure, public, pass(self) :: get_num_points
         procedure, public, pass(self) :: get_num_components
+        procedure, public, pass(self) :: get_twist
     end type type_volume_assembler
 
     !> The faces of one label value.
@@ -1308,9 +1312,9 @@ contains
         integer(c_int), intent(in), contiguous :: faces(:)
         integer(c_int), intent(inout) :: ierr
 
-        integer(c_int) :: first, num_fields, field, count, positions(MAX_FACE_UNKNOWNS), rows(MAX_FACE_UNKNOWNS)
+        integer(c_int) :: first, num_fields, field, count, num_corners, positions(MAX_FACE_UNKNOWNS), rows(MAX_FACE_UNKNOWNS)
         integer(c_int), allocatable :: counts(:)
-        real(c_double) :: ends(size(block%elements%coordinates, 1), 2)
+        real(c_double) :: corners(size(block%elements%coordinates, 1), 4)
         integer(int32) :: e, q, k, base
 
         first = 0
@@ -1320,7 +1324,7 @@ contains
         allocate (counts(num_fields), source=0_c_int)
         do field = 1, num_fields
             call PETSCFE_ASSEMBLY%get_face_unknowns(dm, faces(1), first + field - 1_c_int, counts(field), positions, rows, &
-                                                    ends, ierr)
+                                                    num_corners, corners, ierr)
             if (ierr /= 0) return
         end do
         if (sum(counts) == 0) return
@@ -1333,13 +1337,14 @@ contains
                 do field = 1, num_fields
                     if (counts(field) == 0) cycle
                     call PETSCFE_ASSEMBLY%get_face_unknowns(dm, faces(e), first + field - 1_c_int, count, positions, rows, &
-                                                            ends, ierr)
+                                                            num_corners, corners, ierr)
                     if (ierr /= 0) return
                     if (count /= counts(field)) error stop "A face field holds on some faces of a label value and not on others"
                     table%dofs(k + 1:k + count, e) = positions(1:count)
                     table%rows(k + 1:k + count, e) = rows(1:count)
                     do q = 1, table%num_points
-                        table%values(1, k + 1:k + count, q, e) = lagrange_on_face(int(count, int32), ends, &
+                        table%values(1, k + 1:k + count, q, e) = lagrange_on_face(int(count, int32), &
+                                                                                  corners(:, :num_corners), &
                                                                                   table%coordinates(:, q, e))
                     end do
                     k = k + count
@@ -1402,29 +1407,114 @@ contains
         call move_alloc(rows, table%rows)
     end subroutine grow_table
 
-    !> The Lagrange polynomials of `n` points spaced evenly from the first end of a
-    !> face to the second, both included, or of its middle for one, at a point of it.
-    pure function lagrange_on_face(n, ends, x) result(values)
+    !> The Lagrange polynomials of the points spaced evenly on a face, at a point of it, or the one of its middle:
+    !> `n` from the first corner of an edge to the second, those of a degree on a triangle, and on a quadrilateral the
+    !> products of those along its first and its last side. A point of a face of a solid is given the coordinates its
+    !> corners map from by least squares, so the cells of the face see one polynomial.
+    pure function lagrange_on_face(n, corners, x) result(values)
         implicit none (type, external)
         integer(int32), intent(in) :: n
-        !> The ends at (d, end).
-        real(c_double), intent(in) :: ends(:, :)
+        !> The corners at (d, corner), in the order that goes round the face.
+        real(c_double), intent(in) :: corners(:, :)
         real(real64), intent(in) :: x(:)
         real(real64) :: values(n)
 
-        real(real64) :: along, nodes(n)
-        integer(int32) :: j, m
+        real(real64) :: along(2), step(2)
+        real(real64), allocatable :: first(:), second(:)
+        integer(int32) :: degree, iteration
 
         values = 1.0_real64
         if (n == 1) return
-        along = dot_product(x - ends(:, 1), ends(:, 2) - ends(:, 1))/sum((ends(:, 2) - ends(:, 1))**2)
-        nodes = [(real(j - 1, real64)/real(n - 1, real64), j=1, n)]
-        do j = 1, n
-            do m = 1, n
+        select case (size(corners, 2))
+        case (2)
+            along(1) = dot_product(x - corners(:, 1), corners(:, 2) - corners(:, 1))/sum((corners(:, 2) - corners(:, 1))**2)
+            values = lagrange_on_segment(n - 1_int32, along(1))
+        case (3)
+            degree = nint((sqrt(8.0_real64*real(n, real64) + 1.0_real64) - 3.0_real64)/2.0_real64, int32)
+            along = solve_least_squares(corners(:, 2) - corners(:, 1), corners(:, 3) - corners(:, 1), x - corners(:, 1))
+            values = lagrange_on_triangle(degree, [1.0_real64 - sum(along), along])
+        case default
+            ! The bilinear map of the corners, inverted by Gauss-Newton from the middle.
+            along = 0.5_real64
+            do iteration = 1, MAX_INVERSION_STEPS
+                associate (twist => corners(:, 1) - corners(:, 2) + corners(:, 3) - corners(:, 4))
+                    step = solve_least_squares(corners(:, 2) - corners(:, 1) + twist*along(2), &
+                                               corners(:, 4) - corners(:, 1) + twist*along(1), &
+                                               x - corners(:, 1) - (corners(:, 2) - corners(:, 1))*along(1) - &
+                                               (corners(:, 4) - corners(:, 1))*along(2) - twist*along(1)*along(2))
+                end associate
+                along = along + step
+                if (maxval(abs(step)) <= INVERSION_TOLERANCE) exit
+            end do
+            degree = nint(sqrt(real(n, real64)), int32) - 1_int32
+            allocate (first, source=lagrange_on_segment(degree, along(1)))
+            allocate (second, source=lagrange_on_segment(degree, along(2)))
+            values = reshape(spread(first, 2, degree + 1)*spread(second, 1, degree + 1), [n])
+        end select
+    end function lagrange_on_face
+
+    !> The Lagrange polynomials of the `degree + 1` points spaced evenly over [0, 1], at `along`.
+    pure function lagrange_on_segment(degree, along) result(values)
+        implicit none (type, external)
+        integer(int32), intent(in) :: degree
+        real(real64), intent(in) :: along
+        real(real64) :: values(degree + 1)
+
+        real(real64) :: nodes(degree + 1)
+        integer(int32) :: j, m
+
+        values = 1.0_real64
+        nodes = [(real(j - 1, real64)/real(degree, real64), j=1, degree + 1)]
+        do j = 1, degree + 1
+            do m = 1, degree + 1
                 if (m /= j) values(j) = values(j)*(along - nodes(m))/(nodes(j) - nodes(m))
             end do
         end do
-    end function lagrange_on_face
+    end function lagrange_on_segment
+
+    !> The Lagrange polynomials of the points of a triangle whose barycentric coordinates are multiples of
+    !> 1 / `degree`, at the point of barycentric coordinates `barycentric`.
+    pure function lagrange_on_triangle(degree, barycentric) result(values)
+        implicit none (type, external)
+        integer(int32), intent(in) :: degree
+        real(real64), intent(in) :: barycentric(3)
+        real(real64) :: values((degree + 1)*(degree + 2)/2)
+
+        integer(int32) :: i, j, c, m, node, multiples(3)
+
+        node = 0
+        do j = 0, degree
+            do i = 0, degree - j
+                node = node + 1
+                multiples = [degree - i - j, i, j]
+                values(node) = 1.0_real64
+                ! Zero at every other point, which is fewer multiples along some coordinate.
+                do c = 1, 3
+                    do m = 0, multiples(c) - 1
+                        values(node) = values(node)*(real(degree, real64)*barycentric(c) - real(m, real64))/ &
+                                       real(multiples(c) - m, real64)
+                    end do
+                end do
+            end do
+        end do
+    end function lagrange_on_triangle
+
+    !> The coefficients of `u` and `v` that come closest to `r`.
+    pure function solve_least_squares(u, v, r) result(coefficients)
+        implicit none (type, external)
+        real(real64), intent(in) :: u(:)
+        real(real64), intent(in) :: v(:)
+        real(real64), intent(in) :: r(:)
+        real(real64) :: coefficients(2)
+
+        real(real64) :: uu, uv, vv
+
+        uu = dot_product(u, u)
+        uv = dot_product(u, v)
+        vv = dot_product(v, v)
+        coefficients = [vv*dot_product(u, r) - uv*dot_product(v, r), uu*dot_product(v, r) - uv*dot_product(u, r)]/ &
+                       (uu*vv - uv**2)
+    end function solve_least_squares
 
     !> Read the closure layout and the cell quadrature of every shape, with no elements.
     subroutine read_layouts(dm, dim, blocks, ierr, aux_dm)
@@ -1803,5 +1893,31 @@ contains
         num_components = 0
         if (allocated(self%blocks)) num_components = self%blocks(1)%state%num_components
     end function get_num_components
+
+    !> How far this rank's cells are from parallelograms: the largest of
+    !> \(\max_vw_v/\min_vw_v-1\) over the weights of a cell's vertices. A bilinear
+    !> map's \(\det J\) is affine in the reference coordinates, so it is equal at
+    !> the four vertices exactly when it is constant, on a parallelogram. Zero on
+    !> simplices, and without vertices counted. Costs \(O(N_K)\).
+    pure function get_twist(self) result(twist)
+        implicit none (type, external)
+        class(type_volume_assembler), intent(in) :: self
+        real(real64) :: twist
+
+        integer(int32) :: b, e
+
+        twist = 0.0_real64
+        if (.not. allocated(self%blocks)) return
+        do b = 1, size(self%blocks, kind=int32)
+            associate (block => self%blocks(b))
+                if (block%num_vertices == 0) cycle
+                do e = 1, block%elements%num_elements
+                    associate (weights => block%elements%measure(block%num_points - block%num_vertices + 1:block%num_points, e))
+                        twist = max(twist, maxval(weights)/minval(weights) - 1.0_real64)
+                    end associate
+                end do
+            end associate
+        end do
+    end function get_twist
 
 end module core_interop_petscfe_volume

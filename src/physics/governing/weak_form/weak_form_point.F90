@@ -60,7 +60,7 @@ contains
         real(real64), intent(inout) :: f1(:, :)
         logical, intent(inout) :: ok
 
-        if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
+        if (size(x) /= layout%dimension) error stop "The weak form is integrated in the dimension of the cells"
         if (layout%enriched) then
             call add_enriched_rows(layout, evaluator, cell, point, u, u_x, a, f0, f1, ok)
         else
@@ -189,7 +189,7 @@ contains
         type(type_point_state) :: state
         integer(int32) :: law
 
-        if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
+        if (size(x) /= layout%dimension) error stop "The weak form is integrated in the dimension of the cells"
         if (layout%enriched) then
             call read_enriched_point(layout, evaluator, cell, point, u, u_x, a, state)
         else
@@ -258,12 +258,13 @@ contains
 
         type(type_point_state) :: state
         type(type_point_law) :: water
+        real(real64) :: resistance(MAX_DIMENSION)
 
         call read_vertex(layout, evaluator, cell, point, x, u, u_x, a, .false., state, water, ok)
         if (.not. ok) return
+        resistance = apply_tensor(water%tensor/water%coefficient, state%fluxes(:, tangent_pressure))
         associate (form => layout%forms(tangent_pressure))
-            f0(form%flux:form%flux + PLANE_DIMENSION - 1) = apply_tensor(water%tensor/water%coefficient, &
-                                                                         state%fluxes(:, tangent_pressure))/form%potential_scale
+            f0(form%flux:form%flux + layout%dimension - 1) = resistance(:layout%dimension)/form%potential_scale
         end associate
     end subroutine compute_vertex_residual
 
@@ -312,7 +313,7 @@ contains
 
         real(real64) :: whole(size(u))
 
-        if (size(x) /= PLANE_DIMENSION) error stop "The weak form is integrated in the intrinsic plane"
+        if (size(x) /= layout%dimension) error stop "The weak form is integrated in the dimension of the cells"
         whole = u
         call fold_potentials(layout%forms, 1_int32, whole)
         call layout%read_point(cell, point, whole, u_x, a, state)

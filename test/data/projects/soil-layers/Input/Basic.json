@@ -1,7 +1,8 @@
 {
     "simulation_settings": {
         "title": "Two soil layers, the upper one four times less conductive",
-        "calculate_type": 2
+        "calculate_type": 2,
+        "axes": "xz"
     },
     "analysis_controls": {
         "calculate_thermal": true,

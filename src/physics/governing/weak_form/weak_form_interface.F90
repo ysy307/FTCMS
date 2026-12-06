@@ -65,7 +65,7 @@ module physics_governing_weak_form
             CLOSURE_VAPOR, CLOSURE_WATER, JUMP_HYBRID, JUMP_LOCAL, JUMP_NONE, JUMP_PENALTY, JUMP_TWO_POINT, SLOT_FACE_INFLOW, &
             SLOT_FACE_SEEPAGE, SLOT_INFLOW, SLOT_OPEN_FLUX, SLOT_POTENTIAL, SLOT_SEEPAGE, SLOT_WEAK_POTENTIAL, &
             tangent_pressure, tangent_temperature
-    use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, PLANE_DIMENSION
+    use :: core_constants_sizes, only: BC_DATA_SIZE, BOUNDARY_LABEL_LENGTH, MAX_DIMENSION
     implicit none (type, external)
     private
 
@@ -73,7 +73,7 @@ module physics_governing_weak_form
 
     ! The same fields as components of the interpolated auxiliary vector `a`.
     integer(int32), parameter :: A_INVERSE_MOBILITY = 1
-    integer(int32), parameter :: A_MATERIAL = A_INVERSE_MOBILITY + PLANE_DIMENSION*PLANE_DIMENSION
+    integer(int32), parameter :: A_MATERIAL = A_INVERSE_MOBILITY + MAX_DIMENSION*MAX_DIMENSION
     integer(int32), parameter :: A_SOURCE = A_MATERIAL + 1
     integer(int32), parameter :: A_TEMPERATURE_OLD = A_SOURCE + 1
     integer(int32), parameter :: A_PRESSURE_OLD = A_TEMPERATURE_OLD + 1
@@ -141,14 +141,14 @@ module physics_governing_weak_form
         real(real64) :: temperature = 0.0_real64
         real(real64) :: pressure = 0.0_real64
         !> \(\nabla p_w\), Pa/m, and \(\nabla T\), K/m, as the form of their law gives them.
-        real(real64) :: gradients(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: gradients(MAX_DIMENSION, 2) = 0.0_real64
         !> The fluxes that are unknowns, m/s and W/m2, and their divergences.
-        real(real64) :: fluxes(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: fluxes(MAX_DIMENSION, 2) = 0.0_real64
         real(real64) :: divergences(2) = 0.0_real64
         !> The \(\nabla\varphi-\mathbf b\) that are unknowns, Pa/m and K/m.
-        real(real64) :: drivers(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: drivers(MAX_DIMENSION, 2) = 0.0_real64
         !> Saturated inverse mobility, row major, and the water source, 1/s.
-        real(real64) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION) = 0.0_real64
         real(real64) :: source = 0.0_real64
         !> \((T,p_w)\) of the accepted states the BDF rate differences.
         real(real64) :: accepted(2) = 0.0_real64
@@ -162,7 +162,7 @@ module physics_governing_weak_form
         real(real64) :: values(CLOSURE_COUNT) = 0.0_real64
         real(real64) :: slopes(2, CLOSURE_SLOPES_COUNT) = 0.0_real64
         !> \(\sum_v\partial_w\partial_vp_l\,\nabla v\) for \(w=p_w,T\), where a Jacobian needs it.
-        real(real64) :: curvatures(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: curvatures(MAX_DIMENSION, 2) = 0.0_real64
     end type type_point_state
 
     !> What one law conducts with at one point, from the closure. Slopes are in \((p_w,T)\).
@@ -175,11 +175,11 @@ module physics_governing_weak_form
         real(real64) :: coefficient = 0.0_real64
         real(real64) :: coefficient_slopes(2) = 0.0_real64
         !> \(\mathbf K\) or, for the mixed pair alone, \(\mathbf K^{-1}\).
-        real(real64) :: tensor(PLANE_DIMENSION, PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: tensor(MAX_DIMENSION, MAX_DIMENSION) = 0.0_real64
         !> \(\mathbf b\).
-        real(real64) :: body(PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: body(MAX_DIMENSION) = 0.0_real64
         !> \(\nabla\varphi-\mathbf b\): the unknown, or by the chain rule on the potentials.
-        real(real64) :: driver(PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: driver(MAX_DIMENSION) = 0.0_real64
     end type type_point_law
 
     !> How the gradient of one potential depends on the components of a point.
@@ -191,7 +191,7 @@ module physics_governing_weak_form
         !> Its slope in what it is read from.
         real(real64) :: weight = 0.0_real64
         !> Its slopes in the unknowns \((p_w,T)\), in their units.
-        real(real64) :: values(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: values(MAX_DIMENSION, 2) = 0.0_real64
     end type type_gradient_slopes
 
     !> The liquid flux at one point and its slopes.
@@ -200,11 +200,11 @@ module physics_governing_weak_form
         !> \(C_l\), J/(m3 K).
         real(real64) :: capacity = 0.0_real64
         !> \(\mathbf q_l\), m/s.
-        real(real64) :: flux(PLANE_DIMENSION) = 0.0_real64
+        real(real64) :: flux(MAX_DIMENSION) = 0.0_real64
         !> \(\partial q_i/\partial(\nabla p_w)_d\) and \(\partial q_i/\partial(\nabla T)_d\), at (i, d, 1:2).
-        real(real64) :: slopes(PLANE_DIMENSION, PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: slopes(MAX_DIMENSION, MAX_DIMENSION, 2) = 0.0_real64
         !> \(\partial\mathbf q_l/\partial p_w\) and \(\partial\mathbf q_l/\partial T\) at fixed gradients.
-        real(real64) :: state_slopes(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: state_slopes(MAX_DIMENSION, 2) = 0.0_real64
     end type type_advection_point
 
     !> What the forms read at one point of a face, of one cell on the boundary and of two between cells.
@@ -219,9 +219,9 @@ module physics_governing_weak_form
         type(type_point_law) :: laws(2, 2)
         !> The point, the unit normal out of the first cell, the centroids of the cells
         !> at (d, side) and their mean measure per measure of the face.
-        real(real64) :: x(PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: normal(PLANE_DIMENSION) = 0.0_real64
-        real(real64) :: centers(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: x(MAX_DIMENSION) = 0.0_real64
+        real(real64) :: normal(MAX_DIMENSION) = 0.0_real64
+        real(real64) :: centers(MAX_DIMENSION, 2) = 0.0_real64
         real(real64) :: extent = 1.0_real64
         !> On the boundary, the \(\varphi_D\) of the law whose condition it is and its slope in \(T\).
         real(real64) :: prescribed = 0.0_real64
@@ -239,9 +239,9 @@ module physics_governing_weak_form
         !> In \((p_w,T)\) of each side, at (w, side).
         real(real64) :: states(2, 2) = 0.0_real64
         !> In \(\nabla p_w\) and \(\nabla T\) of each side, at (d, w, side).
-        real(real64) :: gradients(PLANE_DIMENSION, 2, 2) = 0.0_real64
+        real(real64) :: gradients(MAX_DIMENSION, 2, 2) = 0.0_real64
         !> In the flux that is an unknown of its law, of each side, at (d, side).
-        real(real64) :: fluxes(PLANE_DIMENSION, 2) = 0.0_real64
+        real(real64) :: fluxes(MAX_DIMENSION, 2) = 0.0_real64
         !> In the face unknown of the law whose flux it is.
         real(real64) :: face = 0.0_real64
     end type type_face_value
@@ -253,6 +253,8 @@ module physics_governing_weak_form
     !> constants the rows use. The other parts of the weak form read it.
     type :: type_law_layout
         private
+        !> Of the cells, and of the vectors PETSc gives a point.
+        integer(int32) :: dimension = 0
         !> The forms of the water law and of the heat law, by tangent index.
         type(type_law_form) :: forms(2)
         !> The first component of each zero-based field number; zero for none.
@@ -267,7 +269,7 @@ module physics_governing_weak_form
         logical :: point_parts(CLOSURE_COUNT) = .false.
         logical :: history_parts(CLOSURE_COUNT) = .false.
         real(real64) :: density = 1000.0_real64        !< Reference liquid density, kg/m3.
-        real(real64) :: gravity(PLANE_DIMENSION) = 0.0_real64 !< Gravity in the intrinsic plane, m/s2.
+        real(real64) :: gravity(MAX_DIMENSION) = 0.0_real64 !< Gravity in the axes of the cells, m/s2.
         real(real64) :: fixed_temperature = 0.0_real64  !< Temperature of a run without a heat equation, C.
         real(real64) :: fixed_pressure = 0.0_real64     !< Pore pressure of a run without a water equation, Pa.
     contains
@@ -500,10 +502,12 @@ module physics_governing_weak_form
         !>
         !> The fields are numbered as the section numbers them; a potential carries one
         !> component, as its number per cell and its face unknown do, and a flux or a
-        !> gradient `PLANE_DIMENSION`. Face unknowns follow every field of cells.
-        module subroutine set_weak_form_layout(self, heat_fields, water_fields, heat_advection, nodal)
+        !> gradient one per dimension. Face unknowns follow every field of cells.
+        module subroutine set_weak_form_layout(self, dimension, heat_fields, water_fields, heat_advection, nodal)
             implicit none (type, external)
             class(type_weak_form), intent(inout) :: self
+            !> Of the cells.
+            integer(int32), intent(in) :: dimension
             !> The potential, the flux, the gradient, the number per cell and the face unknown of each law.
             integer(int32), intent(in) :: heat_fields(MAX_LAW_FIELDS/2)
             integer(int32), intent(in) :: water_fields(MAX_LAW_FIELDS/2)
@@ -529,7 +533,7 @@ module physics_governing_weak_form
             !> m.
             real(real64), intent(in) :: length_scale
             real(real64), intent(in) :: density
-            real(real64), intent(in) :: gravity(PLANE_DIMENSION)
+            real(real64), intent(in) :: gravity(MAX_DIMENSION)
             real(real64), intent(in) :: fixed_temperature, fixed_pressure
         end subroutine set_weak_form_scales
 
@@ -600,7 +604,7 @@ module physics_governing_weak_form
             implicit none (type, external)
             class(type_weak_form), intent(in) :: self
             integer(int32), intent(in) :: slot
-            real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+            real(real64), intent(inout) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_weak_form_inverse_mobility
 
@@ -689,11 +693,11 @@ module physics_governing_weak_form
             integer(int32), intent(in) :: slot
             real(real64), intent(in) :: temperature, pressure
             !> \(\nabla T\), K/m, and \(\nabla p_w\), Pa/m.
-            real(real64), intent(in) :: temperature_gradient(PLANE_DIMENSION)
-            real(real64), intent(in) :: pressure_gradient(PLANE_DIMENSION)
+            real(real64), intent(in) :: temperature_gradient(MAX_DIMENSION)
+            real(real64), intent(in) :: pressure_gradient(MAX_DIMENSION)
             !> Saturated inverse mobility, row major.
-            real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            real(real64), intent(in) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
+            real(real64), intent(inout) :: flux(MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_weak_form_darcy_flux
 
@@ -905,7 +909,7 @@ module physics_governing_weak_form
             !> \(\int_{\hat K}\hat\phi_i\) of each node, in any unit.
             real(real64), intent(in) :: weights(:)
             !> Saturated inverse mobility, row major.
-            real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+            real(real64), intent(in) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
             real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)
@@ -952,7 +956,7 @@ module physics_governing_weak_form
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
             real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)
-            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            real(real64), intent(inout) :: flux(MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_weak_form_nodal_cell_flux
 
@@ -984,10 +988,12 @@ module physics_governing_weak_form
         !>
         !> The fields are numbered as the section numbers them; a potential carries one
         !> component, as its number per cell and its face unknown do, and a flux or a
-        !> gradient `PLANE_DIMENSION`. Face unknowns follow every field of cells.
-        module subroutine set_layout(self, heat_fields, water_fields, heat_advection, nodal)
+        !> gradient one per dimension. Face unknowns follow every field of cells.
+        module subroutine set_layout(self, dimension, heat_fields, water_fields, heat_advection, nodal)
             implicit none (type, external)
             class(type_law_layout), intent(inout) :: self
+            !> Of the cells.
+            integer(int32), intent(in) :: dimension
             !> The potential, the flux, the gradient, the number per cell and the face unknown of each law.
             integer(int32), intent(in) :: heat_fields(MAX_LAW_FIELDS/2)
             integer(int32), intent(in) :: water_fields(MAX_LAW_FIELDS/2)
@@ -1013,7 +1019,7 @@ module physics_governing_weak_form
             !> m.
             real(real64), intent(in) :: length_scale
             real(real64), intent(in) :: density
-            real(real64), intent(in) :: gravity(PLANE_DIMENSION)
+            real(real64), intent(in) :: gravity(MAX_DIMENSION)
             real(real64), intent(in) :: fixed_temperature, fixed_pressure
         end subroutine set_scales
 
@@ -1220,7 +1226,7 @@ module physics_governing_weak_form
             !> How the laws are discretised.
             class(type_law_layout), intent(in) :: layout
             integer(int32), intent(in) :: slot
-            real(real64), intent(inout) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+            real(real64), intent(inout) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_inverse_mobility
 
@@ -1278,18 +1284,20 @@ module physics_governing_weak_form
             integer(int32), intent(in) :: slot
             real(real64), intent(in) :: temperature, pressure
             !> \(\nabla T\), K/m, and \(\nabla p_w\), Pa/m.
-            real(real64), intent(in) :: temperature_gradient(PLANE_DIMENSION)
-            real(real64), intent(in) :: pressure_gradient(PLANE_DIMENSION)
+            real(real64), intent(in) :: temperature_gradient(MAX_DIMENSION)
+            real(real64), intent(in) :: pressure_gradient(MAX_DIMENSION)
             !> Saturated inverse mobility, row major.
-            real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            real(real64), intent(in) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
+            real(real64), intent(inout) :: flux(MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_darcy_flux
 
         !> Size the nodal Darcy term to the mesh. \(O(N_K n_K^2)\) memory.
-        module subroutine install_nodal_flux(self, num_cells, num_nodes, max_cell_nodes)
+        module subroutine install_nodal_flux(self, dimension, num_cells, num_nodes, max_cell_nodes)
             implicit none (type, external)
             class(type_closure_evaluator), intent(inout) :: self
+            !> Of the cells.
+            integer(int32), intent(in) :: dimension
             !> Local cells.
             integer(int32), intent(in) :: num_cells
             !> How many (material slot, node) pairs the local cells hold.
@@ -1312,7 +1320,7 @@ module physics_governing_weak_form
             !> \(\int_{\hat K}\hat\phi_i\) of each node, in any unit.
             real(real64), intent(in) :: weights(:)
             !> Saturated inverse mobility, row major.
-            real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
+            real(real64), intent(in) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
             real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)
@@ -1365,7 +1373,7 @@ module physics_governing_weak_form
             !> \(w_q|\det J|\) of each quadrature point, and \(\partial\phi_i/\partial x_d\) at (d, i, q).
             real(real64), intent(in) :: measures(:)
             real(real64), intent(in) :: gradients(:, :, :)
-            real(real64), intent(inout) :: flux(PLANE_DIMENSION)
+            real(real64), intent(inout) :: flux(MAX_DIMENSION)
             logical, intent(inout) :: ok
         end subroutine compute_nodal_cell_flux
 
@@ -1668,20 +1676,51 @@ module physics_governing_weak_form
 
 contains
 
-    !> \(\mathbf\Lambda\) from a row-major \(\mathbf\Lambda^{-1}\).
-    pure function mobility_of(inverse_mobility) result(mobility)
+    !> \(\mathbf\Lambda\) from a row-major \(\mathbf\Lambda^{-1}\) of cells of `dimension`.
+    pure function mobility_of(inverse_mobility, dimension) result(mobility)
         implicit none (type, external)
-        real(real64), intent(in) :: inverse_mobility(PLANE_DIMENSION*PLANE_DIMENSION)
-        real(real64) :: mobility(PLANE_DIMENSION, PLANE_DIMENSION)
+        real(real64), intent(in) :: inverse_mobility(MAX_DIMENSION*MAX_DIMENSION)
+        integer(int32), intent(in) :: dimension
+        real(real64) :: mobility(MAX_DIMENSION, MAX_DIMENSION)
 
-        real(real64) :: determinant
+        real(real64) :: adjugate(MAX_DIMENSION, MAX_DIMENSION), determinant
 
-        determinant = inverse_mobility(1)*inverse_mobility(4) - inverse_mobility(2)*inverse_mobility(3)
-        mobility(1, 1) = inverse_mobility(4)/determinant
-        mobility(1, 2) = -inverse_mobility(2)/determinant
-        mobility(2, 1) = -inverse_mobility(3)/determinant
-        mobility(2, 2) = inverse_mobility(1)/determinant
+        call compute_adjugate(reshape(inverse_mobility, [MAX_DIMENSION, MAX_DIMENSION]), dimension, adjugate, determinant)
+        mobility = 0.0_real64
+        mobility(:dimension, :dimension) = adjugate(:dimension, :dimension)/determinant
     end function mobility_of
+
+    !> The adjugate and the determinant of the block of a matrix up to `dimension`.
+    !>
+    !> By the cofactors of the matrix with a unit block past it, so the adjugate holds
+    !> the determinant there and \(A_{33}\) is the leading minor of order two.
+    pure subroutine compute_adjugate(matrix, dimension, adjugate, determinant)
+        implicit none (type, external)
+        real(real64), intent(in) :: matrix(MAX_DIMENSION, MAX_DIMENSION)
+        integer(int32), intent(in) :: dimension
+        real(real64), intent(inout) :: adjugate(MAX_DIMENSION, MAX_DIMENSION)
+        real(real64), intent(inout) :: determinant
+
+        real(real64) :: m(MAX_DIMENSION, MAX_DIMENSION)
+        integer(int32) :: d
+
+        m = matrix
+        do d = dimension + 1, MAX_DIMENSION
+            m(d, :) = 0.0_real64
+            m(:, d) = 0.0_real64
+            m(d, d) = 1.0_real64
+        end do
+        adjugate(1, 1) = m(2, 2)*m(3, 3) - m(2, 3)*m(3, 2)
+        adjugate(1, 2) = -(m(1, 2)*m(3, 3) - m(1, 3)*m(3, 2))
+        adjugate(1, 3) = m(1, 2)*m(2, 3) - m(1, 3)*m(2, 2)
+        adjugate(2, 1) = -(m(2, 1)*m(3, 3) - m(2, 3)*m(3, 1))
+        adjugate(2, 2) = m(1, 1)*m(3, 3) - m(1, 3)*m(3, 1)
+        adjugate(2, 3) = -(m(1, 1)*m(2, 3) - m(1, 3)*m(2, 1))
+        adjugate(3, 1) = m(2, 1)*m(3, 2) - m(2, 2)*m(3, 1)
+        adjugate(3, 2) = -(m(1, 1)*m(3, 2) - m(1, 2)*m(3, 1))
+        adjugate(3, 3) = m(1, 1)*m(2, 2) - m(1, 2)*m(2, 1)
+        determinant = m(1, 1)*adjugate(1, 1) + m(1, 2)*adjugate(2, 1) + m(1, 3)*adjugate(3, 1)
+    end subroutine compute_adjugate
 
     !> The law whose potential, or whose face unknown, one component is.
     pure function law_of(forms, component) result(law)
@@ -1818,20 +1857,19 @@ contains
         type(type_point_law), intent(in) :: values
         real(real64), intent(inout) :: g0(:, :)
 
-        real(real64) :: response(PLANE_DIMENSION)
-        integer(int32) :: w, d, j
+        real(real64) :: response(MAX_DIMENSION)
+        integer(int32) :: w, d, j, last
 
-        associate (form => layout%forms(law))
+        associate (form => layout%forms(law), n => layout%dimension)
+            last = form%flux + n - 1
             response = -apply_tensor(values%tensor/values%coefficient, state%fluxes(:, law))/form%potential_scale
             do w = 1, size(layout%forms, kind=int32)
                 j = layout%forms(w)%potential
                 if (j == 0) cycle
-                g0(form%flux:form%flux + PLANE_DIMENSION - 1, j) = values%coefficient_slopes(w)*layout%forms(w)%potential_scale &
-                                                                   *response
+                g0(form%flux:last, j) = values%coefficient_slopes(w)*layout%forms(w)%potential_scale*response(:n)
             end do
-            do d = 1, PLANE_DIMENSION
-                g0(form%flux:form%flux + PLANE_DIMENSION - 1, form%flux + d - 1) = &
-                    values%tensor(:, d)/values%coefficient*form%flux_scale/form%potential_scale
+            do d = 1, n
+                g0(form%flux:last, form%flux + d - 1) = values%tensor(:n, d)/values%coefficient*form%flux_scale/form%potential_scale
             end do
         end associate
     end subroutine add_resistance_slopes
@@ -1839,14 +1877,14 @@ contains
     !> \(\mathbf A\mathbf v\).
     pure function apply_tensor(tensor, vector) result(product)
         implicit none (type, external)
-        real(real64), intent(in) :: tensor(PLANE_DIMENSION, PLANE_DIMENSION)
-        real(real64), intent(in) :: vector(PLANE_DIMENSION)
-        real(real64) :: product(PLANE_DIMENSION)
+        real(real64), intent(in) :: tensor(MAX_DIMENSION, MAX_DIMENSION)
+        real(real64), intent(in) :: vector(MAX_DIMENSION)
+        real(real64) :: product(MAX_DIMENSION)
 
         integer(int32) :: d
 
         product = 0.0_real64
-        do d = 1, PLANE_DIMENSION
+        do d = 1, MAX_DIMENSION
             product = product + tensor(:, d)*vector(d)
         end do
     end function apply_tensor

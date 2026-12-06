@@ -42,7 +42,7 @@ contains
 
     module subroutine display_geometry_settings(self)
         implicit none (type, external)
-        class(type_geometry_settings) :: self
+        class(type_geometry_settings), intent(in) :: self
 
         integer(int32) :: i
 

@@ -36,7 +36,7 @@ contains
                 error stop "Unsupported initial condition source"
             end if
 
-            call self%mesh%load(strip(fullpath), p%basic%simulation_settings%calculate_type)
+            call self%mesh%load(strip(fullpath), p%basic%simulation_settings%axes)
 
             call self%mesh%get_size(num_nodes, num_cells)
             call global_logger%log_message("Mesh read: nodes="//to_string(num_nodes)//", cells="//to_string(num_cells))

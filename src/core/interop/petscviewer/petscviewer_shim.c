@@ -14,10 +14,13 @@
 #include <hdf5.h>
 #include <signal.h>
 
-/* The numbers XDMF's mixed topology gives a triangle and a quadrilateral. */
+/* The numbers XDMF's mixed topology gives a line of points and the cells. */
 enum {
+  XDMF_POLYLINE      = 2,
   XDMF_TRIANGLE      = 4,
-  XDMF_QUADRILATERAL = 5
+  XDMF_QUADRILATERAL = 5,
+  XDMF_TETRAHEDRON   = 6,
+  XDMF_HEXAHEDRON    = 9
 };
 
 /* A failed HDF5 call is a PETSc error naming the call. */
@@ -104,35 +107,41 @@ static PetscErrorCode gather_rows(MPI_Comm comm, MPI_Datatype type, PetscInt num
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Gather the points of the plane, in the order the values of the points are written in. */
+/*
+ * Gather the points, in the order the values of the points are written in. XDMF
+ * has no geometry of one coordinate: the points of a line get a zero second one.
+ */
 static PetscErrorCode gather_points(DM dm, const OwnedPoints *owned, Dataset *dataset)
 {
   Vec                coordinates;
   PetscSection       section;
   const PetscScalar *values;
   PetscScalar       *points;
-  PetscInt           dim, offset;
+  PetscInt           dim, width, offset;
 
   PetscFunctionBegin;
   PetscCall(DMGetCoordinateDim(dm, &dim));
+  width = PetscMax(dim, 2);
   PetscCall(DMGetCoordinatesLocal(dm, &coordinates));
   PetscCall(DMGetCoordinateSection(dm, &section));
-  PetscCall(PetscMalloc1(owned->num_vertices * dim, &points));
+  PetscCall(PetscCalloc1(owned->num_vertices * width, &points));
   PetscCall(VecGetArrayRead(coordinates, &values));
   for (PetscInt v = 0; v < owned->num_vertices; ++v) {
     PetscCall(PetscSectionGetOffset(section, owned->vertices[v], &offset));
-    PetscCall(PetscArraycpy(&points[v * dim], &values[offset], dim));
+    PetscCall(PetscArraycpy(&points[v * width], &values[offset], dim));
   }
   PetscCall(VecRestoreArrayRead(coordinates, &values));
   dataset->name = "points";
-  PetscCall(gather_rows(PetscObjectComm((PetscObject)dm), MPIU_REAL, owned->num_vertices, dim, points, dataset));
+  PetscCall(gather_rows(PetscObjectComm((PetscObject)dm), MPIU_REAL, owned->num_vertices, width, points, dataset));
   PetscCall(PetscFree(points));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 /*
  * Gather the cells as XDMF's mixed topology, the number of the shape before the
- * corners of each cell, in the order the values of the cells are written in.
+ * corners of each cell, in the order the values of the cells are written in. A
+ * line of points states its number of points after its shape. The corners of a
+ * solid are put in VTK's order, which XDMF's is, as PETSc's VTU writer does.
  */
 static PetscErrorCode gather_cells(DM dm, const OwnedPoints *owned, Dataset *dataset)
 {
@@ -145,19 +154,41 @@ static PetscErrorCode gather_cells(DM dm, const OwnedPoints *owned, Dataset *dat
   PetscCall(DMPlexGetDepthStratum(dm, 0, &start, &end));
   PetscCall(DMPlexGetVertexNumbering(dm, &numbering));
   PetscCall(ISGetIndices(numbering, &numbers));
-  PetscCall(PetscMalloc1(owned->num_cells * 5, &topology));
+  PetscCall(PetscMalloc1(owned->num_cells * 9, &topology));
   for (PetscInt c = 0; c < owned->num_cells; ++c) {
+    PetscInt corners = 0;
+
     PetscCall(DMPlexGetCellType(dm, owned->cells[c], &shape));
-    PetscCheck(shape == DM_POLYTOPE_TRIANGLE || shape == DM_POLYTOPE_QUADRILATERAL, PETSC_COMM_SELF, PETSC_ERR_SUP, "A field file holds triangles and quadrilaterals");
-    topology[n++] = shape == DM_POLYTOPE_TRIANGLE ? XDMF_TRIANGLE : XDMF_QUADRILATERAL;
+    switch (shape) {
+    case DM_POLYTOPE_SEGMENT:
+      topology[n++] = XDMF_POLYLINE;
+      topology[n++] = 2;
+      break;
+    case DM_POLYTOPE_TRIANGLE:
+      topology[n++] = XDMF_TRIANGLE;
+      break;
+    case DM_POLYTOPE_QUADRILATERAL:
+      topology[n++] = XDMF_QUADRILATERAL;
+      break;
+    case DM_POLYTOPE_TETRAHEDRON:
+      topology[n++] = XDMF_TETRAHEDRON;
+      break;
+    case DM_POLYTOPE_HEXAHEDRON:
+      topology[n++] = XDMF_HEXAHEDRON;
+      break;
+    default:
+      SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP, "A field file holds no %s", DMPolytopeTypes[shape]);
+    }
     PetscCall(DMPlexGetTransitiveClosure(dm, owned->cells[c], PETSC_TRUE, &size, &closure));
     for (PetscInt k = 0; k < 2 * size; k += 2) {
       if (closure[k] < start || closure[k] >= end) continue;
       const PetscInt number = numbers[closure[k] - start];
 
-      topology[n++] = number >= 0 ? number : -(number + 1);
+      topology[n + corners++] = number >= 0 ? number : -(number + 1);
     }
     PetscCall(DMPlexRestoreTransitiveClosure(dm, owned->cells[c], PETSC_TRUE, &size, &closure));
+    PetscCall(DMPlexInvertCell(shape, &topology[n]));
+    n += corners;
   }
   PetscCall(ISRestoreIndices(numbering, &numbers));
   dataset->name = "cells";
