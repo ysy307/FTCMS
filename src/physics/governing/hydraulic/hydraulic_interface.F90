@@ -1,10 +1,9 @@
 module physics_governing_hydraulic
     use, intrinsic :: iso_fortran_env, only: int32, real64
-    use :: module_core, only: constitutive_properties, type_config_constitutive, type_config_gcc, type_config_hcf, &
-            type_config_wrf, type_state
+    use :: module_core, only: constitutive_properties, g => gravity_acceleration, rho_std => reference_water_density, &
+            type_config_constitutive, type_config_gcc, type_config_hcf, type_config_wrf, type_state
     use :: module_input, only: type_input, MODEL_TRANSLATOR, PROPERTY_TRANSLATOR
-    use :: module_constitutive, only: g => gravity_acceleration, rho_std => reference_water_density, &
-            type_constitutive_manager
+    use :: module_constitutive, only: type_constitutive_manager
     implicit none (type, external)
     private
 
